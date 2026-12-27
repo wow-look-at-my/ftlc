@@ -2299,7 +2299,7 @@ Expr* Parser::postfix_full(Expr* e) {
                     e = deref(upcast(addr_of(e), b, true), loc);
                 bool dt = is_ident(S_decltype) && peek(1).kind == Tok::LParen;
                 next();
-                if (dt) pos_ = skip_group(toks_, pos_);
+                if (dt) pos_ = closer(pos_) + 1;
                 if (is(Tok::Lt)) skip_angles();
                 parse_args();
                 e = finish_pseudo_dtor(e, !qualified);
