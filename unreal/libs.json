@@ -10,8 +10,7 @@
 		"flags": ["-std=gnu11"]
 	},
 	"libjemalloc_pic.a": {
-		"root": "ThirdParty/jemalloc/build",
-		"tar": "jemalloc-3.6.0.tar.bz2",
+		"archives": ["ThirdParty/jemalloc/build/jemalloc-3.6.0.tar.bz2"],
 		"top": "jemalloc-3.6.0",
 		"sources": ["src/*.c"],
 		"exclude": ["src/zone.c"],

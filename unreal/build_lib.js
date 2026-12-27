@@ -51,16 +51,17 @@ function download(name, { url, sha256: want }) {
 
 // Returns the source folder of a recipe. Recipes with the same archive share one unpacked copy.
 function sourceRoot(name, r, engineSource) {
-	const inTree = r.zip || r.tar;
-	if (!inTree && !r.url) return path.join(engineSource, r.root);
-	const archive = r.url ? download(name, r) : path.join(engineSource, r.root, inTree);
-	const id = r.url ? r.sha256 : sha256(`${archive}:${fs.statSync(archive).size}`);
-	const unpacked = path.join(cache, 'src', `${path.basename(archive)}-${id.slice(0, 12)}`);
+	if (!r.archives && !r.url) return path.join(engineSource, r.root);
+	const archives = r.url ? [download(name, r)] : r.archives.map(a => path.join(engineSource, a));
+	const id = r.url ? r.sha256 : sha256(archives.map(a => `${a}:${fs.statSync(a).size}`).join());
+	const unpacked = path.join(cache, 'src', `${path.basename(archives[0])}-${id.slice(0, 12)}`);
 	if (!fs.existsSync(unpacked)) {
 		const part = `${unpacked}.${process.pid}`;
 		fs.mkdirSync(part, { recursive: true });
-		if (archive.endsWith('.zip')) run('unzip', ['-q', '-o', archive, '-d', part], `unzip ${archive}`);
-		else run('tar', ['-xf', archive, '-C', part], `tar -xf ${archive}`);
+		for (const a of archives) {
+			if (a.endsWith('.zip')) run('unzip', ['-q', '-o', a, '-d', part], `unzip ${a}`);
+			else run('tar', ['-xf', a, '-C', part], `tar -xf ${a}`);
+		}
 		// Another link can unpack the same archive at the same time. The first one to finish wins.
 		try { fs.renameSync(part, unpacked); } catch (e) {
 			if (!fs.existsSync(unpacked)) throw e;
