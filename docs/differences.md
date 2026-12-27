@@ -84,5 +84,7 @@ does not support gives one error (the few noted below throw at run time instead)
 - Time zones: `std::chrono` knows only UTC; on Linux `localtime` and `TZ` use the system's zone files.
 - No DNS on Linux: `getaddrinfo` takes numeric addresses, `localhost` and `/etc/hosts` names.
   On macOS and Windows it uses the system's resolver.
+- `backtrace` and `std::stacktrace` report no frames.
+- `getifaddrs` fails with `ENOSYS`.
 - Threads cannot be cancelled (`pthread_cancel` returns `ENOSYS`); robust mutexes behave as normal ones; no
   `mq_notify` with `SIGEV_THREAD`.

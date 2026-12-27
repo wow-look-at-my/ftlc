@@ -616,6 +616,10 @@ struct ifreq {
 };
 int getifaddrs(struct ifaddrs** out) { *out = 0; errno = 38; return -1; }
 void freeifaddrs(struct ifaddrs* a) { (void)a; }
+// No unwind tables and no fixed frame register: there are no frames to report, as with std::stacktrace.
+int backtrace(void** frames, int n) { (void)frames; (void)n; return 0; }
+char** backtrace_symbols(void* const* frames, int n) { (void)frames; (void)n; return (char**)malloc(sizeof(char*)); }
+void backtrace_symbols_fd(void* const* frames, int n, int fd) { (void)frames; (void)n; (void)fd; }
 static long __ftl_ifreq(unsigned long req, char name[16], int* index) {
   struct { char name[16]; int index; char rest[20]; } r = {{0}, *index, {0}};
   for (int i = 0; i < 16 && name[i]; ++i) r.name[i] = name[i];
