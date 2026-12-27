@@ -1679,7 +1679,7 @@ Expr* Parser::unary_full() {
                         && peek(q + 4).kind != Tok::ColonColon))
                 && peek(q + 2).kind != Tok::Caret
                 && !is_ident(S_decltype, 1) && !is_ident(S___typeof__, 1) && !is_ident(S___typeof, 1)
-                && !is_ident(S_typeof, 1) && !member_ptr_declarator_ahead(q + 2))
+                && !is_ident(S_typeof, 1) && !is_ident(S___underlying_type, 1) &&!member_ptr_declarator_ahead(q + 2))
                 break;
         }
             if (cxx() && pack_types_ && (peek(1).kind == Tok::ColonColon || peek(1).kind == Tok::Ident)

@@ -51,7 +51,7 @@ for (let i = 0; i < args.length; i++) {
 	else if (compile ? !a.startsWith('-') : /\.(o|c|cc|cpp)$/.test(a) && !a.startsWith('-')) out.push(a);
 	else if (/\.a$/.test(a) || /^-l/.test(a)) libs.push(a);
 }
-if (compile) out.push('-w', '-include', path.join(compat, 'ftlc_unreal.h'));
+if (compile) out.unshift('-w', '-ferror-limit=0', '-include', path.join(compat, 'ftlc_unreal.h'));
 else if (libs.length) fs.writeFileSync(out[out.indexOf('-o') + 1] + '.unlinked-libs.txt', libs.join('\n') + '\n');
 if (process.env.FTLC_SHIM_TRACE) console.error(ftlc + ' ' + out.map(a => JSON.stringify(a)).join(' '));
 const r = spawnSync(ftlc, out, { stdio: 'inherit' });

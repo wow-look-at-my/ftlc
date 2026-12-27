@@ -649,6 +649,8 @@ struct Assembler {
             o.seg = seg == "fs" ? 0x64 : seg == "gs" ? 0x65 : 0;
             if (!o.seg) fail("the segment '" + String(s) + "' is not supported by FTLC yet");
             s = asm_trim(s.substr(4));
+            if (Operand r; reg_operand(s, r))
+                return fail("invalid: a segment override needs a memory operand, not '" + String(s) + "'"), o;
         }
         usize open = StringView::npos;
         for (usize k = 0; k < s.size(); ++k)

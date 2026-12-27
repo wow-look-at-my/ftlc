@@ -1335,12 +1335,14 @@ struct Preprocessor {
         t.ival = v;
         t.suffix = long_lit || v > 0x7fffffff ? SufLong : 0;
         m.body.push_back(t);
-        macros[interner().intern(n)] = std::move(m);
+        u32 sym = interner().intern(n);
+        macros[sym] = std::move(m);
+        note_macro(sym);
     }
     void gnu_source(u32 name) {
         static const u32 want = interner().intern("_GNU_SOURCE");
         if (name == want && !lex_options.cxx && std::ranges::contains(lx.includes, "string.h"))
-            text_macros("strerror_r __ftl_strerror_gnu\n", true);
+            text_macros("strerror_r __ftl_strerror_gnu\n");
     }
     void floatn_limits(u32 name) {
         static const u32 want = interner().intern("__STDC_WANT_IEC_60559_TYPES_EXT__");
@@ -1357,7 +1359,7 @@ struct Preprocessor {
             for (const auto& f : fields) text += String(t[0]) + f[0] + " " + t[1] + f[1] + "__\n";
             if (c_stdc_version > 201710) text += String(t[0]) + "SNAN (__builtin_nans" + t[2] + " (\"\"))\n";
         }
-        text_macros(text.c_str(), true);
+        text_macros(text.c_str());
     }
     void fn_macros(StringView text) {
         for (usize at = 0; at < text.size();) {
@@ -1378,11 +1380,13 @@ struct Preprocessor {
             for (const Token& t : raw)
                 if (t.kind != Tok::Eof) m.body.push_back(t);
             if (!m.body.empty()) m.body[0].line_start = false;
-            macros[interner().intern(text.substr(at, open - at))] = std::move(m);
+            u32 sym = interner().intern(text.substr(at, open - at));
+            macros[sym] = std::move(m);
+            note_macro(sym);
             at = nl + 1;
         }
     }
-    void text_macros(const char* text, bool note = false) {
+    void text_macros(const char* text) {
         Vec<Token> raw;
         RawLexer rl(StringView(text), lx, raw);
         rl.run();
@@ -1392,7 +1396,7 @@ struct Preprocessor {
             if (t.line_start) {
                 m = &macros[t.sym];
                 *m = Macro{};
-                if (note) note_macro(t.sym);
+                note_macro(t.sym);
             } else {
                 m->body.push_back(t);
             }
@@ -1406,7 +1410,9 @@ struct Preprocessor {
             t.str = u32(lx.strings.size());
             lx.strings.push_back(v);
             m.body.push_back(t);
-            macros[interner().intern(n)] = std::move(m);
+            u32 sym = interner().intern(n);
+            macros[sym] = std::move(m);
+            note_macro(sym);
         }
     }
     static constexpr const char* avx512_imm_macros =
@@ -1447,6 +1453,7 @@ struct Preprocessor {
         "and &&\nand_eq &=\nbitand &\nbitor |\ncompl ~\nnot !\nnot_eq !=\nor ||\nor_eq |=\nxor ^\nxor_eq ^=\n";
     void predefine_core() {
         if constexpr (target_has_x86_vector_ops) fn_macros(avx512_imm_macros);
+        if constexpr (target_is_x64) fn_macros("__builtin_readcyclecounter() __builtin_ia32_rdtsc()\n");
         fn_macros("CMSG_ALIGN(len) (((len) + 7) & ~7ul)\n"
                       "CMSG_SPACE(len) (CMSG_ALIGN(len) + CMSG_ALIGN(sizeof(struct cmsghdr)))\n"
                       "CMSG_LEN(len) (CMSG_ALIGN(sizeof(struct cmsghdr)) + (len))\n"
@@ -1595,17 +1602,6 @@ struct Preprocessor {
         if (!lex_options.optimize) int_macro("__NO_INLINE__", 1);
         if (macros.ldbl != ldbl_kind()) text_macros(x87_long_double ? gnu_ldbl_x87 : gnu_ldbl_double());
         auto included = [&](const char* h) { return std::ranges::contains(lx.includes, h); };
-        if (!lex_options.cxx && included("iso646.h")) text_macros(alt_token_macros);
-        if (lex_options.cxx && (included("stdbool.h") || included("cstdbool")))
-            int_macro("__bool_true_false_are_defined", 1);
-        if (lex_options.cxx && (included("signal.h") || included("csignal")))
-            text_macros("SIGSTKSZ " "sysconf(250)\n" "MINSIGSTKSZ SIGSTKSZ\n");
-        if (lex_options.cxx && (included("inttypes.h") || included("cinttypes"))) define_inttypes_macros(true);
-        if (lex_options.cxx && included("stdatomic.h"))
-            fn_macros("_Atomic(__x)std::atomic<__x>\n");
-        if (included("netdb.h")) text_macros("h_addr h_addr_list[0]\n");
-        if (included("netinet/in.h") || included("arpa/inet.h") || included("netdb.h"))
-            text_macros("IN6ADDR_ANY_INIT { { 0 } }\nIN6ADDR_LOOPBACK_INIT { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } }\n");
         if (!lex_options.cxx) {
             auto hide = [&](const char* n) { macros.erase(interner().intern(n)); };
             if (included("inttypes.h")) define_inttypes_macros(), define_inttypes_macros(true);
@@ -1635,8 +1631,32 @@ struct Preprocessor {
                     "atomic_int_fast64_t _Atomic long\natomic_uint_fast64_t _Atomic unsigned long\n"
                     "atomic_uint_fast32_t _Atomic unsigned long\n");
         }
+        define_gated_macros(0);
+    }
+    // The macros of the headers in lx.includes from `from` on. A file reached through a computed #include is lexed
+    // only when it is entered, so its headers are not yet listed when predefine_flags runs.
+    void define_gated_macros(usize from) {
+        gated_includes = lx.includes.size();
+        auto included = [&](const char* h) {
+            return std::find(lx.includes.begin() + isize(from), lx.includes.end(), h) != lx.includes.end();
+        };
+        if (!lex_options.cxx && included("iso646.h")) text_macros(alt_token_macros);
+        if (lex_options.cxx && (included("stdbool.h") || included("cstdbool")))
+            int_macro("__bool_true_false_are_defined", 1);
+        if (lex_options.cxx && (included("signal.h") || included("csignal")))
+            text_macros("SIGSTKSZ " "sysconf(250)\n" "MINSIGSTKSZ SIGSTKSZ\n");
+        if (lex_options.cxx && (included("inttypes.h") || included("cinttypes"))) define_inttypes_macros(true);
+        if (lex_options.cxx && included("stdatomic.h"))
+            fn_macros("_Atomic(__x)std::atomic<__x>\n");
+        if (included("netdb.h")) text_macros("h_addr h_addr_list[0]\n");
+        if (included("netinet/in.h") || included("arpa/inet.h") || included("netdb.h"))
+            text_macros("IN6ADDR_ANY_INIT { { 0 } }\nIN6ADDR_LOOPBACK_INIT { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } }\n");
         header_gated_macros(included, [&](const char* t) { text_macros(t); }, [&](StringView t) { fn_macros(t); },
                             [&](const char* n, i64 v) { int_macro(n, v); });
+    }
+    usize gated_includes = 0;
+    void define_late_gated_macros() {
+        if (lx.includes.size() > gated_includes) define_gated_macros(gated_includes);
     }
 
     bool at_line_end() const { return in[i].kind == Tok::Eof || in[i].line_start; }
@@ -2062,7 +2082,7 @@ struct Preprocessor {
                     && none_of(lacks_prefix, [&](const char* x) { return arg.starts_with(x); })
                     && (arg.starts_with("__builtin_ia32_") ? interner().in_base(interner().intern(arg))
                                                            : !fp_class_form(arg) && !unsupported_name(arg)))
-                || atomic_builtin_name(arg) || (lex_options.cxx && (arg == "__underlying_type" || gnu_type_trait_name(arg)));
+                || atomic_builtin_name(arg) || (target_is_x64 && arg == "__builtin_readcyclecounter") || (lex_options.cxx && (arg == "__underlying_type" || gnu_type_trait_name(arg)));
         } else if (q == "__has_feature" || q == "__has_extension") {
             static const char* const cxx_features[] = {"cxx_access_control_sfinae", "cxx_alias_templates",
                 "cxx_alignas", "cxx_alignof", "cxx_attributes", "cxx_auto_type", "cxx_binary_literals",
@@ -3861,6 +3881,7 @@ struct Preprocessor {
         rl.line = loc.line;
         rl.run();
         lex_options.files = was;
+        define_late_gated_macros();
         frames.push_back({in, i, cur_file, open_ifs.size(), std::move(own)});
         in = TokenSpan(v), i = 0;
     }
@@ -3879,6 +3900,7 @@ struct Preprocessor {
         frames.push_back({in, i, cur_file, open_ifs.size(), std::move(own)});
         program_files->pushed.push_back(file);
         in = reading(file);
+        define_late_gated_macros();
         i = 0;
         cur_file = file;
         frames.back().line_file = map_file(in[0].line);
