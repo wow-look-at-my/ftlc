@@ -1100,8 +1100,13 @@ const Entry* Parser::base_class_name(u32 sym) const {
         return nullptr;
     };
     for (Type* c0 : {cur_class_, body_class_})
-        for (Type* c = c0; c && c->is_struct() && c->sd; c = c->sd->outer)
+        for (Type* c = c0; c && c->is_struct() && c->sd; c = c->sd->outer) {
+            // The class's own member hides the one of a base.
+            if (c->sd->nested_named(sym)) return nullptr;
+            for (auto& [n, td] : c->sd->nested_templates)
+                if (n == sym) return injected_entry(td, EntryKind::Template);
             if (TemplateDef* td = in_bases(in_bases, c, true, 0)) return injected_entry(td, EntryKind::Template);
+        }
     return nullptr;
 }
 
