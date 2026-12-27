@@ -2297,7 +2297,9 @@ Expr* Parser::postfix_full(Expr* e) {
                 if (Type* b = qualified && e->ty->is_class() && e->is_lvalue() ? typedef_named(peek().sym) : nullptr;
                     b && b->is_class() && b->sd != e->ty->sd)
                     e = deref(upcast(addr_of(e), b, true), loc);
+                bool dt = is_ident(S_decltype) && peek(1).kind == Tok::LParen;
                 next();
+                if (dt) pos_ = skip_group(toks_, pos_);
                 if (is(Tok::Lt)) skip_angles();
                 parse_args();
                 e = finish_pseudo_dtor(e, !qualified);
