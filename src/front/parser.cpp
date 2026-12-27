@@ -1464,7 +1464,7 @@ bool Parser::reads_have(const Vec<u32>& reads, u32 read) const {
 // The unit whose names the current token sees. An instance of a shared template sees the names of the unit that needs it.
 usize Parser::unit_at_pos() const {
     if (pos_ >= tu_start_ || !parse_setup.exact_reads || tu_count_ >= parse_setup.exact_reads->size()) return tu_count_;
-    if (u32 r = read_of_line(toks_[pos_].loc().line); r && reads_have((*parse_setup.unit_reads)[tu_count_], r)) return tu_count_;
+    if (u32 r = view_home_ ? 0 : read_of_line(toks_[pos_].loc().line); r && reads_have((*parse_setup.unit_reads)[tu_count_], r)) return tu_count_;
     return usize(std::ranges::upper_bound(past_tu_starts_, pos_) - past_tu_starts_.begin()) - 1;
 }
 // True when the text of `line`, first read in `unit`, is part of the unit that holds the current token.

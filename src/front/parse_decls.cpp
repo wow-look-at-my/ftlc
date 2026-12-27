@@ -6337,6 +6337,7 @@ void Parser::top_level() {
                     d->name = name;
                     d->ns = cur_ns_;
                     d->ty = ty;
+                    d->unit = u32(tu_count_), d->loc = dloc, d->file_local = view_filter_ && cxx() && depth() == 0;
                     deleted_fns_[name].push_back(d);
                     if (tu_main_lines_ && depth() == 0) unit_edit(UnitEdit::Deleted, name, d, 0, dloc);
                 } else if (spec_pending_ && !in_runtime()) {

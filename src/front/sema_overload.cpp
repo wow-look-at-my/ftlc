@@ -720,6 +720,20 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         chain = &td->plain;
         lib_set = cxx() && td->runtime && !in_runtime() && !cur_ns_ && !in_user_std_;
     }
+    // Another entry of the name can hold the declaration: a unit that declares an overloaded template first makes its own.
+    if (cxx() && tu_main_lines_ && !decl_internal_ && !in_runtime() && depth() == 0 && name < table_.size()
+        && interner().name(name).starts_with("operator"))
+        for (const Entry& o : table_[name])
+            if (&o != e && o.ns == cur_ns_ && o.depth == 0 && !o.rt)
+                for (Func* g = o.kind == EntryKind::Func ? static_cast<Func*>(o.p)
+                         : o.kind == EntryKind::Template ? static_cast<TemplateDef*>(o.p)->plain : nullptr; g; g = g->next_overload)
+                    if (!g->runtime && !g->file_local && !(g->attrs & FnAttr::Internal) && g->ns == cur_ns_ && same_redecl_signature(g)
+                        && !cv_differs(g) && same_type(g->ty->base, ty->base)) {
+                        set_defaults(g, params);
+                        tu_funcs_.insert(g);
+                        note_fn_view(g, name, loc);
+                        return g;
+                    }
     Func* f = !decl_internal_ && !unit_hidden_funcs_.empty() ? unhide_func(name, ty, pcv) : nullptr;
     if (f && block_fn_decl_) {
         unit_hidden_funcs_[name].push_back(f);
@@ -2229,10 +2243,15 @@ Func* Parser::pick_overload(const Vec<Func*>& cands, Vec<Expr*>& args, SrcLoc lo
     desig_miss_ = {};
     if (cand_filters_ && cands.size() > 1) [[unlikely]] {
         if (fn_views_ && any_of(cands, [&](Func* f) { return fn_hidden(f); })) {
-            Vec<Func*> seen;
-            for (Func* f : cands)
-                if (!fn_hidden(f)) seen.push_back(f);
-            if (!seen.empty()) return pick_overload(seen, args, loc, what, name, obj_first, copy_init);
+            for (bool home : {false, true}) {
+                Override at_home(view_home_, home);
+                Vec<Func*> seen;
+                for (Func* f : cands)
+                    if (!fn_hidden(f)) seen.push_back(f);
+                if (seen.size() == cands.size()) break;
+                if (!seen.empty()) return pick_overload(seen, args, loc, what, name, obj_first, copy_init);
+                if (pos_ >= tu_start_) break;
+            }
         }
         if (!asm_same_func_.empty() && any_of(cands, [](Func* f) { return f->extern_c; })) {
             Vec<Func*> one;
@@ -2621,7 +2640,7 @@ void Parser::deleted_overload_check(const Vec<Func*>& cands, Func* best, const V
             if (Type* t = unref(x->ty); best->inst_of && t->is_class() && t->sd && !t->sd->outer && t->sd->ns == ns) return true;
         return false;
     };
-    for (Func* d : it->second)
+    for (Func* d : seen_deleted(it->second))
         if (d->cls == best->cls ? d->cls || d->ns == best->ns || arg_ns(d->ns)
                                 : d->cls && (any_of(cands, [&](Func* c) { return c->cls == d->cls; })
                                              || (best->cls && contains(d->cls->sd->using_members, d->method)
@@ -2661,7 +2680,7 @@ void Parser::deleted_operator_check(u32 sym, const Vec<Expr*>& operands, SrcLoc 
     Type* o0 = unref(operands[0]->ty);
     const Vec<u32>& adl = adl_set(operands).nss;
     Vec<Func*> found;
-    for (Func* d : it->second)
+    for (Func* d : seen_deleted(it->second))
         if (d->cls ? o0->is_struct() && (d->cls->sd == o0->sd || is_base_of(d->cls, o0, nullptr))
                    : ns_rank(d->ns) >= 0 || contains(adl, d->ns))
             found.push_back(d);

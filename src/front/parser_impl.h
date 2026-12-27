@@ -3095,6 +3095,11 @@ class Parser {
     u32 read_of_line(u32 line) const;
     bool reads_have(const Vec<u32>& reads, u32 read) const;
     bool unseen_exact(const void* p) const;
+    bool view_home_ = false;
+    Vec<Func*> seen_deleted(Vec<Func*> fs) const {
+        erase_if(fs, [&](const Func* d) { return d->file_local && !decl_seen(d->unit, d->loc.line); });
+        return fs;
+    }
     usize unit_at_pos() const;
     bool decl_seen(u32 unit, u32 line) const;
     Vec<Pair<u32, u32>> entry_views_;
