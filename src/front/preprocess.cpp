@@ -4351,7 +4351,7 @@ struct Preprocessor {
         }
         return true;
     }
-    // Units can differ in the scope that declares a type which a header uses: `struct Set;` in the global namespace for
+    // Units can differ in the scope that declares a type: `struct Set;` in the global namespace for
     // one unit, `oo::Set` for the next. A read is good only for a unit where each such name finds the same scope. The
     // scan looks at the expanded text.
     struct TypeKey {
