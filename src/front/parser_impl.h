@@ -1382,6 +1382,7 @@ class Parser {
     bool nothrow_assign(Type* t, bool move);
     bool trait_probe(char kind, const Vec<Type*>& ts, const Function<Expr*()>& build, bool* nx);
     Vec<String> probing_;
+    usize probing_from_ = 0;
     UnorderedMap<String, u8> probe_memo_;
     Expr* declval_expr(Type* a);
     Expr* probe_copy_init(Type* to, Expr* e, bool direct = false);
