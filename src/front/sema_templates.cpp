@@ -2832,6 +2832,11 @@ void Parser::template_decl(TemplateDef* pre) {
         }
     }
     const Entry* e = lookup(name);
+    // An unnamed namespace can answer first. The template belongs to the entry of its own namespace.
+    if (tu_main_lines_ && cxx() && !in_runtime() && depth() == 0 && name < table_.size() && !(e && !e->rt && e->ns == td->ns))
+        for (const Entry& o : table_[name])
+            if (o.ns == td->ns && o.depth == 0 && !o.rt
+                && (o.kind == EntryKind::Func || (o.kind == EntryKind::Template && !static_cast<TemplateDef*>(o.p)->is_class))) e = &o;
     if (demand_reading_ && in_runtime() && e && !e->rt && name < table_.size())
         for (usize i = table_[name].size(); i-- > 0;)
             if (table_[name][i].rt && table_[name][i].depth == 0) {
@@ -2841,18 +2846,22 @@ void Parser::template_decl(TemplateDef* pre) {
     if (e && e->kind == EntryKind::Template && !static_cast<TemplateDef*>(e->p)->is_class && e->rt == in_runtime()
         && static_cast<TemplateDef*>(e->p)->ns == td->ns) {
         TemplateDef* t = static_cast<TemplateDef*>(e->p);
-        if (tu_main_lines_)
-            for (TemplateDef* g = t; g; g = g->next)
-                for (TemplateDef* f : {g, g->def})
-                if (f && f->pos < tu_start_ && f->ns == td->ns && tu_first_difference(f->pos, td->pos, true) == SIZE_MAX) {
-                    if (auto v = tu_view_decls_.find(td); v != tu_view_decls_.end() && f->deleted) {
-                        auto seen = v->second.back();
-                        tu_view_decls_[f].push_back(seen);
-                    }
-                    return;
-                }
+        if (tu_main_lines_) {
+            bool known = false;
+            for (bool heads : {true, false}) {
+                for (const Entry& o : table_[name])
+                    for (TemplateDef* g = o.kind == EntryKind::Template && !o.rt && o.depth == 0 ? static_cast<TemplateDef*>(o.p) : nullptr; g; g = g->next)
+                    if (any_of(std::initializer_list<TemplateDef*>{g, g->def}, [&](TemplateDef* f) {
+                            return f && f->pos < tu_start_ && f->ns == td->ns && (!heads || same_head(f, td, name) == 2)
+                                && tu_first_difference(f->pos, td->pos, true) == SIZE_MAX;
+                        }))
+                        note_template_view(g, td), known = true;
+                if (known) return;
+            }
+        }
         if (!td->fwd_decl) {
             if (TemplateDef* f = decl_of(t, UINT32_MAX)) {
+                note_template_view(f, td);
                 f->def = td;
                 return;
             }
@@ -2862,8 +2871,11 @@ void Parser::template_decl(TemplateDef* pre) {
                     && f->sig_params == td->sig_params && f->sig_shape == td->sig_shape
                     && f->constraints() == td->constraints() && !(f->deleted && f->pos < tu_start_)
                     && same_head(f, td, name) == 2)
-                    return;
+                    return note_template_view(f, td);
         }
+        note_template_view(td, td);
+        if (tu_main_lines_ && !td->runtime)
+            for (TemplateDef* g = t; g; g = g->next) g->unit_bound = td->unit_bound = true;
         while (t->next && t->next->ns == td->ns && t->next->runtime == td->runtime) t = t->next;
         td->next = t->next;
         t->next = td;
@@ -2891,6 +2903,7 @@ void Parser::template_decl(TemplateDef* pre) {
             || (e->ns == cur_ns_ && !e->rt) || (e->rt && ns_lib_funcs_.contains(u64(cur_ns_) << 32 | name))
             || (e->rt && !in_runtime() && cur_ns_ == 0 && e->ns == 0 && !c_header_unseen(static_cast<Func*>(e->p)))))
         td->plain = static_cast<Func*>(e->p);
+    note_template_view(td, td);
     u32 seq = decl_seq_;
     declare(name, EntryKind::Template, td, 0, loc);
     if (decl_seq_ != seq) td->seq = decl_seq_;
@@ -6805,7 +6818,10 @@ Vec<TArg> Parser::bind_placeholders(const TemplateDef* td) {
 }
 
 bool Parser::deduce(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out) {
-    if (td->deleted && !td->owner && view_filter_ && !td->runtime && unseen_exact(td)) return false;
+    if ((td->deleted || td->unit_bound) && !td->owner && view_filter_ && !td->runtime && unseen_exact(td)) {
+        Override at_home(view_home_, true);
+        if (pos_ >= tu_start_ || td->seq > seq_at(pos_) || unseen_exact(td)) return false;
+    }
     for (usize i = 0; i < out.size() && i < td->params.size(); ++i)
         if (const TArg& a = out[i]; !a.ty && !a.obj && !a.fn && !a.tt && !a.vph && !td->params[i].is_type
             && !td->params[i].is_template && !td->params[i].is_pack) {

@@ -161,6 +161,8 @@ struct TemplateDecl {
     bool own_member_defs = false;
     bool sig_exact = false;
     bool deleted = false;
+    bool unit_bound = false;
+    mutable u32 seen_unit = 0;
     bool is_alias = false;
     u8 alias_simple = 0;
     u8 alias_self = 0;
@@ -358,6 +360,7 @@ struct Entry {
     i64 value;
     u32 ns = 0;
     u32 seq = 0;
+    u32 view = 0;
 
     static constexpr i64 c_const_typedef = 2;
     Entry() = default;
@@ -2967,6 +2970,11 @@ class Parser {
     [[gnu::noinline]] void tu_tag(u32 key, Type* t, SrcLoc loc) {
         (in_group_header(loc) ? group_tags_ : tu_tags_).push_back({key, t});
     }
+    bool in_header_unnamed() const {
+        for (u32 n = view_filter_ && cxx() ? cur_ns_ : 0; n; n = nss_[n].parent)
+            if (nss_[n].sym == 0 && nss_[n].header) return true;
+        return false;
+    }
     bool in_group_header(SrcLoc loc) const {
         return tu_main_lines_ && main_line(loc.line) == 2;
     }
@@ -3054,6 +3062,20 @@ class Parser {
     UnorderedSet<u32> tu_distinct_typedefs_;
     UnorderedMap<u32, i64> tu_prev_consts_;
     usize tu_first_difference(usize a, usize b, bool to_semi = false) const;
+    struct NameMeaning {
+        usize at;
+        u32 ns, unit, line;
+        const void* p;
+        i64 value;
+    };
+    UnorderedMap<u32, Vec<NameMeaning>> name_meanings_;
+    UnorderedSet<u32> names_differ_;
+    void note_meaning(u32 sym, const Entry& e, SrcLoc loc);
+    bool same_meaning(const NameMeaning& a, const NameMeaning& b) const {
+        auto type = [](const void* p) { return static_cast<Type*>(const_cast<void*>(p)); };
+        return a.value == b.value && !a.p == !b.p && (!a.p || same_type_cv(type(a.p), type(b.p)));
+    }
+    bool names_differ(usize a, usize b, usize n) const;
     void add_guide(TemplateDef* t, TemplateDef* g) {
         if (tu_main_lines_)
             for (const TemplateDef* o : t->guides)
@@ -3098,6 +3120,25 @@ class Parser {
     u32 read_of_line(u32 line) const;
     bool reads_have(const Vec<u32>& reads, u32 read) const;
     bool unseen_exact(const void* p) const;
+    bool view_home_ = false;
+    Vec<Func*> seen_deleted(Vec<Func*> fs) const {
+        erase_if(fs, [&](const Func* d) { return d->file_local && !decl_seen(d->unit, d->loc.line); });
+        return fs;
+    }
+    usize unit_at_pos() const;
+    bool fns_unseen(const Func* chain) const;
+    bool tmpls_unseen(const TemplateDef* chain) const;
+    bool decl_seen(u32 unit, u32 line) const;
+    Vec<Pair<u32, u32>> entry_views_;
+    Vec<usize> past_tu_starts_;
+    void set_entry_view(Entry& e, u32 sym, SrcLoc loc);
+    bool entry_view_hides(u32 view) const;
+    bool entry_hides(const Entry& x, bool fns = false) const {
+        return view_filter_ && !x.rt
+            && ((x.kind == EntryKind::Type && view_hides(x.p)) || (x.view && entry_view_hides(x.view))
+                || (fns && x.depth == 0 && x.kind == EntryKind::Func && fns_unseen(static_cast<const Func*>(x.p)))
+                || (fns && x.depth == 0 && x.kind == EntryKind::Template && tmpls_unseen(static_cast<const TemplateDef*>(x.p))));
+    }
     bool view_hides(const void* p, bool enums = false) const;
     bool fn_hidden(Func* f) { return f->view_kept && fn_view_hides(f); }
     bool fn_view_hides(Func* f);
@@ -3203,7 +3244,7 @@ class Parser {
         return e && e->kind == EntryKind::Var && e->depth == 0 ? e : nullptr;
     }
     UnorderedMap<u32, Func*> asm_symbol_funcs_;
-    Vec<Pair<Func*, Func*>> asm_same_func_;
+    Vec<Pair<Func*, Func*>> asm_same_func_, c_same_symbol_;
     bool cand_filters_ = false, fn_views_ = false;
     void note_fn_view(Func* f, u32 sym, SrcLoc loc, bool first = false);
     struct FnPlace {
@@ -3912,6 +3953,10 @@ class Parser {
     UnorderedSet<const Func*> deleted_convs_;
     UnorderedMap<const TemplateDef*, Vec<String>> deleted_member_specs_;
     void note_deleted_template(TemplateDef* td, usize semi);
+    void note_template_view(const TemplateDef* seen, const TemplateDef* at) {
+        if (view_filter_ && cxx() && !at->runtime && depth() == 0)
+            tu_view_decls_[seen].push_back({static_cast<u32>(tu_count_), read_of_line(toks_[at->pos].loc().line)});
+    }
     void deleted_overload_check(const Vec<Func*>& cands, Func* best, const Vec<Expr*>& args, SrcLoc loc,
                                 const char* what, bool obj_first, bool copy_init);
     void deleted_operator_check(u32 sym, const Vec<Expr*>& operands, SrcLoc loc);

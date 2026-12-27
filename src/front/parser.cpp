@@ -39,9 +39,19 @@ Program Parser::run() {
         collect_inits();
     }
     finish_noproto_calls(true);
+    // A callback of another signature needs the conversion that a thunk makes.
+    auto callback_differs = [&](const Func* a, const Func* b) {
+        auto callback = [](const Type* t) { return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func; };
+        for (usize i = 0; i < a->ty->params.size() && i < b->ty->params.size(); ++i)
+            if (Type *x = a->ty->params[i], *y = b->ty->params[i];
+                callback(x) && callback(y) && sig_key(x->base) != sig_key(y->base))
+                return true;
+        return false;
+    };
     auto link_to = [&](Func* af, Func* tf, bool symbol = false) {
         if (af != tf && !af->body && !af->link && tf->body && !af->runtime
-            && ((symbol && unit_langs_ && (af->c_linkage == 1) != (tf->c_linkage == 1)) || !alias_thunk(af, tf)))
+            && ((symbol && unit_langs_ && (af->c_linkage == 1) != (tf->c_linkage == 1) && !callback_differs(af, tf))
+                || !alias_thunk(af, tf)))
             af->link = tf;
     };
     unit_weak_end();
@@ -66,6 +76,7 @@ Program Parser::run() {
                 && none_of(prog_.funcs,
                                         [&](const Func* d) { return d->name == f->name && d->body && !d->runtime; }))
                 alias_thunk(f, r);
+    asm_same_func_.insert(asm_same_func_.end(), c_same_symbol_.begin(), c_same_symbol_.end());
     for (auto [f, first] : asm_same_func_) link_to(first, f, true);
     for (auto [f, first] : asm_same_func_) {
         while (first->link) first = first->link;
@@ -1450,12 +1461,45 @@ bool Parser::reads_have(const Vec<u32>& reads, u32 read) const {
     });
 }
 
+// The unit whose names the current token sees. An instance of a shared template sees the names of the unit that needs it.
+usize Parser::unit_at_pos() const {
+    if (pos_ >= tu_start_ || !parse_setup.exact_reads || tu_count_ >= parse_setup.exact_reads->size()) return tu_count_;
+    if (u32 r = view_home_ ? 0 : read_of_line(toks_[pos_].loc().line); r && reads_have((*parse_setup.unit_reads)[tu_count_], r)) return tu_count_;
+    return usize(std::ranges::upper_bound(past_tu_starts_, pos_) - past_tu_starts_.begin()) - 1;
+}
+// True when the text of `line`, first read in `unit`, is part of the unit that holds the current token.
+bool Parser::decl_seen(u32 unit, u32 line) const {
+    usize at = unit_at_pos();
+    if (unit == at || !parse_setup.exact_reads || at >= parse_setup.exact_reads->size()) return true;
+    u32 r = read_of_line(line);
+    return r && reads_have((*parse_setup.exact_reads)[at], r);
+}
+bool Parser::tmpls_unseen(const TemplateDef* td) const {
+    if (!cxx() || in_runtime() || td->is_class || td->is_var || (td->plain && !fns_unseen(td->plain))) return false;
+    usize at = unit_at_pos();
+    for (; td; td = td->next) {
+        if (td->runtime || td->owner || td->seen_unit == at + 1) return false;
+        if (!tu_view_decls_.contains(td) || !unseen_exact(td)) return td->seen_unit = u32(at + 1), false;
+    }
+    return true;
+}
+// True when the current unit reads no declaration of any function in the chain.
+bool Parser::fns_unseen(const Func* f) const {
+    if (!cxx() || in_runtime()) return false;
+    usize at = unit_at_pos();
+    for (; f; f = f->next_overload) {
+        if (!f->placed || f->extern_c || f->c_linkage || f->runtime || f->seen_unit == at + 1) return false;
+        if (f->view_kept ? !unseen_exact(f) : decl_seen(f->unit, f->loc.line)) return f->seen_unit = u32(at + 1), false;
+    }
+    return true;
+}
 bool Parser::unseen_exact(const void* p) const {
     auto it = tu_view_decls_.find(p);
-    if (it == tu_view_decls_.end() || pos_ < tu_start_ || tu_count_ >= parse_setup.exact_reads->size()) return false;
-    const Vec<u32>& reads = (*parse_setup.exact_reads)[tu_count_];
+    usize at = unit_at_pos();
+    if (it == tu_view_decls_.end() || at >= parse_setup.exact_reads->size()) return false;
+    const Vec<u32>& reads = (*parse_setup.exact_reads)[at];
     return none_of(it->second, [&](Pair<u32, u32> e) {
-        return e.first == tu_count_ || (e.second && reads_have(reads, e.second));
+        return e.first == at || (e.second && reads_have(reads, e.second));
     });
 }
 
@@ -1470,7 +1514,7 @@ bool Parser::ns_view_hides(u64 id) const {
 }
 bool Parser::fn_view_hides(Func* f) {
     if (f->view_exact) [[unlikely]]
-        return pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth) ? f->exact_older : unseen_exact(f);
+        return in_runtime() ? false : unseen_exact(f);
     if (pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth) || in_runtime()) return false;
     Vec<Pair<u32, u32>>& v = tu_view_decls_.find(f)->second;
     if (v.back().first == tu_count_) return false;
@@ -1490,6 +1534,58 @@ bool Parser::view_hides(const void* p, bool enums) const {
         if (auto [unit, read] = it->second[i]; unit == tu_count_ || (read && reads_have(reads, read)))
             return false;
     return true;
+}
+
+void Parser::note_meaning(u32 sym, const Entry& e, SrcLoc loc) {
+    if (!cxx() || in_runtime() || e.member || (e.kind != EntryKind::Type && e.kind != EntryKind::EnumConst)) return;
+    const void* p = e.kind == EntryKind::Type ? e.p : nullptr;
+    Vec<NameMeaning>& all = name_meanings_[sym];
+    auto differs = [&](const NameMeaning& m) { return !same_meaning(m, {0, 0, 0, 0, p, e.value}); };
+    if (!names_differ_.contains(sym) && any_of(all, differs))
+        names_differ_.insert(sym);
+    all.push_back({pos_, cur_ns_, u32(tu_count_), loc.line, p, e.value});
+}
+// The same text in units can name different types: a typedef or an enumerator of each unit. True when the first `n`
+// tokens at `a` and at `b` hold such a name.
+bool Parser::names_differ(usize a, usize b, usize n) const {
+    if (names_differ_.empty() || !cxx()) return false;
+    auto meaning = [&](usize at, u32 sym) {
+        const NameMeaning* found = nullptr;
+        usize unit = at >= tu_start_ ? tu_count_
+            : usize(std::ranges::upper_bound(past_tu_starts_, at) - past_tu_starts_.begin()) - 1;
+        for (const NameMeaning& m : name_meanings_.find(sym)->second) {
+            u32 r = m.unit == unit || m.at >= at ? 0 : read_of_line(m.line);
+            if (m.at < at && encloses(m.ns, cur_ns_)
+                && (m.unit == unit || (r && unit < parse_setup.exact_reads->size()
+                                       && reads_have((*parse_setup.exact_reads)[unit], r))))
+                found = &m;
+        }
+        return found;
+    };
+    for (usize k = 0; k < n; ++k) {
+        if (toks_[a + k].kind != Tok::Ident || !names_differ_.contains(toks_[a + k].sym)) continue;
+        const NameMeaning *x = meaning(a + k, toks_[a + k].sym), *y = meaning(b + k, toks_[b + k].sym);
+        if (x && y && !same_meaning(*x, *y)) return true;
+    }
+    return false;
+}
+
+// Marks an entry of a shared header, so that only the units that read this text see the name.
+void Parser::set_entry_view(Entry& e, u32 sym, SrcLoc loc) {
+    bool own_name = e.kind == EntryKind::Type && static_cast<Type*>(e.p)->is_class()
+        && class_head_name(static_cast<Type*>(e.p), sym) && !in_header_unnamed();
+    if (!cxx() || in_runtime() || in_user_std_ || e.member || own_name || in_tu_main(loc)
+        || (e.kind != EntryKind::Type && e.kind != EntryKind::EnumConst))
+        return;
+    Pair<u32, u32> v{u32(tu_count_), read_of_line(loc.line)};
+    if (entry_views_.empty() || entry_views_.back() != v) entry_views_.push_back(v);
+    e.view = u32(entry_views_.size());
+}
+bool Parser::entry_view_hides(u32 view) const {
+    usize unit = unit_at_pos();
+    auto [at, read] = entry_views_[view - 1];
+    return unit < parse_setup.exact_reads->size() && at != unit
+        && !(read && reads_have((*parse_setup.exact_reads)[unit], read));
 }
 
 bool Parser::lang_at(usize pos) const {
@@ -1598,6 +1694,7 @@ void Parser::end_translation_unit() {
     tu_enums_.clear();
     tu_unit_defs_built_ = false;
     ++tu_count_;
+    past_tu_starts_.push_back(tu_start_);
     tu_start_ = pos_;
     for (usize k = 1; k < nss_.size(); ++k)
         if (nss_[k].sym == 0 && (!nss_[k].header || group_end)) {

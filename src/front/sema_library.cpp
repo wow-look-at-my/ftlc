@@ -46,16 +46,12 @@ bool Parser::header_static_again(const Entry* e, SrcLoc loc) const {
     if (!e || e->kind != EntryKind::Var || e->depth != 0 || e->ns != cur_ns_ || !tu_main_lines_ || !cxx()) return false;
     const Var* v = static_cast<const Var*>(e->p);
     u32 r = read_of_line(loc.line);
-    return v->header_static && r && r != read_of_line(v->loc.line);
+    return v->header_static && (r != read_of_line(v->loc.line) || (!r && v->unit != tu_count_));
 }
 
 Var* Parser::header_static_pick(Var* v) const {
-    auto read_in = [&](const Var* w) {
-        u32 r = read_of_line(w->loc.line);
-        return r && reads_have((*parse_setup.exact_reads)[tu_count_], r);
-    };
-    if (pos_ < tu_start_ || tu_count_ >= parse_setup.exact_reads->size() || !read_of_line(v->loc.line) || read_in(v))
-        return v;
+    auto read_in = [&](const Var* w) { return decl_seen(w->unit, w->loc.line); };
+    if (read_in(v)) return v;
     const auto& st = table_[v->name];
     auto at = std::ranges::find(st, static_cast<void*>(v), &Entry::p);
     for (usize i = st.size(); at != st.end() && i--;)

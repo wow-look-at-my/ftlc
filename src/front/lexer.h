@@ -124,6 +124,7 @@ enum : u8 {
     SufFloatN = 0x08,
     SufBitInt = 0x08,
     SufSoft = 0x10,
+    SufCounter = 0x20,
     SufUnterminated = 0x40,
     SufImag = 0x40,
     SufRadix = 0x80
