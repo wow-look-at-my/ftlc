@@ -7577,12 +7577,15 @@ void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params
             if (ok && (ex > exact || (ex == exact && (cvx || !cv_exact)))) target = m, exact = ex, cv_exact = cvx;
         }
     bool defaulted = is(Tok::Assign) && peek(1).kind == Tok::KwDefault;
-    if (!target && tu_main_lines_ && (is(Tok::LBrace) || is(Tok::Colon) || defaulted))
+    bool declared = false;
+    for (Type* c = cls; is(Tok::Semi) && c && c->is_struct(); c = c->sd->outer) declared |= c->sd->tmpl != nullptr;
+    if (!target && tu_main_lines_ && (is(Tok::LBrace) || is(Tok::Colon) || defaulted || declared))
         for (Func* m : cls->sd->methods)
-            if (m->method == name && m->body && (is_inline || m->declared_inline || main_line(peek().loc().line) != 1) && !m->inst_of
+            if (m->method == name && m->body && (declared || is_inline || m->declared_inline || main_line(peek().loc().line) != 1) && !m->inst_of
                 && m->const_method == last_const_qual_ && m->ref_qual == last_ref_qual_
                 && m->ty->params.size() - m->hidden == fty->params.size()
                 && equal(fty->params, std::span(m->ty->params).subspan(m->hidden), [&](Type* x, Type* y) { return same_type(x, y); })) {
+                if (declared) return void(next());
                 if (defaulted) {
                     pos_ += 2;
                     expect(Tok::Semi);

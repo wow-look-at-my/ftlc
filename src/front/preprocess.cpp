@@ -3734,10 +3734,10 @@ struct Preprocessor {
                 unit_files.insert(program_files->id[f]);
         Vec<u8>& ml = *program_files->main_lines;
         ml.resize(base, 0);
-        ml.resize(program_files->next_line, share && !unit_langs ? 0 : 2);
+        ml.resize(program_files->next_line, sharing() ? 0 : 2);
         if (f == program_files->units[unit_at].root)
             std::fill(ml.begin() + base + (program_files->units[unit_at].main_line - first),
-                      ml.end() - (share && !unit_langs ? 2 : 0), u8{1});
+                      ml.end() - (sharing() ? 2 : 0), u8{1});
         return TokenSpan(own);
     }
     Vec<Pair<u32, SrcLoc>> copied_strings;
@@ -3789,7 +3789,8 @@ struct Preprocessor {
     void begin_unit() {
         const ProgramFiles::UnitFiles& u = program_files->units[unit_at];
         std::ranges::fill(once, 0);
-        ns_open.clear(), ns_scanned = dst->size();
+        ns_open.clear(), ns_scanned = ns_from = dst->size();
+        statics = {}, statics.at = dst->size(), static_prototypes.clear();
         expansion_line = 0;
         line_states.clear(), open_ifs.clear();
         unit_base_files.push_back({program_files->next_line, u.base});
@@ -4005,7 +4006,6 @@ struct Preprocessor {
         return guard != ~0u ? is_defined(guard) : unit_reads.contains(read) || once[read_file[read]];
     }
     void reuse(u32 read, u32 guard) {
-/*TR*/if (getenv("FTR") && reads.contains(read)) fprintf(stderr, "u%zu   %*sreuse %u guard=%s has=%d unit_reads=%d once=%d\n", unit_at, int(replaying*2), "", read, guard == ~0u ? "-" : interner().name(guard).data(), has_read(read, guard), unit_reads.contains(read), once[read_file[read]]);
         if (!open_reads.empty() && !replaying) read_log.push_back({guard, read, 2, {}});
         if (has_read(read, guard)) return;
         auto it = reads.find(read);
@@ -4052,15 +4052,16 @@ struct Preprocessor {
         UnorderedSet<u32> expanded, included;
         Vec<Dep> deps;
         UnorderedMap<u64, Vec<String>> dep_keys;
-        u32 n, log_from;
         usize frame, cond;
         Vec<u32> ctx;
-        bool kept;
         i64 counter;
+        u32 n, log_from, prototypes;
+        bool kept;
     };
     UnorderedMap<u32, Vec<FileRead>> file_reads;
     Vec<OpenRead> open_reads;
     Vec<u32> read_file{0}, read_parent{0};
+    Vec<u8> read_kept{0};
     UnorderedMap<u32, Vec<Dep>> read_deps;
     UnorderedMap<u32, Vec<u32>> read_nested, reads_inside;
     Vec<u32> read_guard_sym{0};
@@ -4077,8 +4078,7 @@ struct Preprocessor {
     UnorderedSet<u32> unit_files, unit_reads_all;
     Vec<u8> pragma_once;
     Vec<u32> ns_open;
-    u32 ns_pending = 0, ns_line = 0;
-    usize ns_scanned = 0;
+    usize ns_scanned = 0, ns_from = 0;
     String macro_value(const Macro* m) const {
         if (!m) return "\x01";
         String v = m->function_like ? "(" : "";
@@ -4102,8 +4102,9 @@ struct Preprocessor {
         for (const Frame& f : frames) g += guarded(f.file);
         return open_ifs.size() - min(g, open_ifs.size());
     }
-    void note_dep(u32 sym, const String& value, u32 via = 0) {
+    void note_dep(u32 sym, const String& value, u32 via = 0, bool earlier = false) {
         u32 d = sym < def_read.size() ? def_read[sym] : 0;
+        if (earlier && (value == "\x03" ? is_defined(sym) : value != "\x02" && !value.starts_with('\x06') && value_of(sym) != value)) d = 0;
         if (u32 m = d & ~text_bit; m && !via && m != open_reads.back().n && value != "\x01" && value != "\x03")
             if (auto [at, fresh] = used_at.try_emplace(u64{m} << 32 | sym, 0); fresh || used_from[m][at->second].value != value)
                 at->second = u32(used_from[m].size()), used_from[m].push_back({String(value), sym, serial_of(sym)});
@@ -4210,65 +4211,96 @@ struct Preprocessor {
         }
         return pragma_once[id] == 2;
     }
-    Vec<u8> file_state;
-    u8 file_state_of(u32 file) {
-        u32 id = program_files->id[file];
-        if (file_state.size() <= id) file_state.resize(program_files->id_file.size(), 0);
-        if (file_state[id]) return file_state[id];
-        file_state[id] = 1;
-        TokenSpan s = file_span(file);
+    struct StaticScan {
+        enum Found : u8 { Nothing, Object, Prototype, Definition };
+        usize at = 0, inside = 0, parens = 0, unnamed = 0;
         Vec<u8> braces;
-        usize inside = 0, parens = 0;
+        u32 name = 0, last = 0;
         bool is_static = false, is_const = false, call = false, ns = false, in_static = false, first = true, init = false;
-        auto fresh = [&] { is_static = is_const = call = ns = init = false, parens = 0, first = true; };
-        for (usize k = 0; k < s.size(); ++k) {
-            Tok t = s[k].kind;
-            if (t == Tok::Hash && s[k].line_start) {
-                while (k + 1 < s.size() && !s[k + 1].line_start) ++k;
-                continue;
-            }
-            if (t == Tok::KwNamespace && k + 1 < s.size() && s[k + 1].kind == Tok::LBrace) return file_state[id] = 3;
+        bool ns_last = false, tmpl = false;
+        void fresh() {
+            is_const = call = ns = init = tmpl = false, parens = 0, first = true;
+            is_static = unnamed && !inside;
+        }
+        Found next(const Token& tok) {
+            Tok t = tok.kind;
+            bool opens_unnamed = exchange(ns_last, t == Tok::KwNamespace) && t == Tok::LBrace && !inside;
+            u32 before = exchange(last, t == Tok::Ident ? tok.sym : 0);
+            if (t == Tok::Semi && first) return Nothing;
             if (t == Tok::KwNamespace || (t == Tok::KwExtern && first)) ns = true;
             else if (t == Tok::KwStatic) is_static = true;
-            else if (t == Tok::KwConst || t == Tok::KwConstexpr) is_const = true;
+            else if (t == Tok::KwTemplate) tmpl |= first;
+            else if (t == Tok::KwConst || t == Tok::KwConstexpr || t == Tok::KwUsing || t == Tok::KwTypedef) is_const = true;
             else if (t == Tok::Star && !init) is_const = false;
             else if (t == Tok::Comma && parens == 0) init = false;
-            else if (t == Tok::LParen) call = true, ++parens;
+            else if (t == Tok::LParen) name = parens++ || !before ? name : before, call = true;
             else if (t == Tok::RParen && parens) --parens;
             first = false;
             if (t == Tok::Assign && parens == 0) init = true;
             bool ends = t == Tok::Semi || (parens == 0 && (t == Tok::Assign || t == Tok::LBrace));
-            if (ends && is_static && !is_const && !(call && t == Tok::LBrace) && (!inside || in_static)) file_state[id] = 2;
+            Found found = Nothing;
+            if (ends && is_static && !(call && tmpl) && (!inside || in_static)) {
+                if (call && t == Tok::LBrace) found = inside ? Nothing : Definition;
+                else if (call && !inside && !init) found = Prototype;
+                else if (!is_const) found = Object;
+            }
             if (t == Tok::LBrace) {
                 bool open = !inside && ns && !call;
-                if (!inside && !open) in_static = is_static && call;
-                braces.push_back(!open), inside += !open;
+                if (!inside && !open) in_static = is_static && call && !tmpl;
+                braces.push_back(opens_unnamed ? 2 : !open), inside += !open, unnamed += opens_unnamed;
                 fresh();
             } else if (t == Tok::RBrace) {
-                if (!braces.empty()) inside -= take_back(braces);
+                u8 b = braces.empty() ? u8{0} : take_back(braces);
+                inside -= b == 1, unnamed -= b == 2;
                 fresh();
             } else if (t == Tok::Semi && parens == 0) {
                 fresh();
             }
+            return found;
         }
-        return file_state[id];
+    };
+    StaticScan statics;
+    Vec<Pair<u32, u32>> static_prototypes;
+    u32 static_prototype_count = 0;
+    // Each unit owns its static objects, so no other unit can use a read that holds one. The same is true of a static
+    // prototype that the read does not define. The scan looks at the expanded text: a macro can hide the word 'static'.
+    // A function template is shared, with its local statics: core headers of large programs hold such templates.
+    void scan_statics() {
+        statics.at = min(statics.at, dst->size());
+        bool found = false;
+        for (; statics.at < dst->size(); ++statics.at) {
+            StaticScan::Found f = statics.next((*dst)[statics.at]);
+            if (f == StaticScan::Object) found = true;
+            else if (f == StaticScan::Prototype) static_prototypes.push_back({statics.name, ++static_prototype_count});
+            else if (f == StaticScan::Definition && !static_prototypes.empty()) 
+                erase_if(static_prototypes, [&](const Pair<u32, u32>& p) { return p.first == statics.name; });
+        }
+        if (found)
+            for (OpenRead& r : open_reads) r.kept = false;
     }
+    // The braces that are open around an #include. A read is good only for the same ones: the namespace, extern "C".
     Vec<u32> ns_context() {
         for (; ns_scanned < dst->size(); ++ns_scanned) {
-            const Token& t = (*dst)[ns_scanned];
-            if (t.kind == Tok::KwNamespace) {
-                const Token* n = ns_scanned + 1 < dst->size() ? &(*dst)[ns_scanned + 1] : nullptr;
-                ns_pending = n && n->kind == Tok::Ident && n->line == t.line ? n->sym : 0, ns_line = t.line;
-            } else if (t.kind == Tok::LBrace) {
-                ns_open.push_back(t.line == ns_line ? ns_pending : 0), ns_pending = 0;
-            } else if (t.kind == Tok::RBrace && !ns_open.empty()) {
-                ns_open.pop_back();
+            Tok k = (*dst)[ns_scanned].kind;
+            if (k == Tok::LBrace) {
+                ns_open.push_back(brace_owner(min(ns_from, ns_scanned), ns_scanned));
+            } else if (k == Tok::RBrace) {
+                if (!ns_open.empty()) ns_open.pop_back();
+            } else if (k != Tok::Semi) {
+                continue;
             }
+            ns_from = ns_scanned + 1;
         }
-        Vec<u32> ctx;
-        for (u32 n : ns_open)
-            if (n) ctx.push_back(n);
-        return ctx;
+        return ns_open;
+    }
+    u32 brace_owner(usize from, usize to) const {
+        bool ns = false, linkage = to == from + 2 && (*dst)[from].kind == Tok::KwExtern && (*dst)[from + 1].kind == Tok::StrLit;
+        if (linkage) return lx.strings[(*dst)[from + 1].str] == "C" ? 1 : 2;
+        u32 h = 3;
+        for (usize k = from; k < to; ++k)
+            if (const Token& t = (*dst)[k]; t.kind == Tok::KwNamespace) ns = true;
+            else if (ns && t.kind == Tok::Ident) h = h * 0x9E3779B1 + t.sym + 1;
+        return ns ? h & ~(1u << 31) : u32(to) | 1u << 31;
     }
     UnorderedMap<u32, Vec<u32>> plain_in, shadowed;
     Vec<u32> plain_seen;
@@ -4313,10 +4345,12 @@ struct Preprocessor {
         }
     }
     void share_read(u32 n) {
+        if (!read_kept[n])
+            for (OpenRead& r : open_reads) r.kept = false;
         if (!open_reads.empty()) reads_inside[open_reads.back().n].push_back(n);
         have_read(n);
         if (auto d = read_deps.find(n); d != read_deps.end())
-            for (const Dep& e : d->second) note_dep(e.sym, e.value, e.via ? e.via : n);
+            for (const Dep& e : d->second) note_dep(e.sym, e.value, e.via ? e.via : n, true);
         bool top = cond_now() == 0;
         if (!open_reads.empty() && top) read_nested[open_reads.back().n].push_back(n);
         share_seen.resize(read_file.size());
@@ -4391,7 +4425,6 @@ struct Preprocessor {
         if (auto u = unit_read_of.find(id); !n && u != unit_read_of.end() && !reread) n = u->second;
         u32 guard = g ? g : po ? ~0u : bg ? bg : ~0u;
         u8 had = once[id];
-/*TR*/if (getenv("FTR")) fprintf(stderr, "u%zu %*sinclude %s skip=%d g=%s bg=%s po=%d same=%u n=%u reread=%d\n", unit_at, int(frames.size()*2), "", program_files->id_file.size() ? String(map_file(first_line_of(file))).c_str() : "", skip, g ? interner().name(g).data() : "-", bg ? interner().name(bg).data() : "-", po, same, n, reread);
         if (n) {
             reuse(n, guard);
             share_read(n);
@@ -4399,6 +4432,8 @@ struct Preprocessor {
         if (hit) {
             once[id] = 1;
             unit_read_of[id] = n;
+
+
 
             return false;
         }
@@ -4419,19 +4454,16 @@ struct Preprocessor {
         usize c = cond_now();
         if (no_new_read || !(g || po || (c == 0 && bg))) return;
         note_plain();
+        scan_statics();
         auto n = u32(read_file.size());
-/*TR*/if (getenv("FTR")) fprintf(stderr, "u%zu %*s open %u\n", unit_at, int(frames.size()*2), "", n);
         read_file.push_back(program_files->id[file]),
             read_parent.push_back(open_reads.empty() ? 0 : open_reads.back().n),
-            read_guard_sym.push_back(g ? g : po || !bg ? ~0u : bg);
+            read_guard_sym.push_back(g ? g : po || !bg ? ~0u : bg), read_kept.push_back(1);
         u32 id = program_files->id[file];
         unit_reads.insert(n);
         if (!open_reads.empty()) read_log.push_back({read_guard_sym[n], n, 3, {}});
         if (!open_reads.empty() && c == 0) read_nested[open_reads.back().n].push_back(n);
-        open_reads.push_back({{}, {}, {}, {}, {}, n, u32(read_log.size()), frames.size() + 1, c, include_ctx, true, next_counter});
-        if (file_state_of(file) == 2
-            && none_of(open_reads, [&](const OpenRead& r) { return file_state[read_file[r.n]] == 3; }))
-            for (OpenRead& r : open_reads) r.kept = false;
+        open_reads.push_back({{}, {}, {}, {}, {}, frames.size() + 1, c, include_ctx, next_counter, n, u32(read_log.size()), static_prototype_count, true});
         u32 guard = g ? g : po ? 0 : bg;
         if (guard)
             for (OpenRead& r : open_reads) r.defined.insert(guard);
@@ -4442,9 +4474,12 @@ struct Preprocessor {
     }
     void close_read() {
         note_plain();
+        scan_statics();
         OpenRead r = std::move(open_reads.back());
         open_reads.pop_back();
         reads[r.n] = {r.log_from, u32(read_log.size())};
+        r.kept &= none_of(static_prototypes, [&](const Pair<u32, u32>& p) { return p.second > r.prototypes; });
+        read_kept[r.n] = r.kept;
         read_deps[r.n] = r.deps;
         Vec<u32> inside;
         if (auto it = reads_inside.find(r.n); it != reads_inside.end())

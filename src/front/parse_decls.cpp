@@ -1497,11 +1497,13 @@ Type* Parser::struct_spec() {
     if (td_anon && slot) slot = nullptr;
     if (cxx() && slot && !anon && depth() == 0 && class_body_depth_ == 0 && !nested_outer_ && is(Tok::LBrace)
         && slot->is_struct() && slot->sd->complete && slot->sd->def_pos >= user_start_ && slot->sd->def_unit != tu_count_
-        && !(tu_main_lines_ && in_tu_main(loc)))
-        if (usize k = tu_first_difference(slot->sd->def_pos, pos_); k != SIZE_MAX) {
+        && !(tu_main_lines_ && in_tu_main(loc))) {
+        if (in_header_unnamed()) slot = nullptr;
+        else if (usize k = tu_first_difference(slot->sd->def_pos, pos_); k != SIZE_MAX) {
             odr_differs(slot->sd->def_pos, k, name, loc);
             slot = nullptr;
         }
+    }
     if (view_filter_ && slot && cxx() && !anon && depth() == 0 && class_body_depth_ == 0 && !in_runtime())
         tu_view_decls_[slot].push_back({static_cast<u32>(tu_count_), read_of_line(loc.line)});
     if (tu_main_lines_ && (!anon || td_anon) && depth() == 0 && !nested_outer_ && in_tu_main(loc))
@@ -1827,11 +1829,25 @@ Type* Parser::enum_spec(StructDef* owner) {
             c_forward = prior, packed |= enum_is(prior, &EnumDef::c_fwd_packed);
     }
     bool same_as_prev = false;
+    bool known_enum = false;
+    // A header that declares the enumeration again makes the name visible in each unit that reads that header.
+    auto named_here = [&](const Type* t) {
+        const Entry* e = lookup(name);
+        return e && e->kind == EntryKind::Type && e->p == t && (!e->view || entry_views_[e->view - 1] == Pair<u32, u32>{u32(tu_count_), read_of_line(name_at.line)});
+    };
     u32 anon_key = 0;
     if (name && cxx()) {
         type_lookup_ = true;
         Type* prior = qual ? qual : typedef_named(name);
         type_lookup_ = false;
+        if (!prior && view_filter_ && !owner && depth() == 0 && class_body_depth_ == 0 && name < table_.size())
+            for (const Entry& x : table_[name])
+                if (Type* t = x.kind == EntryKind::Type && x.depth == 0 && x.view && x.ns == cur_ns_
+                        ? static_cast<Type*>(x.p) : nullptr)
+                    if (const EnumDef* d = enum_def(t);
+                        d && (!is(Tok::LBrace) || !d->defined
+                              || (d->at.first != SIZE_MAX && tu_first_difference(d->at.first, enum_at) == SIZE_MAX)))
+                        prior = t;
         if (const EnumDef* pd = prior ? enum_def(prior) : nullptr; prior && (!pd || pd->key.empty()))
             prior = nullptr;
         else if (prior && (is(Tok::LBrace) || (!qual && (scoped || fixed) && is(Tok::Semi)))) {
@@ -1859,7 +1875,7 @@ Type* Parser::enum_spec(StructDef* owner) {
                 same_as_prev = true;
         if (same_as_prev) enum_ty = prior;
         else if (prior && prior->is_enum && (!is(Tok::LBrace) || !enum_scope(prior))) {
-            enum_ty = prior;
+            enum_ty = prior, known_enum = !owner && depth() == 0 && view_filter_;
             if (const EnumDef* pd = enum_def(prior); pd && pd->fixed && (fixed || scoped || is(Tok::LBrace))
                 && !in_runtime() && !is_dependent(underlying) && !is_dependent(prior)) {
                 const Type* u = Types::unqual(underlying);
@@ -1906,10 +1922,10 @@ Type* Parser::enum_spec(StructDef* owner) {
         skip_class_body();
         if (!scoped)
             for (auto& [sym, v] : enums_[enum_ty].scope) declare(sym, EntryKind::EnumConst, enum_ty, v, name_at);
-        if (name && typedef_named(name) != enum_ty) declare(name, EntryKind::Type, enum_ty, 0, name_at);
+        if (name && !named_here(enum_ty)) declare(name, EntryKind::Type, enum_ty, 0, name_at);
         return cur_ns_ = sv_ns, enum_ty;
     }
-    if (cxx() && name && !qual && is(Tok::LBrace) && enum_ty->is_enum && typedef_named(name) != enum_ty) {
+    if (cxx() && name && !qual && (is(Tok::LBrace) || known_enum) && enum_ty->is_enum && !named_here(enum_ty)) {
         declare(name, EntryKind::Type, enum_ty, 0, name_at);
         if (owner) owner->add_nested(name, enum_ty);
     }
@@ -6367,7 +6383,7 @@ void Parser::top_level() {
                 expect(Tok::Semi);
                 return;
             }
-            decl_internal_ = ds.is_static && depth() == 0;
+            decl_internal_ = depth() == 0 && (ds.is_static || in_header_unnamed());
             decl_inline_ = ds.is_inline;
             Func* f;
             {
@@ -6497,7 +6513,7 @@ void Parser::top_level() {
                     && !extern_reads_elsewhere(name);
             };
             decl_internal_ = depth() == 0
-                && ((ds.is_static && (ds.static_kw || !ds.is_tls))
+                && ((ds.is_static && (ds.static_kw || !ds.is_tls)) || (!ds.is_extern && in_header_unnamed())
                     || (!cxx() && ds.is_constexpr)
                     || (cxx() && !ds.is_extern && !ds.is_inline && ty->kind != TypeKind::Ref
                         && (ty->elem()->is_ptr() ? (ds.is_constexpr && !ds.is_constinit) || (gcv & Var::obj_const)
@@ -6535,17 +6551,25 @@ void Parser::tu_redefinition(Func* f, bool is_inline, SrcLoc loc) {
 }
 
 usize Parser::tu_first_difference(usize a, usize b, bool to_semi) const {
+    auto same_token = [&](const Token& x, const Token& y) {
+        bool same = x.kind == y.kind && x.suffix == y.suffix;
+        if (same && (x.kind == Tok::StrLit || x.kind == Tok::PPNumber)) return lx_.strings[x.str] == lx_.strings[y.str];
+        if (same && (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit))
+            return x.ival == y.ival;
+        return same;
+    };
+    // The class parser moves 'friend' to the front of a declaration.
+    auto is_friend = [](const Token& t) { return t.kind == Tok::Ident && t.sym == S_friend; };
     for (usize k = 0, depth = 0;; ++k) {
         const Token &x = toks_[a + k], &y = toks_[b + k];
-        bool same = x.kind == y.kind && x.suffix == y.suffix;
-        if (same && (x.kind == Tok::StrLit || x.kind == Tok::PPNumber))
-            same = lx_.strings[x.str] == lx_.strings[y.str];
-        else if (same && (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit))
-            same = x.ival == y.ival;
-        if (!same) return k;
-        if (x.kind == Tok::Eof || (to_semi && depth == 0 && x.kind == Tok::Semi)) return SIZE_MAX;
+        bool same = same_token(x, y);
+        bool swapped = !same && (is_friend(x) || is_friend(y)) && same_token(x, toks_[b + k + 1])
+            && same_token(toks_[a + k + 1], y);
+        if (swapped) ++k;
+        else if (!same) return k;
+        if (x.kind == Tok::Eof || (to_semi && depth == 0 && x.kind == Tok::Semi)) return names_differ(a, b, k) ? k : SIZE_MAX;
         if (x.kind == Tok::LBrace) ++depth;
-        if (x.kind == Tok::RBrace && depth && --depth == 0) return SIZE_MAX;
+        if (x.kind == Tok::RBrace && depth && --depth == 0) return names_differ(a, b, k) ? k : SIZE_MAX;
     }
 }
 
@@ -7239,6 +7263,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         Var* g = new_var(name, ty);
         g->loc = loc;
         g->global = true;
+        g->unit = u32(tu_count_);
         g->tls = ds.is_tls;
         g->is_const = cxx() ? decl_const(ty, ds) : c_const;
         g->data.assign(ty->size, 0);

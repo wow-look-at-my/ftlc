@@ -2846,7 +2846,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         for (const Unit& u : *units) mixed |= u.cxx != (*units)[0].cxx;
         if (mixed) {
             Vec<Unit> by_lang;
-            for (int c = 1; c >= 0; --c)
+            for (int c = 0; c <= 1; ++c)
                 for (Unit& u : *units)
                     if (u.cxx == (c == 1)) by_lang.push_back(std::move(u));
             units->swap(by_lang);

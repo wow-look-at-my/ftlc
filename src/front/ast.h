@@ -451,6 +451,7 @@ struct Var {
     bool in_return_slot = false;
     u8 header_static = 0;
     bool header_code_use = false;
+    u32 unit = 0;
     bool spec_def = false;
     bool unused_cand = false;
     SrcLoc loc;
@@ -651,7 +652,7 @@ struct Func {
     bool own_entry : 1 = false;
     bool view_kept : 1 = false;
     bool view_exact : 1 = false;
-    bool exact_older : 1 = false;
+    bool file_local : 1 = false;
     bool probe_from : 1 = false;
     bool gated : 1 = false;
     bool is_static = false, is_virtual = false, is_pure = false, is_ctor = false, is_explicit = false;
@@ -685,6 +686,7 @@ struct Func {
     bool body_use = false;
     bool declared_inline = false;
     u32 inline_unit = 0;
+    u32 unit = 0;
     u32 c_ext_unit = 0;
     bool inline_out_of_class = false;
     bool in_class = false;

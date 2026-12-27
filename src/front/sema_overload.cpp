@@ -466,6 +466,18 @@ static bool same_register_classes(const Type* a, const Type* b) {
         || a->base->is_float() == b->base->is_float();
 }
 
+// Extern "C" declarations of one symbol can name types of different namespaces or files.
+static bool same_c_call(const Type* a, const Type* b) {
+    auto same = [](const Type* x, const Type* y) {
+        bool sx = x->is_struct(), ref = x->kind == TypeKind::Ref || y->kind == TypeKind::Ref;
+        return sx == y->is_struct() && !ref && x->size == y->size && x->is_float() == y->is_float();
+    };
+    if (a->params.size() != b->params.size() || a->variadic != b->variadic) return false;
+    for (usize i = 0; i < a->params.size(); ++i)
+        if (!same(a->params[i], b->params[i])) return false;
+    return same(a->base, b->base);
+}
+
 static bool replaces_library(const Type* lib, const Type* own) {
     auto kind = [](const Type* t) { return t->is_float() ? 1 : t->is_integer() ? 2 : t->is_ptr() ? 3 : 4; };
     if (lib->params.size() != own->params.size()) return false;
@@ -528,6 +540,8 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         f->strict_noexcept = last_noexcept_strict_;
         f->noexcept_false = last_noexcept_spec_ && !last_noexcept_;
         f->runtime = in_runtime();
+        f->unit = u32(tu_count_);
+        f->file_local = f->view_exact = cxx() && decl_internal_ && view_filter_ && !in_runtime();
         f->c_runtime = runtime_c_pos(pos_);
         f->param_cv = pcv;
         f->extern_c = cxx() && user_extern_c_ && !in_runtime() && !cur_class_;
@@ -619,12 +633,12 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                     Func* nf = make();
                     if (is(Tok::LBrace) && !c->body) c->link = nf;
                     else nf->link = c;
-                    table_[name].back().p = nf;
+                    const_cast<Entry*>(e)->p = nf, forget_lookup(name);
                     return nf;
                 }
         }
         for (Func **at = nullptr, *f = head; f; at = &f->next_overload, f = f->next_overload)
-            if (!cxx() || (same_redecl_signature(f) && !cv_differs(f))) {
+            if (!cxx() || (!(f->file_local && !decl_seen(f->unit, f->loc.line)) && same_redecl_signature(f) && !cv_differs(f))) {
                 if (cxx() && e->ns != cur_ns_ && depth() == 0 && decl_ns_ < 0 && !force_global_ && !in_runtime()
                     && !f->runtime && !f->extern_c)
                     if (int via = inline_ns_redeclared(f, name, e->ns, loc); via > 0) return declared_anew();
@@ -633,7 +647,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                     if (auto d = tu_defs_.find(f); d != tu_defs_.end() && d->second.unit != tu_count_) {
                         Func* nf = make();
                         nf->next_overload = f->next_overload;
-                        if (read_of_line(f->loc.line)) nf->next_overload = f, f->view_exact = f->exact_older = nf->view_exact = true;
+                        if (read_of_line(f->loc.line)) nf->next_overload = f, f->view_exact = nf->view_exact = true;
                         if (at) *at = nf;
                         else const_cast<Entry*>(e)->p = nf, forget_lookup(name);
                         return nf;
@@ -729,6 +743,8 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                     || (unit_langs_ && (f->c_linkage == 1 ? it->second->extern_c : f->extern_c && it->second->c_linkage == 1)
                         && same_register_classes(f->ty, it->second->ty))))
                 asm_same_func_.push_back({f, it->second}), cand_filters_ = true;
+            else if (!fresh && f->extern_c && it->second->extern_c && same_c_call(f->ty, it->second->ty))
+                c_same_symbol_.push_back({f, it->second});
         }
     }
     if (chain) {
