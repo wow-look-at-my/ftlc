@@ -945,6 +945,13 @@ Expr* Parser::same_class_prvalue(Type* ty, const Vec<Expr*>& args, bool braced) 
                     if (!et || !et->is_scalar() || !method_index(ty->sd)->conversions.empty()) return nullptr;
                 }
             }
+    // The cast names the type: the const of a function's return type does not survive it.
+    if (((a->ty->cv | a->b->ty->cv) & ~ty->cv) && !in_runtime()) {
+        Expr* v = arena().make<Expr>(*a->b);
+        v->ty = Types::qual(Types::unqual(v->ty), ty->cv);
+        a = arena().make<Expr>(*a);
+        a->b = v, a->ty = v->ty;
+    }
     return a;
 }
 

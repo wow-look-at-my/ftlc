@@ -1,13 +1,11 @@
 #include <limits.h>
 #include <strings.h>
-
 #define	JEMALLOC_VERSION "3.6.0-0-g46c0af68bd248b04df75e4f92d5fb804c3d75340"
 #define	JEMALLOC_VERSION_MAJOR 3
 #define	JEMALLOC_VERSION_MINOR 6
 #define	JEMALLOC_VERSION_BUGFIX 0
 #define	JEMALLOC_VERSION_NREV 0
 #define	JEMALLOC_VERSION_GID "46c0af68bd248b04df75e4f92d5fb804c3d75340"
-
 #  define MALLOCX_LG_ALIGN(la)	(la)
 #  if LG_SIZEOF_PTR == 2
 #    define MALLOCX_ALIGN(a)	(ffs(a)-1)
@@ -16,9 +14,7 @@
 	 ((a < (size_t)INT_MAX) ? ffs(a)-1 : ffs(a>>32)+31)
 #  endif
 #  define MALLOCX_ZERO	((int)0x40)
-/* Bias arena index bits so that 0 encodes "MALLOCX_ARENA() unspecified". */
 #  define MALLOCX_ARENA(a)	((int)(((a)+1) << 8))
-
 #ifdef JEMALLOC_EXPERIMENTAL
 #  define ALLOCM_LG_ALIGN(la)	(la)
 #  if LG_SIZEOF_PTR == 2
@@ -29,13 +25,11 @@
 #  endif
 #  define ALLOCM_ZERO	((int)0x40)
 #  define ALLOCM_NO_MOVE	((int)0x80)
-/* Bias arena index bits so that 0 encodes "ALLOCM_ARENA() unspecified". */
 #  define ALLOCM_ARENA(a)	((int)(((a)+1) << 8))
 #  define ALLOCM_SUCCESS	0
 #  define ALLOCM_ERR_OOM	1
 #  define ALLOCM_ERR_NOT_MOVED	2
 #endif
-
 #ifdef JEMALLOC_HAVE_ATTR
 #  define JEMALLOC_ATTR(s) __attribute__((s))
 #  define JEMALLOC_EXPORT JEMALLOC_ATTR(visibility("default"))

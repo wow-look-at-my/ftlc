@@ -3599,6 +3599,10 @@ struct Preprocessor {
                 }
             if (kind == Tok::LParen) ++depth;
             if (kind == Tok::RParen && depth-- == 0) {
+                // Clang counts __LINE__ from the closing parenthesis, GCC from the macro name.
+                static const u32 sym_clang = interner().intern("__clang__");
+                if constexpr (std::is_same_v<Seq, TokenSpan>)
+                    if (seq[k].line > expansion_line && !program_files && macros.contains(sym_clang)) expansion_line = seq[k].line;
                 ++k;
                 args_closed = true;
                 break;

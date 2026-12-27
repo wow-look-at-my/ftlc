@@ -10218,7 +10218,8 @@ Expr* Parser::type_trait(StringView name, SrcLoc loc, bool known_only) {
         bool sv_lazy = exchange(decl_types_lazy_, decl_types_lazy_ || !in_runtime());
         Type* x = type_name();
         decl_types_lazy_ = sv_lazy, in_type_arg_ = sv_targ;
-        if (Type* y = x && x->kind == TypeKind::Ref ? x->base : x; y && base != "is_same") {
+        // is_base_of needs a complete derived class only.
+        if (Type* y = x && x->kind == TypeKind::Ref ? x->base : x; y && base != "is_same" && !(base == "is_base_of" && ts.empty())) {
             complete_lazy(y->kind == TypeKind::Array ? y->elem() : y);
             if (y->mem_of) complete_lazy(y->mem_of);
         }

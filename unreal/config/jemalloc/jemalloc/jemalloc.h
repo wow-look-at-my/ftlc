@@ -3,37 +3,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* Defined if __attribute__((...)) syntax is supported. */
 #define	JEMALLOC_HAVE_ATTR
-
-/* Support the experimental API. */
 #define	JEMALLOC_EXPERIMENTAL
-
-/*
- * Define overrides for non-standard allocator-related functions if they are
- * present on the system.
- */
 #define	JEMALLOC_OVERRIDE_MEMALIGN
 #define	JEMALLOC_OVERRIDE_VALLOC
-
-/*
- * At least Linux omits the "const" in:
- *
- *   size_t malloc_usable_size(const void *ptr);
- *
- * Match the operating system's prototype.
- */
 #define	JEMALLOC_USABLE_SIZE_CONST
-
-/* sizeof(void *) == 2^LG_SIZEOF_PTR. */
 #define	LG_SIZEOF_PTR 3
-
-/*
- * Name mangling for public symbols is controlled by --with-mangling and
- * --with-jemalloc-prefix.  With default settings the je_ prefix is stripped by
- * these macro definitions.
- */
 #ifndef JEMALLOC_NO_RENAME
 #  define je_yes
 #  define je_malloc_conf je_malloc_conf
@@ -63,17 +38,14 @@ extern "C" {
 #  define je_rallocm je_rallocm
 #  define je_sallocm je_sallocm
 #endif
-
 #include <limits.h>
 #include <strings.h>
-
 #define	JEMALLOC_VERSION "3.6.0-0-g46c0af68bd248b04df75e4f92d5fb804c3d75340"
 #define	JEMALLOC_VERSION_MAJOR 3
 #define	JEMALLOC_VERSION_MINOR 6
 #define	JEMALLOC_VERSION_BUGFIX 0
 #define	JEMALLOC_VERSION_NREV 0
 #define	JEMALLOC_VERSION_GID "46c0af68bd248b04df75e4f92d5fb804c3d75340"
-
 #  define MALLOCX_LG_ALIGN(la)	(la)
 #  if LG_SIZEOF_PTR == 2
 #    define MALLOCX_ALIGN(a)	(ffs(a)-1)
@@ -82,9 +54,7 @@ extern "C" {
 	 ((a < (size_t)INT_MAX) ? ffs(a)-1 : ffs(a>>32)+31)
 #  endif
 #  define MALLOCX_ZERO	((int)0x40)
-/* Bias arena index bits so that 0 encodes "MALLOCX_ARENA() unspecified". */
 #  define MALLOCX_ARENA(a)	((int)(((a)+1) << 8))
-
 #ifdef JEMALLOC_EXPERIMENTAL
 #  define ALLOCM_LG_ALIGN(la)	(la)
 #  if LG_SIZEOF_PTR == 2
@@ -95,13 +65,11 @@ extern "C" {
 #  endif
 #  define ALLOCM_ZERO	((int)0x40)
 #  define ALLOCM_NO_MOVE	((int)0x80)
-/* Bias arena index bits so that 0 encodes "ALLOCM_ARENA() unspecified". */
 #  define ALLOCM_ARENA(a)	((int)(((a)+1) << 8))
 #  define ALLOCM_SUCCESS	0
 #  define ALLOCM_ERR_OOM	1
 #  define ALLOCM_ERR_NOT_MOVED	2
 #endif
-
 #ifdef JEMALLOC_HAVE_ATTR
 #  define JEMALLOC_ATTR(s) __attribute__((s))
 #  define JEMALLOC_EXPORT JEMALLOC_ATTR(visibility("default"))
@@ -125,16 +93,9 @@ extern "C" {
 #  define JEMALLOC_SECTION(s)
 #  define JEMALLOC_NOINLINE
 #endif
-
-/*
- * The je_ prefix on the following public symbol declarations is an artifact
- * of namespace management, and should be omitted in application code unless
- * JEMALLOC_NO_DEMANGLE is defined (see jemalloc_mangle.h).
- */
 extern JEMALLOC_EXPORT const char	*je_malloc_conf;
 extern JEMALLOC_EXPORT void		(*je_malloc_message)(void *cbopaque,
     const char *s);
-
 JEMALLOC_EXPORT void	*je_malloc(size_t size) JEMALLOC_ATTR(malloc);
 JEMALLOC_EXPORT void	*je_calloc(size_t num, size_t size)
     JEMALLOC_ATTR(malloc);
@@ -144,7 +105,6 @@ JEMALLOC_EXPORT void	*je_aligned_alloc(size_t alignment, size_t size)
     JEMALLOC_ATTR(malloc);
 JEMALLOC_EXPORT void	*je_realloc(void *ptr, size_t size);
 JEMALLOC_EXPORT void	je_free(void *ptr);
-
 JEMALLOC_EXPORT void	*je_mallocx(size_t size, int flags);
 JEMALLOC_EXPORT void	*je_rallocx(void *ptr, size_t size, int flags);
 JEMALLOC_EXPORT size_t	je_xallocx(void *ptr, size_t size, size_t extra,
@@ -152,7 +112,6 @@ JEMALLOC_EXPORT size_t	je_xallocx(void *ptr, size_t size, size_t extra,
 JEMALLOC_EXPORT size_t	je_sallocx(const void *ptr, int flags);
 JEMALLOC_EXPORT void	je_dallocx(void *ptr, int flags);
 JEMALLOC_EXPORT size_t	je_nallocx(size_t size, int flags);
-
 JEMALLOC_EXPORT int	je_mallctl(const char *name, void *oldp,
     size_t *oldlenp, void *newp, size_t newlen);
 JEMALLOC_EXPORT int	je_mallctlnametomib(const char *name, size_t *mibp,
@@ -163,16 +122,13 @@ JEMALLOC_EXPORT void	je_malloc_stats_print(void (*write_cb)(void *,
     const char *), void *je_cbopaque, const char *opts);
 JEMALLOC_EXPORT size_t	je_malloc_usable_size(
     JEMALLOC_USABLE_SIZE_CONST void *ptr);
-
 #ifdef JEMALLOC_OVERRIDE_MEMALIGN
 JEMALLOC_EXPORT void *	je_memalign(size_t alignment, size_t size)
     JEMALLOC_ATTR(malloc);
 #endif
-
 #ifdef JEMALLOC_OVERRIDE_VALLOC
 JEMALLOC_EXPORT void *	je_valloc(size_t size) JEMALLOC_ATTR(malloc);
 #endif
-
 #ifdef JEMALLOC_EXPERIMENTAL
 JEMALLOC_EXPORT int	je_allocm(void **ptr, size_t *rsize, size_t size,
     int flags) JEMALLOC_ATTR(nonnull(1));
@@ -184,14 +140,6 @@ JEMALLOC_EXPORT int	je_dallocm(void *ptr, int flags)
     JEMALLOC_ATTR(nonnull(1));
 JEMALLOC_EXPORT int	je_nallocm(size_t *rsize, size_t size, int flags);
 #endif
-
-/*
- * By default application code must explicitly refer to mangled symbol names,
- * so that it is possible to use jemalloc in conjunction with another allocator
- * in the same application.  Define JEMALLOC_MANGLE in order to cause automatic
- * name mangling that matches the API prefixing that happened as a result of
- * --with-mangling and/or --with-jemalloc-prefix configuration settings.
- */
 #ifdef JEMALLOC_MANGLE
 #  ifndef JEMALLOC_NO_DEMANGLE
 #    define JEMALLOC_NO_DEMANGLE
@@ -224,14 +172,6 @@ JEMALLOC_EXPORT int	je_nallocm(size_t *rsize, size_t size, int flags);
 #  define rallocm je_rallocm
 #  define sallocm je_sallocm
 #endif
-
-/*
- * The je_* macros can be used as stable alternative names for the
- * public jemalloc API if JEMALLOC_NO_DEMANGLE is defined.  This is primarily
- * meant for use in jemalloc itself, but it can be used by application code to
- * provide isolation from the name mangling specified via --with-mangling
- * and/or --with-jemalloc-prefix.
- */
 #ifndef JEMALLOC_NO_DEMANGLE
 #  undef je_yes
 #  undef je_malloc_conf
@@ -261,8 +201,7 @@ JEMALLOC_EXPORT int	je_nallocm(size_t *rsize, size_t size, int flags);
 #  undef je_rallocm
 #  undef je_sallocm
 #endif
-
 #ifdef __cplusplus
 };
 #endif
-#endif /* JEMALLOC_H_ */
+#endif

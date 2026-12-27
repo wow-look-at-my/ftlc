@@ -1303,7 +1303,10 @@ bool Parser::list_converts(Type* b, Expr* a) {
         if (m->is_ctor) {
             if (desig) return false;
             user_ctor = true;
-            dflt |= !m->always_explicit && m->sig_required == 0;
+            if (dflt || m->always_explicit || m->sig_required) continue;
+            Vec<Expr*> none;
+            Vec<TArg> bound;
+            dflt = in_runtime() || !m->constraints() || !a->args().empty() || softly([&] { return deduce(m, none, bound); });
         }
     if (!user_ctor) return list_fits_aggregate(a, b);
     if (a->args().empty()) return dflt || il_ctor;
@@ -1887,10 +1890,21 @@ class_ref:
                 bound.clear();
                 if (!deduce(td, one, bound)) continue;
                 if (!fixed && fixed_param(td, 0) && !fixed_takes()) continue;
-                if (td->has_explicit) {
+                Type* p0 = td->pattern && td->pattern->kind == TypeKind::Func && !td->pattern->params.empty()
+                    ? Types::unqual(unref(td->pattern->params[0])) : nullptr;
+                bool of_class = !fixed && !in_runtime() && p0 && p0->kind == TypeKind::Dep && !(at->is_class() && at->sd->tmpl);
+                if (td->has_explicit || of_class) {
                     Func* f = nullptr;
                     softly([&] { return (f = instantiate_func(td, bound)) != nullptr; }, true);
                     if (!f || f->is_explicit) continue;
+                    // The parameter takes the argument by a standard conversion only.
+                    if (of_class && f->ty->params.size() > f->hidden) {
+                        if (conv_ctor_depth_ > 3) continue;
+                        ++conv_ctor_depth_;
+                        bool std = conv_seq(nullptr, f->ty->params[f->hidden], a, false, true).kind == ConvSeq::Standard;
+                        --conv_ctor_depth_;
+                        if (!std) continue;
+                    }
                 }
                 return seq(ConvSeq::User, ConvSeq::Exact);
             }

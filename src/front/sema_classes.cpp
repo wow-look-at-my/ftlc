@@ -5745,6 +5745,14 @@ Expr* Parser::construct_impl(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc,
             return copy_into(obj, args[0], loc, true, InitKind::Direct, as_sub);
         }
     }
+    // The implicit copy constructor beats constructors that need a conversion of the source object.
+    if (copy && cxx() && !in_runtime() && !ctors.empty() && has_conversions(args[0]->ty) && none_of(ctors, [&](Func* m) {
+            usize first = sret_count(m) + 1;
+            if (m->ty->params.size() <= first) return false;
+            Type* p = unref(m->ty->params[first]);
+            return m->inst_of || (p->is_struct() && (p->sd == cls->sd || p->sd == args[0]->ty->sd));
+        }))
+        return copy_into(obj, args[0], loc, true, InitKind::Direct, as_sub);
     if (!ctors.empty()) {
         Vec<Expr*> full{obj};
         full.insert(full.end(), args.begin(), args.end());

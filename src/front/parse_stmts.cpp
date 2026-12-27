@@ -3106,7 +3106,7 @@ bool Parser::starts_decl() {
     if (peek(k).kind == Tok::LParen && cxx()) {
         usize j = paren_close(k);
         for (usize i = pos_ + k + 1; i < pos_ + j; i = top_next(i))
-            if (toks_[i].kind == Tok::Comma) return false;
+            if (toks_[i].kind == Tok::Comma || toks_[i].kind == Tok::Dot || toks_[i].kind == Tok::Arrow) return false;
         Tok after = peek(j + 1).kind;
         if (after == Tok::Dot || after == Tok::Arrow) return false;
         if (peek(in).kind == Tok::Star || peek(in).kind == Tok::Amp) {
