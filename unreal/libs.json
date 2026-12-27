@@ -142,13 +142,17 @@
 	},
 	"libOpenEXRCore-3_4.a": {
 		"root": "ThirdParty/openexr/openexr-3.4.3/src/lib/OpenEXRCore",
-		"sources": ["*.c"],
+		"sources": [],
 		"flags": [
 			"-I{config}/openexr", "-I{root}", "-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/OpenEXR",
 			"-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/openjph", "-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include",
 			"-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include/Imath", "-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include"
 		],
 		"groups": [
+			{
+				"sources": ["*.c"],
+				"flags": ["-std=gnu11"]
+			},
 			{
 				"sources": ["*.cpp"],
 				"flags": ["-std=c++17"]
@@ -238,8 +242,14 @@
 	},
 	"libbinka_ue_decode_lnx64_static.a": {
 		"root": "Runtime/BinkAudioDecoder/SDK/BinkAudio/Src",
-		"sources": ["binka_ue_decode.cpp", "binkacd.cpp", "radfft.cpp", "x86_cpu.c"],
-		"flags": ["-DNDEBUG", "-D__RADINSTATICLIB__", "-DWRAP_PUBLICS=UEBA", "-I{root}", "-I{root}/../Include"]
+		"sources": ["binka_ue_decode.cpp", "binkacd.cpp", "radfft.cpp"],
+		"flags": ["-DNDEBUG", "-D__RADINSTATICLIB__", "-DWRAP_PUBLICS=UEBA", "-I{root}", "-I{root}/../Include"],
+		"groups": [
+			{
+				"sources": ["x86_cpu.c"],
+				"flags": ["-std=gnu11"]
+			}
+		]
 	},
 	"libdraco.a": {
 		"url": "https://github.com/google/draco/archive/refs/tags/1.5.6.tar.gz",

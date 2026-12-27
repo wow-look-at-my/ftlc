@@ -1450,7 +1450,9 @@ Type* Parser::struct_spec() {
         else nest = false;
     }
     bool fwd_decl = is(Tok::Semi) && !(name_pos >= 2 && toks_[name_pos - 2].kind == Tok::Assign)
-        && !(cxx() && name_pos >= 2 && toks_[name_pos - 2].kind == Tok::Ident && toks_[name_pos - 2].sym == S_new);
+        && !(cxx() && name_pos >= 2 && toks_[name_pos - 2].kind == Tok::Ident && toks_[name_pos - 2].sym == S_new)
+        && !(cxx() && name_pos >= 2 && toks_[name_pos - 2].kind == Tok::RParen && opener(name_pos - 2) > 0
+             && toks_[opener(name_pos - 2) - 1].kind == Tok::Ident && toks_[opener(name_pos - 2) - 1].sym == S_new);
     if (cxx() && !anon && !nest && cur_class_ && !is(Tok::LBrace) && !is(Tok::Colon) && !fwd_decl
         && none_of(block_tags_, [&](const BlockTag& b) { return b.key == key; }))
         for (Type* o = cur_class_; o && o->is_struct() && o->sd; o = o->sd->outer)

@@ -39,8 +39,8 @@ struct stat {
 #endif
 };
 int fstat(int fd, struct stat* st);
-int S_ISREG(unsigned m) { return (m & 0170000) == 0100000; }
-int S_ISDIR(unsigned m) { return (m & 0170000) == 0040000; }
+_Bool S_ISREG(unsigned m) { return (m & 0170000) == 0100000; }
+_Bool S_ISDIR(unsigned m) { return (m & 0170000) == 0040000; }
 double difftime(long a, long b) { return (double)(a - b); }
 long __ftl_days_from_civil(long y, long m, long d) {
   y -= m <= 2;

@@ -419,7 +419,13 @@ bool Parser::arm_converts_to_class(Expr* x, Type* ct) {
         if (m->is_ctor) ctors.push_back(m);
     Vec<Expr*> one{x};
     if (!ct->sd->member_templates.empty()) add_member_templates(ct, ct->sd->name, one, ctors, false);
-    erase_if(ctors, [](Func* f) { return f->is_explicit; });
+    // [over.best.ics]: the argument of a converting constructor takes standard conversions only.
+    erase_if(ctors, [&](Func* f) {
+        if (f->is_explicit) return true;
+        usize h = f->hidden;
+        return x->ty->is_struct() && !in_runtime() && f->ty->params.size() > h
+            && !conv_seq(nullptr, f->ty->params[h], x, false, true).viable();
+    });
     Vec<Expr*> full{pointee_obj(ct, int_lit(0, ptr(ct), x->loc)), x};
     if (!ctors.empty() && pick_overload(ctors, full, x->loc, nullptr, ct->sd->name)) return true;
     Type* ib = ct->sd->inherit_ctors;
@@ -2667,6 +2673,30 @@ TemplateDef* Parser::member_templates_of(Expr*& obj, u32 name, Vec<TemplateDef*>
         for (const BaseSpec& b : obj->ty->sd->bases)
             if (!via && b.ty->is_class() && declares(b.ty) && via_using(obj->ty->sd, name, b.ty)) via = &b;
         if (!via) break;
+        // using-declarations that name several bases merge their templates: the call converts the object to the chosen one.
+        if (!in_runtime()) {
+            Vec<TemplateDef*> all;
+            usize from = 0;
+            auto collect = [&](auto& self, Type* c) -> void {
+                if (own(c)) {
+                    for (TemplateDef* m : c->sd->member_templates)
+                        if (m->name == name && !contains(all, m)) all.push_back(m);
+                    return;
+                }
+                for (const BaseSpec& b : c->sd->bases)
+                    if (b.ty->is_class() && declares(b.ty) && via_using(c->sd, name, b.ty)) self(self, b.ty);
+            };
+            for (const BaseSpec& b : obj->ty->sd->bases)
+                if (b.ty->is_class() && declares(b.ty) && via_using(obj->ty->sd, name, b.ty)) {
+                    usize before = all.size();
+                    collect(collect, b.ty);
+                    from += all.size() > before;
+                }
+            if (from > 1) {
+                tds.insert(tds.end(), all.begin(), all.end());
+                return all.back();
+            }
+        }
         bool rv = false;
         if (cxx() && !in_runtime()) ref_qual_viable({}, obj, &rv);
         obj = via->is_virtual ? un(ExprKind::Deref, obj_const(obj) ? Types::qual(via->ty, Type::cv_const) : via->ty,

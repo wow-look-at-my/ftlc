@@ -1613,6 +1613,22 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
             };
             return user_function_named(s) || has(l->ty) || has(r->ty);
         };
+        // A defaulted friend matches objects of its class exactly, so an operator that takes a base loses.
+        if ((op == ExprKind::Eq || op == ExprKind::Ne) && l->ty->is_struct() && l->ty->sd->default_eq && !in_runtime()
+            && same_type(Types::unqual(l->ty), Types::unqual(r->ty))) {
+            static const u32 sym_eq = interner().intern("operator==");
+            const Vec<Func*>& ms = methods_named(l->ty->sd, sym_eq);
+            if (!ms.empty() && none_of(ms, [](const Func* m) { return m->default_cmp_fn == 1; })) {
+                Expr* u = nullptr;
+                bool same = softly([&] { return (u = user_operator(op_name(op), {l, r}, loc, true)) != nullptr; })
+                    && u->kind == ExprKind::Call && u->fn && std::ranges::all_of(u->fn->ty->params, [&](Type* p) {
+                           Type* t = unref(p->kind == TypeKind::Ptr ? p->base : p);
+                           return t->is_struct() && t->sd == l->ty->sd;
+                       });
+                if (!same)
+                    if (Expr* dc = defaulted_compare(op, l, r, loc)) return dc;
+            }
+        }
         if (op >= ExprKind::Eq && op <= ExprKind::Ge
             && (!in_runtime() || (!sfinae_ && rewritable()) || dflt(l->ty) || dflt(r->ty))
             && (user(l->ty) || user(r->ty)) && !alone())
@@ -1637,6 +1653,7 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
         if ((op == ExprKind::Eq || op == ExprKind::Ne) && dflt(l->ty) && l->ty->sd->default_eq
             && same_type(Types::unqual(l->ty), Types::unqual(r->ty)) && sole_defaulted_eq(l->ty))
             if (Expr* dc = defaulted_compare(op, l, r, loc)) return dc;
+
         if (Expr* u = user_operator(op_name(op), {l, r}, loc)) {
             Expr* eq = nullptr;
             if (op == ExprKind::Ne && u->kind == ExprKind::Call && u->fn && !u->fn->runtime
