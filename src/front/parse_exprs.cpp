@@ -3895,68 +3895,6 @@ Func* Parser::sole_specialization(Func* ph) {
     return only;
 }
 
-// True when the arguments leave a parameter that only a call or a target type can give.
-bool Parser::template_id_open(const TemplateDef* t, const Vec<TArg>& targs) {
-    if (t->is_class || t->is_var) return false;
-    usize n = targs.size();
-    for (usize k = 0; k < t->params.size() && k < n; ++k)
-        if (t->params[k].is_pack) n = k + 1;
-    return any_of(t->params.begin() + min(n, t->params.size()), t->params.end(),
-                  [](const TParamDef& p) { return !p.dflt_pos && !p.is_pack; });
-}
-
-// [over.over]: the one specialization that a template-id names when its other templates stay undeduced.
-Func* Parser::sole_specialization(Func* ph) {
-    auto given = template_ref_args_.find(ph);
-    if (given == template_ref_args_.end()) return nullptr;
-    Vec<TArg> targs = given->second;
-    Vec<TemplateDef*> tds = template_refs_[ph];
-    Func* only = nullptr;
-    for (TemplateDef* o : tds) {
-        if (template_id_open(o, targs) || (targs.size() > o->params.size() && !(o->params.size() && o->params.back().is_pack)))
-            continue;
-        Func* f = nullptr;
-        softly([&] {
-            Vec<TArg> oa = template_args(o, targs);
-            return (!o->constraints() || check_constraints(o, oa)) && (f = instantiate_func(o, oa)) != nullptr;
-        });
-        if (f && only && f != only) return nullptr;
-        if (f) only = f;
-    }
-    return only;
-}
-
-// True when the arguments leave a parameter that only a call or a target type can give.
-bool Parser::template_id_open(const TemplateDef* t, const Vec<TArg>& targs) {
-    if (t->is_class || t->is_var) return false;
-    usize n = targs.size();
-    for (usize k = 0; k < t->params.size() && k < n; ++k)
-        if (t->params[k].is_pack) n = k + 1;
-    return any_of(t->params.begin() + min(n, t->params.size()), t->params.end(),
-                  [](const TParamDef& p) { return !p.dflt_pos && !p.is_pack; });
-}
-
-// [over.over]: the one specialization that a template-id names when its other templates stay undeduced.
-Func* Parser::sole_specialization(Func* ph) {
-    auto given = template_ref_args_.find(ph);
-    if (given == template_ref_args_.end()) return nullptr;
-    Vec<TArg> targs = given->second;
-    Vec<TemplateDef*> tds = template_refs_[ph];
-    Func* only = nullptr;
-    for (TemplateDef* o : tds) {
-        if (template_id_open(o, targs) || (targs.size() > o->params.size() && !(o->params.size() && o->params.back().is_pack)))
-            continue;
-        Func* f = nullptr;
-        softly([&] {
-            Vec<TArg> oa = template_args(o, targs);
-            return (!o->constraints() || check_constraints(o, oa)) && (f = instantiate_func(o, oa)) != nullptr;
-        });
-        if (f && only && f != only) return nullptr;
-        if (f) only = f;
-    }
-    return only;
-}
-
 Expr* Parser::fn_template_value(TemplateDef* td, Vec<TArg>& targs, bool has_explicit, SrcLoc loc) {
     if (has_explicit) {
         // A type argument for a value parameter, or the reverse, rules a template out.

@@ -6933,6 +6933,7 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
     Override saved_fn(fn_, global_init_func());
     Vec<Expr*> args;
     bool paren = false;
+    complete_lazy(g->ty->elem());
     if (g->ty->kind == TypeKind::Array && g->ty->size == 0 && g->ty->count > 0 && g->ty->base->is_class()
         && g->ty->base->size)
         g->ty = array(g->ty->base, g->ty->count);

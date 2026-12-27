@@ -17,9 +17,223 @@
 		"flags": ["-std=gnu11", "-D_GNU_SOURCE", "-D_REENTRANT", "-I{config}/jemalloc", "-I{root}/include"]
 	},
 	"liboo2corelinux64.a": {
-		"root": "Runtime/OodleDataCompression/Sdks/2.9.16/src",
-		"zip": "oodle2_src_for_unreal_data_2.9.16.zip",
+		"archives": ["Runtime/OodleDataCompression/Sdks/2.9.16/src/oodle2_src_for_unreal_data_2.9.16.zip"],
 		"sources": ["oodle2/core/*.cpp", "oodle2/base/*.cpp"],
 		"flags": ["-DOODLE_BUILDING_LIB", "-I{root}/oodle2/core/public", "-I{root}/oodle2/core", "-I{root}/oodle2/base", "-I{root}/oodle2"]
+	},
+	"liboo2netlinux64.a": {
+		"archives": [
+			"../Plugins/Compression/OodleNetwork/Sdks/2.9.16/src/oodle2_src_for_unreal_network_2.9.16.zip",
+			"Runtime/OodleDataCompression/Sdks/2.9.16/src/oodle2_src_for_unreal_data_2.9.16.zip"
+		],
+		"sources": [
+			"oodle2/network/oodlestaticlzp.cpp", "oodle2/network/oonet2.cpp", "oodle2/network/rrtans.cpp", "oodle2/network/rrarithcoder.cpp",
+			"oodle2/core/rrbase.cpp", "oodle2/core/rrmath.cpp", "oodle2/core/cpux86.cpp", "oodle2/core/histogram.cpp", "oodle2/core/log2table.cpp",
+			"oodle2/core/longrangematcher.cpp", "oodle2/core/lzasserts.cpp", "oodle2/core/newlz_simd.cpp", "oodle2/core/newlz_simd_sse4.cpp",
+			"oodle2/core/oodlebase.cpp", "oodle2/core/oodlecoreplugins.cpp", "oodle2/core/oodlemalloc.cpp", "oodle2/core/oodlejob.cpp",
+			"oodle2/core/threadprofiler.cpp", "oodle2/core/rrbytepacking.cpp", "oodle2/core/rrcompressutil.cpp", "oodle2/core/rrlog.cpp",
+			"oodle2/core/rrlogutil.cpp", "oodle2/core/rrmemutil.cpp", "oodle2/core/rrrand.cpp", "oodle2/core/rrvarbits.cpp",
+			"oodle2/core/suffixtrie.cpp", "oodle2/core/suffixtriematcher.cpp"
+		],
+		"flags": ["-DOODLE_BUILDING_LIB", "-DOODLE_BUILDING_NETWORK", "-I{root}/oodle2/network", "-I{root}/oodle2/core/public", "-I{root}/oodle2/core", "-I{root}/oodle2/base", "-I{root}/oodle2"]
+	},
+	"libicu_fPIC.a": {
+		"root": "ThirdParty/ICU/icu4c-64_1/source",
+		"sources": ["stubdata/stubdata.cpp", "common/*.cpp", "i18n/*.cpp", "io/*.cpp"],
+		"flags": [
+			"-std=c++11", "-DU_STATIC_IMPLEMENTATION", "-DU_ATTRIBUTE_DEPRECATED=", "-DUCONFIG_NO_FILE_IO",
+			"-DU_COMMON_IMPLEMENTATION", "-DU_I18N_IMPLEMENTATION", "-DU_IO_IMPLEMENTATION", "-I{root}/common", "-I{root}/i18n"
+		]
+	},
+	"libssl.a": {
+		"url": "https://www.openssl.org/source/old/1.1.1/openssl-1.1.1t.tar.gz",
+		"sha256": "8dee9b24bdb1dcbf0c3d1e9b02fb8f6bf22165e807f45adeb7c9677536859d3b",
+		"top": "openssl-1.1.1t",
+		"sources": ["ssl/*.c", "ssl/record/*.c", "ssl/statem/*.c"],
+		"flags": [
+			"-std=gnu11", "-DOPENSSL_PIC", "-DNDEBUG", "-DOPENSSL_NO_ASM", "-DOPENSSL_NO_STATIC_ENGINE",
+			"-I{config}/openssl", "-I{root}", "-I{root}/include", "-I{engine}/ThirdParty/OpenSSL/1.1.1t/include/Unix"
+		]
+	},
+	"libpng.a": {
+		"root": "ThirdParty/libPNG/libPNG-1.6.44",
+		"sources": [
+			"png.c", "pngerror.c", "pngget.c", "pngmem.c", "pngpread.c", "pngread.c", "pngrio.c", "pngrtran.c", "pngrutil.c", "pngset.c", "pngtrans.c",
+			"pngwio.c", "pngwrite.c", "pngwtran.c", "pngwutil.c", "intel/intel_init.c", "intel/filter_sse2_intrinsics.c"
+		],
+		"flags": ["-std=gnu11", "-DPNG_INTEL_SSE_OPT=1", "-I{root}", "-I{engine}/ThirdParty/zlib/1.3"]
+	},
+	"libfreetype.a": {
+		"root": "ThirdParty/FreeType2/FreeType2-2.14.1",
+		"sources": [
+			"src/autofit/autofit.c", "src/base/ftbase.c", "src/base/ftbbox.c", "src/base/ftbdf.c", "src/base/ftbitmap.c", "src/base/ftcid.c",
+			"src/base/ftfstype.c", "src/base/ftgasp.c", "src/base/ftglyph.c", "src/base/ftgxval.c", "src/base/ftinit.c", "src/base/ftmm.c",
+			"src/base/ftotval.c", "src/base/ftpatent.c", "src/base/ftpfr.c", "src/base/ftstroke.c", "src/base/ftsynth.c", "src/base/fttype1.c",
+			"src/base/ftwinfnt.c", "src/bdf/bdf.c", "src/bzip2/ftbzip2.c", "src/cache/ftcache.c", "src/cff/cff.c", "src/cid/type1cid.c",
+			"src/gzip/ftgzip.c", "src/lzw/ftlzw.c", "src/pcf/pcf.c", "src/pfr/pfr.c", "src/psaux/psaux.c", "src/pshinter/pshinter.c",
+			"src/psnames/psnames.c", "src/raster/raster.c", "src/sdf/sdf.c", "src/sfnt/sfnt.c", "src/smooth/smooth.c", "src/svg/svg.c",
+			"src/truetype/truetype.c", "src/type1/type1.c", "src/type42/type42.c", "src/winfonts/winfnt.c", "builds/unix/ftsystem.c",
+			"src/base/ftdebug.c"
+		],
+		"flags": [
+			"-std=gnu11", "-DFT2_BUILD_LIBRARY", "-DHAVE_UNISTD_H=1", "-DHAVE_FCNTL_H=1", "-DFT_CONFIG_OPTION_SYSTEM_ZLIB", "-DFT_CONFIG_OPTION_USE_PNG",
+			"-I{root}/include", "-I{engine}/ThirdParty/zlib/1.3", "-I{engine}/ThirdParty/libPNG/libPNG-1.6.44"
+		]
+	},
+	"libharfbuzz_fPIC.a": {
+		"root": "ThirdParty/HarfBuzz/harfbuzz-2.4.0",
+		"sources": ["src/*.cc"],
+		"exclude": [
+			"src/hb-coretext.cc", "src/hb-directwrite.cc", "src/hb-glib.cc", "src/hb-gobject-structs.cc", "src/hb-graphite2.cc", "src/hb-ucdn.cc",
+			"src/hb-uniscribe.cc", "src/main.cc", "src/test.cc", "src/test-buffer-serialize.cc", "src/test-iter.cc", "src/test-name-table.cc",
+			"src/test-ot-color.cc", "src/test-size-params.cc", "src/test-unicode-ranges.cc", "src/test-would-substitute.cc",
+			"src/dump-indic-data.cc", "src/dump-khmer-data.cc", "src/dump-myanmar-data.cc", "src/dump-use-data.cc"
+		],
+		"flags": [
+			"-std=c++20", "-DHAVE_CONFIG_H", "-DHAVE_ROUND", "-DHAVE_OT", "-DHAVE_FALLBACK", "-DHAVE_ICU", "-DHAVE_ICU_BUILTIN",
+			"-Dhb_malloc_impl=HarfBuzzMalloc", "-Dhb_calloc_impl=HarfBuzzCalloc", "-Dhb_realloc_impl=HarfBuzzRealloc", "-Dhb_free_impl=HarfBuzzFree",
+			"-I{root}/BuildForUE/src", "-I{engine}/ThirdParty/FreeType2/FreeType2-2.14.1/devel",
+			"-I{engine}/ThirdParty/FreeType2/FreeType2-2.14.1/include", "-I{engine}/ThirdParty/ICU/icu4c-64_1/include"
+		]
+	},
+	"libtiff.a": {
+		"url": "https://download.osgeo.org/libtiff/tiff-4.2.0.tar.gz",
+		"sha256": "eb0484e568ead8fa23b513e9b0041df7e327f4ee2d22db5a533929dfc19633cb",
+		"top": "tiff-4.2.0",
+		"sources": [
+			"libtiff/tif_aux.c", "libtiff/tif_close.c", "libtiff/tif_codec.c", "libtiff/tif_color.c", "libtiff/tif_compress.c", "libtiff/tif_dir.c",
+			"libtiff/tif_dirinfo.c", "libtiff/tif_dirread.c", "libtiff/tif_dirwrite.c", "libtiff/tif_dumpmode.c", "libtiff/tif_error.c",
+			"libtiff/tif_extension.c", "libtiff/tif_fax3.c", "libtiff/tif_fax3sm.c", "libtiff/tif_flush.c", "libtiff/tif_getimage.c",
+			"libtiff/tif_jbig.c", "libtiff/tif_jpeg.c", "libtiff/tif_jpeg_12.c", "libtiff/tif_luv.c", "libtiff/tif_lzma.c", "libtiff/tif_lzw.c",
+			"libtiff/tif_next.c", "libtiff/tif_ojpeg.c", "libtiff/tif_open.c", "libtiff/tif_packbits.c", "libtiff/tif_pixarlog.c",
+			"libtiff/tif_predict.c", "libtiff/tif_print.c", "libtiff/tif_read.c", "libtiff/tif_strip.c", "libtiff/tif_swab.c", "libtiff/tif_thunder.c",
+			"libtiff/tif_tile.c", "libtiff/tif_version.c", "libtiff/tif_warning.c", "libtiff/tif_webp.c", "libtiff/tif_write.c", "libtiff/tif_zip.c",
+			"libtiff/tif_zstd.c", "libtiff/tif_unix.c"
+		],
+		"flags": [
+			"-std=gnu11", "-I{engine}/ThirdParty/LibTiff/Source/Unix/x86_64-unknown-linux-gnu", "-I{root}/libtiff",
+			"-I{engine}/ThirdParty/zlib/1.3", "-I{config}/libjpeg-turbo"
+		]
+	},
+	"uejpeg_linux.a": {
+		"archives": ["Runtime/UEJpegComp/Source/uejpeg.zip"],
+		"sources": ["uejpeg.c"],
+		"flags": ["-std=gnu11", "-I{root}", "-I{root}/ext"]
+	},
+	"libImath-3_2.a": {
+		"root": "ThirdParty/Imath/Imath-3.2.2/src/Imath",
+		"sources": ["half.cpp", "ImathColorAlgo.cpp", "ImathFun.cpp", "ImathMatrixAlgo.cpp", "ImathRandom.cpp"],
+		"flags": ["-std=c++17", "-I{root}", "-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include/Imath"]
+	},
+	"libIex-3_4.a": {
+		"root": "ThirdParty/openexr/openexr-3.4.3/src/lib/Iex",
+		"sources": ["*.cpp"],
+		"flags": ["-std=c++17", "-I{config}/openexr", "-I{root}", "-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/OpenEXR"]
+	},
+	"libIlmThread-3_4.a": {
+		"root": "ThirdParty/openexr/openexr-3.4.3/src/lib/IlmThread",
+		"sources": ["*.cpp"],
+		"flags": [
+			"-std=c++17", "-I{config}/openexr", "-I{root}", "-I{root}/../Iex", "-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/OpenEXR"
+		]
+	},
+	"libOpenEXRCore-3_4.a": {
+		"root": "ThirdParty/openexr/openexr-3.4.3/src/lib/OpenEXRCore",
+		"sources": ["*.c"],
+		"flags": [
+			"-I{config}/openexr", "-I{root}", "-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/OpenEXR",
+			"-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/openjph", "-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include",
+			"-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include/Imath", "-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include"
+		],
+		"groups": [{ "sources": ["*.cpp"], "flags": ["-std=c++17"] }]
+	},
+	"libOpenEXR-3_4.a": {
+		"root": "ThirdParty/openexr/openexr-3.4.3/src/lib/OpenEXR",
+		"sources": ["*.cpp"],
+		"exclude": ["b44ExpLogTable.cpp", "dwaLookups.cpp"],
+		"flags": [
+			"-std=c++17", "-I{config}/openexr", "-I{root}", "-I{root}/../Iex", "-I{root}/../IlmThread", "-I{root}/../OpenEXRCore",
+			"-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/OpenEXR",
+			"-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include/Imath", "-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include"
+		]
+	},
+	"libOpenEXRUtil-3_4.a": {
+		"root": "ThirdParty/openexr/openexr-3.4.3/src/lib/OpenEXRUtil",
+		"sources": ["*.cpp"],
+		"flags": [
+			"-std=c++17", "-I{config}/openexr", "-I{root}", "-I{root}/../OpenEXR", "-I{root}/../Iex", "-I{root}/../IlmThread", "-I{root}/../OpenEXRCore",
+			"-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/OpenEXR",
+			"-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include/Imath", "-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include"
+		]
+	},
+	"libopenjph.a": {
+		"url": "https://github.com/aous72/OpenJPH/archive/refs/tags/0.24.5.tar.gz",
+		"sha256": "46e33b5c61798bc0fb5aef19bcdd2aa8d207cecc0d389293ee3cf0524165c648",
+		"top": "OpenJPH-0.24.5/src/core",
+		"sources": ["codestream/*.cpp", "coding/*.cpp", "others/*.cpp", "transform/*.cpp"],
+		"exclude": [
+			"codestream/ojph_codestream_wasm.cpp", "coding/ojph_block_decoder_wasm.cpp", "transform/ojph_colour_wasm.cpp", "transform/ojph_transform_wasm.cpp"
+		],
+		"flags": ["-std=c++14", "-I{root}/common", "-I{root}/openjph", "-I{root}"]
+	},
+	"libogg.a": {
+		"root": "ThirdParty/Ogg/libogg-1.2.2",
+		"sources": ["src/bitwise.c", "src/framing.c"],
+		"flags": ["-std=gnu11", "-DLINUX", "-I{root}/include"]
+	},
+	"libvorbis.a": {
+		"root": "ThirdParty/Vorbis/libvorbis-1.3.2/lib",
+		"sources": ["*.c"],
+		"exclude": ["barkmel.c", "psytune.c", "tone.c", "vorbisenc.c", "vorbisfile.c"],
+		"flags": ["-std=gnu11", "-DLINUX", "-I{root}", "-I{root}/../include", "-I{engine}/ThirdParty/Ogg/libogg-1.2.2/include"]
+	},
+	"libvorbisfile.a": {
+		"root": "ThirdParty/Vorbis/libvorbis-1.3.2/lib",
+		"sources": ["vorbisfile.c"],
+		"flags": ["-std=gnu11", "-DLINUX", "-I{root}", "-I{root}/../include", "-I{engine}/ThirdParty/Ogg/libogg-1.2.2/include"]
+	},
+	"libvorbisenc.a": {
+		"root": "ThirdParty/Vorbis/libvorbis-1.3.2/lib",
+		"sources": ["vorbisenc.c"],
+		"flags": ["-std=gnu11", "-DLINUX", "-I{root}", "-I{root}/../include", "-I{engine}/ThirdParty/Ogg/libogg-1.2.2/include"]
+	},
+	"libresampler.a": {
+		"root": "ThirdParty/libOpus/opus-1.1",
+		"sources": ["speex_resampler/resample.c"],
+		"flags": ["-std=gnu11", "-I{root}/include"]
+	},
+	"libMikkTSpace.a": {
+		"root": "ThirdParty/MikkTSpace",
+		"sources": ["src/mikktspace.c"],
+		"flags": ["-std=gnu11", "-I{root}/inc"]
+	},
+	"libradaudio_decoder_linux64.a": {
+		"root": "Runtime/RadAudioCodec/SDK/Src",
+		"sources": [
+			"RadAudio/radaudio_decoder.c", "RadAudio/radaudio_decoder_sse2.c", "RadAudio/radaudio_decoder_sse4.c", "RadAudio/radaudio_decoder_neon.c",
+			"RadAudio/cpux86.cpp", "RadA/rada_decode.cpp", "RadAudio/radaudio_mdct.cpp", "RadAudio/radaudio_mdct_neon.cpp", "RadAudio/radaudio_mdct_sse2.cpp"
+		],
+		"flags": [
+			"-DNDEBUG", "-DUSING_EGT", "-D__RADINSTATICLIB__", "-DRADAUDIO_WRAP=UERA", "-DRADA_WRAP=UERA", "-msse4.1", "-mssse3",
+			"-I{root}/RadAudio", "-I{root}/RadA", "-I{root}/../Include"
+		],
+		"groups": [{ "sources": ["RadAudio/radaudio_decoder_avx2.c", "RadAudio/radaudio_mdct_avx2.cpp"], "flags": ["-mavx", "-mavx2", "-mbmi", "-mbmi2"] }]
+	},
+	"libbinka_ue_decode_lnx64_static.a": {
+		"root": "Runtime/BinkAudioDecoder/SDK/BinkAudio/Src",
+		"sources": ["binka_ue_decode.cpp", "binkacd.cpp", "radfft.cpp", "x86_cpu.c"],
+		"flags": ["-DNDEBUG", "-D__RADINSTATICLIB__", "-DWRAP_PUBLICS=UEBA", "-I{root}", "-I{root}/../Include"]
+	},
+	"libdraco.a": {
+		"url": "https://github.com/google/draco/archive/refs/tags/1.5.6.tar.gz",
+		"sha256": "0280888e5b8e4c4fb93bf40e65e4e8a1ba316a0456f308164fb5c2b2b0c282d6",
+		"top": "draco-1.5.6/src/draco",
+		"sources": [],
+		"flags": ["-std=c++17", "-I{root}/..", "-I{engine}/../Plugins/Interchange/Runtime/Source/ThirdParty/Draco/include"]
+	},
+	"libwebm.a": {
+		"root": "../Plugins/Media/WebMMedia/Source/ThirdParty/webm/1.0.0.27",
+		"sources": ["mkvmuxer.cpp", "mkvmuxerutil.cpp", "mkvparser.cpp", "mkvreader.cpp", "mkvwriter.cpp"],
+		"flags": ["-std=c++11", "-I{root}"]
 	}
 }
