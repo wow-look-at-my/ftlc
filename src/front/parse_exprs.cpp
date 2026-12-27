@@ -3882,7 +3882,7 @@ Func* Parser::sole_specialization(Func* ph) {
     Vec<TemplateDef*> tds = template_refs_[ph];
     Func* only = nullptr;
     for (TemplateDef* o : tds) {
-        if (template_id_open(o, targs) || (targs.size() > o->params.size() && !(o->params.size() && o->params.back().is_pack)))
+        if (template_id_open(o, targs) || (targs.size() > o->params.size() && !(!o->params.empty() && o->params.back().is_pack)))
             continue;
         Func* f = nullptr;
         softly([&] {
