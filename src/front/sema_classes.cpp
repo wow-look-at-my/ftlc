@@ -1869,6 +1869,7 @@ void Parser::relayout_users(StructDef* done) {
 }
 
 u32 Parser::base_extent(Type* b) {
+    if (!b->is_struct() || !b->sd) return b->size;
     if (empty_class(b)) return 0;
     if (!b->sd->vbases.empty()) return b->sd->nvsize;
     return cxx() && !b->sd->pod_layout && b->sd->dsize ? b->sd->dsize : b->size;
