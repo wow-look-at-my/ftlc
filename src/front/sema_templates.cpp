@@ -10093,6 +10093,12 @@ Expr* Parser::probe_direct_init(Type* t, Vec<Expr*>& es) {
             if (auto it = all.empty() ? deleted_fns_.end() : deleted_fns_.find(all[0]->method); it != deleted_fns_.end())
                 for (Func* d : it->second)
                     if (d->is_ctor && d->cls && d->cls->is_struct() && d->cls->sd == t->sd) dels.push_back(d);
+            // The implicit copy and move constructors are not in the list, and they win for an object of the class.
+            Type* from = es.size() == 1 ? unref(es[0]->ty) : nullptr;
+            if (from && from->is_struct() && (from->sd == t->sd || is_base_of(t, from, nullptr))
+                && none_of(all, [&](Func* m) { return special_member_kind(t->sd, m) != SpecialMember::None; })
+                && none_of(dels, [&](Func* m) { return special_member_kind(t->sd, m) != SpecialMember::None; }))
+                dels.clear();
             if (!dels.empty()) {
                 all.insert(all.begin(), dels.begin(), dels.end());
                 Vec<Expr*> a{obj};
