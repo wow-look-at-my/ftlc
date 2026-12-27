@@ -4692,13 +4692,13 @@ void Parser::using_declaration() {
     };
     // Functions and function templates of one name are separate entries: the declaration names both.
     if (!lib && !in_runtime() && fn_kind(*e)) {
-        const Vec<Entry>& st = table_[sym];
-        for (usize i = st.size(); i-- > 0;)
-            if (st[i].depth == 0 && st[i].ns == e->ns && st[i].kind != e->kind && fn_kind(st[i]) && !st[i].rt) {
-                Entry first = st[i], last = *e;
-                use_entry(sym, &first, sym_loc);
-                return use_entry(sym, &last, sym_loc);
-            }
+        // A using-declaration in that namespace adds more entries.
+        Vec<Entry> all;
+        for (const Entry& x : table_[sym])
+            if (x.depth == 0 && x.ns == e->ns && fn_kind(x) && !x.rt && x.p != e->p) all.push_back(x);
+        Entry last = *e;
+        for (const Entry& x : all) use_entry(sym, &x, sym_loc);
+        return use_entry(sym, &last, sym_loc);
     }
     use_entry(sym, e, sym_loc);
 }
