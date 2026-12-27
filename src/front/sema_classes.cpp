@@ -169,7 +169,7 @@ void Parser::define_pending_var_templates() {
         Var* g = pv.g;
         if (brace && init->args().empty() && !g->ty->is_class()) init->args().push_back(cast(int_lit(0, int_type, pv.loc), g->ty));
         Expr* c = g->ty->is_class() ? init_object(g, init, pv.loc)
-            : g->ty->is_scalar()    ? assign(var_ref(g, pv.loc), cast(rvalue(brace ? init->args()[0] : init), g->ty))
+            : g->ty->is_scalar()    ? assign(var_ref(g, pv.loc), cast_init(brace ? init->args()[0] : init, g->ty))
                                     : assign(var_ref(g, pv.loc), brace ? init->args()[0] : init);
         global_init_->body->list().push_back(expr_stmt(c, pv.loc));
         global_temps(tmark, pv.loc);
@@ -467,7 +467,7 @@ parse_init:
         g->tls = vds.is_tls && !in_runtime();
         if (vds.is_constinit) constinit_vars_.insert(g);
         Expr* c = g->ty->is_class() ? init_object(g, init, loc)
-            : g->ty->is_scalar()    ? assign(var_ref(g, loc), cast(rvalue(init), g->ty))
+            : g->ty->is_scalar()    ? assign(var_ref(g, loc), cast_init(init, g->ty))
                                     : assign(var_ref(g, loc), init);
         if (deduced && (vds.is_const || (vcv & Type::cv_const))) {
             g->ty = Types::qual(g->ty, Type::cv_const);
@@ -489,7 +489,7 @@ parse_init:
         return done(g);
     }
     if (const_dyn) {
-        Expr* r = cast(rvalue(init), vt);
+        Expr* r = cast_init(init, vt);
         ConstVal c = once ? ConstVal{} : const_value(r);
         bool k = c.kind == ConstVal::Int || c.kind == ConstVal::Float;
         i64 iv = c.i;
@@ -528,7 +528,7 @@ parse_init:
         return init;
     }
     if (deduced && ref_decl && init->is_lvalue()) return init;
-    Expr* r = deduced ? rvalue(init) : cast(rvalue(init), vt);
+    Expr* r = deduced ? rvalue(init) : cast_init(init, vt);
     i64 v = 0;
     bool known = (memo || (deduced && is_const && !any_dep && !in_pattern_ && r->ty->is_integer() && !r->ty->is_enum))
         && const_eval(r, &v);
@@ -880,7 +880,7 @@ bool Parser::run_static_inits() {
         fn_ = global_init_func();
         usize mark = temps_.size();
         pos_ = d.pos;
-        Expr* init = cast(rvalue(assignment()), d.g->ty);
+        Expr* init = cast_init(assignment(), d.g->ty);
         push_static_init(d.g, assign(var_ref(d.g, d.loc), init), d.loc, true, true);
         global_temps(mark, d.loc);
         pop_scope();
@@ -3262,7 +3262,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     continue;
                 }
                 if (init && dyn && ft->is_scalar() && init->kind != ExprKind::InitList) {
-                    init = cast(rvalue(init), ft);
+                    init = cast_init(init, ft);
                     bool lit = !constant_init(init) && ft->is_integer() && const_eval(init, &dv);
                     if (lit) init = int_lit(wrap_int(dv, ft), ft, init->loc);
                     f64 fv;
@@ -3399,7 +3399,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                         Expr* d = initializer();
                         if (d->kind == ExprKind::InitList)
                             d = d->args().empty() ? int_lit(0, int_type, d->loc) : d->args()[0];
-                        bdflt = cast(rvalue(d), ft);
+                        bdflt = cast_init(d, ft);
                     }
                 }
                 u32 unit = ft->size * 8;
@@ -3533,10 +3533,10 @@ Type* Parser::class_body(Type* st, u32 name) {
                 temp_probed_ = false;
                 if (site_used_) dflt = nullptr, dflt_pos = u32(at);
             } else if (cxx() && is(Tok::LBrace)) dflt = initializer();
-            if (dflt && dflt->kind != ExprKind::InitList) dflt = ft->is_scalar() ? cast(rvalue(dflt), ft) : dflt;
+            if (dflt && dflt->kind != ExprKind::InitList) dflt = ft->is_scalar() ? cast_init(dflt, ft) : dflt;
             else if (dflt && ft->is_scalar())
                 dflt = dflt->args().empty() ? cast(int_lit(0, int_type, dflt->loc), ft)
-                                          : cast(rvalue(dflt->args().at(0)), ft);
+                                          : cast_init(dflt->args().at(0), ft);
             if (cxx() && laid_out_early(sd, ft))
                 laid_out_with_[ft->elem()->sd].push_back(st);
             if (decl_from >= user_start_ && !in_runtime()) dup_member(sd, fname, dloc);
@@ -3741,7 +3741,7 @@ Type* Parser::class_body(Type* st, u32 name) {
         usize mark = temps_.size();
         pos_ = si.pos;
         Var* g = si.g;
-        Expr* init = cast(rvalue(assignment()), g->ty);
+        Expr* init = cast_init(assignment(), g->ty);
         i64 cv;
         if (constant_init(init) || (g->ty->is_integer() && const_eval(init, &cv))) {
             write_const(g, g->ty, check_init(g->ty, init), 0);
@@ -5782,7 +5782,7 @@ Expr* Parser::construct_impl(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc,
                 && !((c->ty->params[1]->pcv | p1->cv) & Type::cv_const)
                 && has_implicit_move_ctor(cls->sd))
                 c = nullptr;
-            if (c && args[0]->ty->sd == cls->sd && p1->is_struct() && p1->sd != cls->sd
+            if (c && p1->is_struct() && p1->sd != cls->sd
                 && is_base_of(p1, cls, nullptr))
                 c = nullptr;
         }

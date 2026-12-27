@@ -2320,7 +2320,7 @@ class Parser {
         for (int d = 0;
              toks_[++k].kind != Tok::Semi && toks_[k].kind != Tok::Eof && !(d == 0 && toks_[k].kind == Tok::Comma);) {
             Tok t = toks_[k].kind;
-            if (t == Tok::Ident || t == Tok::LParen) return true;
+            if (t == Tok::Ident || t == Tok::LParen || t == Tok::Slash) return true;
             d += (t == Tok::LBrace || t == Tok::LBrack) - (t == Tok::RBrace || t == Tok::RBrack);
         }
         return false;
@@ -4295,6 +4295,8 @@ class Parser {
     }
     Type* arith_conv(Type* a, Type* b);
     Expr* rvalue(Expr* e);
+    // Keeps an overload set until the target pointer type selects a function.
+    Expr* cast_init(Expr* e, Type* to) { return cast(e->kind == ExprKind::FuncRef && to->is_ptr() ? e : rvalue(e), to); }
     static bool lvalue_operand(const Expr* e);
     Expr* convert_arg(Expr* e, Type* to);
     Expr* promote_vararg(Expr* e);
@@ -5450,6 +5452,7 @@ class Parser {
     bool guide_decl(TemplateDef* td);
     Var* nttp_address_or_float_global(TemplateDef* td, usize i, Expr* e, usize arg_at = 0, u8* ref_param = nullptr);
     Var* nttp_global(Type* ty, Var* to, i64 off);
+    void plain_ctor_name(usize k);
     bool skip_to_ctor_name(bool evaluate = false);
     void decl_defaults(TemplateDef* td, const Vec<TArg>& args, Vec<Var*>& params);
     Type* reparse_params(TemplateDef* td, Vec<Var*>& dp);

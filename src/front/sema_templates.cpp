@@ -962,6 +962,14 @@ static usize params_at(const Vec<Token>& toks, usize k, bool required, usize* to
     return n;
 }
 
+// Rewrites the constructor name 'C<T> (' at 'k' as 'C (': the freed tokens become specifiers without effect.
+void Parser::plain_ctor_name(usize k) {
+    usize e = angle_end(k + 1);
+    if (!e || toks_[e].kind != Tok::LParen || toks_[e - 1].kind != Tok::Gt || toks_[closer(e) + 1].kind == Tok::LParen) return;
+    toks_[e - 1].kind = Tok::Ident, toks_[e - 1].sym = toks_[k].sym;
+    for (; k < e - 1; ++k) toks_[k].kind = Tok::KwInline;
+}
+
 void Parser::member_template(Type* cls, TemplateDef* pre) {
     usize start = pos_;
     if (!pre && !in_runtime() && peek(1).kind == Tok::Lt && peek(2).kind == Tok::Gt) {
@@ -1122,6 +1130,7 @@ void Parser::member_template(Type* cls, TemplateDef* pre) {
     for (;; ++k) {
         const Token& t = toks_[k];
         u32 w = t.kind == Tok::Ident ? t.sym : 0;
+        if (first && w == ctor_name && cls->sd->tmpl && toks_[k + 1].kind == Tok::Lt) plain_ctor_name(k);
         if (t.kind == Tok::Lt && k > pos_ && toks_[k - 1].kind == Tok::Ident) ++angles;
         else if (t.kind == Tok::Gt && angles > 0) --angles;
         else if (t.kind == Tok::Shr) angles = max(0, angles - 2);

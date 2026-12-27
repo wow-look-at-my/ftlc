@@ -2542,7 +2542,14 @@ Expr* Parser::finish_member_ptr(Expr* e, Expr* pm, bool via_ptr, SrcLoc loc) {
             if (f.offset + 1 == u64(pm->ival) && !f.bit_width && !at) at = &f;
         if (at) pm = int_lit(pm->ival, member_ptr_type(ct, at->ty), loc);
     }
-    return apply_member_ptr(e, via_ptr, pm, loc);
+    Expr* r = apply_member_ptr(e, via_ptr, pm, loc);
+    // A bound member function can only be called: '(e.*p)(...)'.
+    if (sfinae_ && !in_pattern_ && r->ty->mem_of && r->ty->kind == TypeKind::Void) {
+        usize k = 0;
+        while (peek(k).kind == Tok::RParen) ++k;
+        if (!k || peek(k).kind != Tok::LParen) sfinae_fail_ = true;
+    }
+    return r;
 }
 
 Expr* Parser::finish_call(Expr* e, Vec<Expr*> args, const CallSyntax& syntax) {
@@ -3848,6 +3855,25 @@ Expr* Parser::adl_call(u32 name, Vec<Expr*>& args, Vec<TArg>* targs, SrcLoc loc)
 
 Expr* Parser::fn_template_value(TemplateDef* td, Vec<TArg>& targs, bool has_explicit, SrcLoc loc) {
     if (has_explicit) {
+        // True when the arguments leave a parameter that only the target type can give.
+        auto open = [&](const TemplateDef* t) {
+            if (t->is_class || t->is_var) return false;
+            usize n = targs.size();
+            for (usize k = 0; k < t->params.size() && k < n; ++k)
+                if (t->params[k].is_pack) n = k + 1;
+            return any_of(t->params.begin() + min(n, t->params.size()), t->params.end(),
+                          [](const TParamDef& p) { return !p.dflt_pos && !p.is_pack; });
+        };
+        bool any_open = false;
+        for (TemplateDef* o = td; o; o = o->next) any_open |= open(o);
+        if (any_open) {
+            Vec<TemplateDef*> tds;
+            for (TemplateDef* o = td; o; o = o->next)
+                if (!o->is_class && !o->is_var) tds.push_back(o);
+            Expr* r = template_ref(std::move(tds), loc);
+            template_ref_args_[r->fn] = targs;
+            return r;
+        }
         Vec<Func*> alts;
         for (TemplateDef* o = td->next; o; o = o->next) {
             if (o->is_class || o->is_var || targs.size() > o->params.size()) continue;
@@ -3867,12 +3893,6 @@ Expr* Parser::fn_template_value(TemplateDef* td, Vec<TArg>& targs, bool has_expl
             if (partial) targs = template_args(td, targs);
             return (!td->constraints() || check_constraints(td, targs)) && (fi = instantiate_func(td, targs)) != nullptr;
         };
-        if (alts.empty() && targs.size() < td->params.size() && !td->params[targs.size()].dflt_pos
-            && !td->params[targs.size()].is_pack) {
-            Expr* r = template_ref({td}, loc);
-            template_ref_args_[r->fn] = targs;
-            return r;
-        }
         if (alts.empty() ? !first() : !softly(first)) fi = nullptr;
         if (!fi && alts.empty())
             fatal(loc, "no matching specialization of function template '{}'",

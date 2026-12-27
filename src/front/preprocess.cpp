@@ -2872,8 +2872,9 @@ struct Preprocessor {
                       need);
         }
         static const u32 sym_strict = interner().intern("__STRICT_ANSI__");
+        static const u32 sym_clang = interner().intern("__clang__");
         const bool va_absent = m.variadic && args.size() < m.params.size()
-            && !(m.params.size() == 1 && macros.contains(sym_strict));
+            && !(m.params.size() == 1 && macros.contains(sym_strict) && !(lex_options.cxx && macros.contains(sym_clang)));
         bool va_lead_space = false;
         if (m.variadic && !va_absent && m.params.size() >= 2 && arg_commas.size() + 1 == args.size()
             && !args[m.params.size() - 1].empty()) {
