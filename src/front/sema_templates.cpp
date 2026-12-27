@@ -2950,7 +2950,7 @@ bool Parser::c_header_unseen(const Func* f) const {
     StringView n = f->c_runtime ? interner().name(f->name) : StringView();
     if (n != "raise" && n != "signal" && n != "kill" && n != "sigaction") return false;
     for (const char* h : {"csignal", "signal.h", "sys/signal.h"})
-        if (contains(lx_.includes, StringView(h))) return false;
+        if (includes_header(h)) return false;
     return true;
 }
 

@@ -6,9 +6,8 @@
 namespace Ftl {
 
 bool Parser::tgmath() {
-    if (tgmath_ < 0)
-        tgmath_ = (!cxx() || unit_langs_)
-            && contains(lx_.includes, "tgmath.h");
+    if (tgmath_ < 0 || tgmath_unit_ != tu_count_)
+        tgmath_ = (!cxx() || unit_langs_) && includes_header("tgmath.h"), tgmath_unit_ = tu_count_;
     return tgmath_ && !in_runtime() && !cxx();
 }
 

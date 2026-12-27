@@ -577,6 +577,7 @@ class Parser {
     bool fold_wide() const { return !fn_ || static_init_ || c_constexpr_init_; }
     bool no_lean_ = false;
     i8 tgmath_ = -1;
+    usize tgmath_unit_ = 0;
     bool using_call_ = false;
     bool adl_lib_soft_ = false;
     bool prefer_user_ = false;
@@ -2861,6 +2862,7 @@ class Parser {
     const Vec<u8>* unit_langs_ = parse_setup.unit_langs;
     Vec<usize> unit_starts_;
     void c_names();
+    void c_names(usize from, usize to_pos, bool c17, const Vec<String>& headers);
     usize user_end_ = 0;
     bool lib_cxx_ = false, units_started_ = false;
     usize c_lib_begin_ = 0, c_lib_end_ = 0;
@@ -3126,6 +3128,8 @@ class Parser {
         return fs;
     }
     usize unit_at_pos() const;
+    // True when the unit of the current token reads the library header.
+    bool includes_header(StringView h) const;
     bool read_later(u32 read) const;
     mutable Vec<Pair<u32, usize>> read_pos_;
     mutable usize read_pos_unit_ = 0;

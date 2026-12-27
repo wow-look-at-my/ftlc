@@ -8,11 +8,13 @@ namespace Ftl {
 Program Parser::run() {
     if (has_exc_) init_exceptions();
     install_diag_context();
+    if (unit_c_std && !unit_c_std->empty()) use_c_std((*unit_c_std)[0]);
     while (peek().kind != Tok::Eof) {
         if (tu_main_lines_) {
             if (peek().kind == Tok::Ident && peek().sym == sym_tu_end_) {
                 next();
                 end_translation_unit();
+                if (unit_c_std && tu_count_ < unit_c_std->size()) use_c_std((*unit_c_std)[tu_count_]);
                 if (unit_langs_) set_lang(lang_at(pos_));
                 continue;
             }
@@ -38,6 +40,9 @@ Program Parser::run() {
         run_collectors();
         collect_inits();
     }
+    if (unit_c_std)
+        for (const CStd& s : *unit_c_std)
+            if (s.version < c_stdc_version) use_c_std(s);
     finish_noproto_calls(true);
     // A callback of another signature needs the conversion that a thunk makes.
     auto callback_differs = [&](const Func* a, const Func* b) {
@@ -646,6 +651,11 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
         sym_cleanup_mark = interner().intern("__ftl_cleanup");
     u32 sym_likely = interner().intern("likely"), sym_unlikely = interner().intern("unlikely"),
         sym_likely_mark = interner().intern("__ftl_likely"), sym_unlikely_mark = interner().intern("__ftl_unlikely");
+    // Each unit of a mixed program has its own language.
+    const Vec<u8>* langs = parse_setup.unit_langs;
+    static const u32 sym_tu_end = interner().intern("__ftl_tu_end");
+    usize unit = 0;
+    if (langs) cxx = (*langs)[0];
     u32 sym_alignas_kw = cxx ? sym_alignas : sym_alignas2;
     u32 sym_may_alias = interner().intern("may_alias"), sym_may_alias2 = interner().intern("__may_alias__");
     auto is_may_alias = [&](u32 sym) { return sym == sym_may_alias || sym == sym_may_alias2; };
@@ -668,7 +678,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
     Vec<u8> special;
     for (u32 sym :
          {sym_attr, sym_attr2, sym_alignas, sym_alignas2, sym_asm, sym_asm2, sym_asm3, sym_restrict, sym_restrict2,
-          sym_restrict3, sym_ext}) {
+          sym_restrict3, sym_ext, sym_tu_end}) {
         if (sym >= special.size()) special.resize(sym + 1, 0);
         special[sym] = 1;
     }
@@ -860,7 +870,6 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
     };
     usize region_next = 0, region_filed = SIZE_MAX;
     LexResult::AttrRec region{};
-    static const u32 sym_tu_end = interner().intern("__ftl_tu_end");
     auto enter_regions = [&](usize i) {
         if ((region.fn || region.isa) && t[i].kind == Tok::Ident && t[i].sym == sym_tu_end)
             region = {};
@@ -921,6 +930,11 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             w += i - s;
             if (i >= n) break;
             if (i == stop) continue;
+        }
+        if (t[i].kind == Tok::Ident && t[i].sym == sym_tu_end) {
+            if (langs && ++unit < langs->size()) cxx = (*langs)[unit], sym_alignas_kw = cxx ? sym_alignas : sym_alignas2;
+            t[w++] = t[i++];
+            continue;
         }
         if ((!align_mark.empty() || packed_mark.sym)
             && (t[i].kind == Tok::LBrace || t[i].kind == Tok::Semi || (alias_mark && t[i].kind == Tok::Assign))) {
@@ -1490,6 +1504,11 @@ usize Parser::unit_at_pos() const {
     if (u32 r = view_home_ ? 0 : read_of_line(toks_[pos_].loc().line); r && reads_have((*parse_setup.unit_reads)[tu_count_], r)) return tu_count_;
     return usize(std::ranges::upper_bound(past_tu_starts_, pos_) - past_tu_starts_.begin()) - 1;
 }
+bool Parser::includes_header(StringView h) const {
+    const Vec<Vec<String>>* units = in_runtime() ? nullptr : parse_setup.unit_includes;
+    usize unit = units ? unit_at_pos() : 0;
+    return contains(units && unit < units->size() ? (*units)[unit] : lx_.includes, h);
+}
 // True when the text of `line`, first read in `unit`, is part of the unit that holds the current token.
 bool Parser::decl_seen(u32 unit, u32 line) const {
     usize at = unit_at_pos();
@@ -1946,8 +1965,19 @@ void Parser::unit_header_statics() {
 }
 
 void Parser::c_names() {
-    auto included = [&](const char* h) { return contains(lx_.includes, h); };
-    bool c17 = c_before_c23, stdbool = included("stdbool.h");
+    if (!unit_c_std || !parse_setup.unit_includes) return c_names(user_start_, prog_end_, c_before_c23, lx_.includes);
+    for (usize i = user_start_, k = 0; i < prog_end_ && k < unit_c_std->size(); ++i, ++k) {
+        usize end = i;
+        while (end < prog_end_ && !(toks_[end].kind == Tok::Ident && toks_[end].sym == sym_tu_end_)) ++end;
+        if (!(unit_langs_ ? (*unit_langs_)[k] : cxx()))
+            c_names(i, end, (*unit_c_std)[k].version < 202311, (*parse_setup.unit_includes)[k]);
+        i = end;
+    }
+}
+
+void Parser::c_names(usize from, usize to_pos, bool c17, const Vec<String>& headers) {
+    auto included = [&](const char* h) { return contains(headers, h); };
+    bool stdbool = included("stdbool.h");
     bool complex_kw = included("complex.h") || included("tgmath.h");
     bool tls_kw = !c17 || included("threads.h");
     u32 sym_complex = interner().intern("complex"), sym_complex_kw = interner().intern("_Complex"),
@@ -1957,14 +1987,14 @@ void Parser::c_names() {
         name[u8(k)] = 1;
     name[u8(Tok::KwNullptr)] = name[u8(Tok::KwConstexpr)] = c17;
     for (Tok k : {Tok::KwBool, Tok::KwTrue, Tok::KwFalse}) name[u8(k)] = c17 && !stdbool;
-    for (usize i = user_start_; i < prog_end_; ++i) {
+    for (usize i = from; i < to_pos; ++i) {
         Token& t = toks_[i];
         if (t.kind == Tok::Ident) {
             u32 to = t.sym == sym_complex && complex_kw ? sym_complex_kw : t.sym == sym_tls && tls_kw ? sym_tls_kw : 0;
-            if (to && !(unit_langs_ && lang_at(i))) t.sym = to;
+            if (to) t.sym = to;
             continue;
         }
-        if (!name[u8(t.kind)] || (unit_langs_ && lang_at(i))) continue;
+        if (!name[u8(t.kind)]) continue;
         t.sym = u32(t.kind) - u32(Tok::KwInt);
         t.kind = Tok::Ident;
         t.suffix = 0;

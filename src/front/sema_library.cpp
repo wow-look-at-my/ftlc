@@ -4625,7 +4625,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
             && toks_[pos_ - 2].kind == Tok::Ident;
         auto a = call_args();
         Expr* x = rvalue(builtin_operand(arg_at(a, 0), false, loc));
-        auto has = [&](const char* h) { return contains(lx_.includes, StringView(h)); };
+        auto has = [&](const char* h) { return includes_header(h); };
         bool cpp = cxx()
             && (std_named || using_std_ || lib_using(sym) || in_runtime()
                 || global_lib_usings_.contains(sym) || ns_used_lib_at_.contains(u64(cur_ns_) << 32 | sym)

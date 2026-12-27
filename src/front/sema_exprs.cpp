@@ -2868,7 +2868,9 @@ Expr* Parser::deref(Expr* e, SrcLoc loc) {
         fatal(loc, "dereferencing 'void*'");
     }
     if (e->kind == ExprKind::AddrOf && same_type(e->a->ty, e->ty->base)
-        && !(cxx() && ((e->ty->pcv | e->ty->base->cv) & ~e->a->ty->cv & (Type::cv_const | Type::cv_volatile))))
+        && !(cxx() && ((e->ty->pcv | e->ty->base->cv) & ~e->a->ty->cv & (Type::cv_const | Type::cv_volatile)))
+        // A cast dropped the const of the object.
+        && !(cxx() && !in_runtime() && !((e->ty->pcv | e->ty->base->cv) & Type::cv_const) && obj_const(e->a)))
         return e->a;
     return at_operator(pointee_obj(e->ty->base, e), ExprKind::Deref, loc);
 }
