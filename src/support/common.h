@@ -104,14 +104,14 @@ inline constexpr bool skip_teardown = true;
 #endif
 
 inline constexpr usize arena_chunk_size = usize{2} << 20;
-// Every 'cold' chunk is known to the cold store (support/coldstore.h).
-void* new_arena_chunk(bool cold = false);
+void* new_arena_chunk();
 void release_arena_chunk(void* m, usize size);
 void enable_arena_chunk_prefault();
 
 class Arena {
    public:
-    enum Use : u8 { Plain, Cold, Nodes };
+    // The cold store (support/coldstore.h) can pack the memory of Bodies and of Nodes.
+    enum Use : u8 { Plain, Bodies, Nodes };
     constexpr explicit Arena(Use use = Plain) : use_(use) {}
     void* alloc(usize size, usize align = 16) {
 #ifdef FTLC_ASAN_ARENA

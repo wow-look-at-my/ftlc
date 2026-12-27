@@ -51,6 +51,10 @@ and whether each was vectorized, or why not (`loops`), and whether it may throw,
 standard library's own functions. The program is the same as without `--facts`. The file is written at the link:
 with `-c` there is nothing to write.
 
+The link compiles the whole program in one process. On Linux, when a program needs a lot of memory, `ftlc` packs the parts of its own tables. Those tables are ones that it did not use lately and unpacks them on the next use. The executable is the same. The link takes longer. The packing starts when those tables pass an eighth of the machine's memory.
+
+`FTLC_COLD_MB=<n>` sets another limit in MiB. `ftlc --time` prints the memory after each phase.
+
 ## Language and target
 
 ```sh

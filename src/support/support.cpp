@@ -47,7 +47,8 @@ void release_nodes(bool owned) {
     node_chunks.clear();
 }
 void* Arena::new_chunk() {
-    void* m = new_arena_chunk(use_ != Plain);
+    void* m = new_arena_chunk();
+    if (use_ != Plain) Cold::add(m, use_ == Nodes ? Cold::Phase::Front : Cold::Phase::Back);
     if (use_ == Nodes) {
         Guard lock(node_chunks_mu);
         node_chunks.push_back(m);
@@ -126,12 +127,7 @@ void release_arena_chunk(void* m, usize size) {
     std::free(m);
 }
 
-void* new_arena_chunk(bool cold) {
-    if (cold) {
-        void* m = new_arena_chunk();
-        Cold::add(m);
-        return m;
-    }
+void* new_arena_chunk() {
     if (prefetching) {
         ChunkPrefetch& c = chunk_prefetch();
         void* m = nullptr;

@@ -3169,7 +3169,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if (!checks.empty()) Plugin::run_checks(checks, typed_view(prog));
     }
     if (diag_errors() || diag_fix_mode() != FixMode::Off) diag_finish();
-    Cold::add_range(src.data(), src.size());
+    Cold::add_range(src.data(), src.size(), Cold::Phase::Back);
     if (hygiene && warn_on(Warn::Include)) {
         Vec<IncludeFile> h_files;
         Vec<IncludeEdge> h_edges;

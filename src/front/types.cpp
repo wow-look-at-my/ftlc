@@ -3,12 +3,14 @@
 
 #include "front/ast.h"
 #include "front/lexer.h"
+#include "support/coldstore.h"
 
 namespace Ftl {
 
 void* AstArena::refill(usize size, usize align) {
     usize chunk = size + align > arena_chunk_size ? size + align : arena_chunk_size;
-    void* m = chunk == arena_chunk_size ? new_arena_chunk(true) : std::malloc(chunk);
+    void* m = chunk == arena_chunk_size ? new_arena_chunk() : std::malloc(chunk);
+    if (chunk == arena_chunk_size) Cold::add(m, Cold::Phase::Front);
     chunks.push_back({m, chunk});
     cur = reinterpret_cast<usize>(m);
     end = cur + chunk;

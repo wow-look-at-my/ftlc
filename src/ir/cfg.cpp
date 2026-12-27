@@ -414,7 +414,7 @@ BodyPage* take_page(u32 cls) {
     if (l.first) p = l.first, l.first = l.first->next, l.n -= l.n != 0;
 #endif
     u32 n = page_slots[cls];
-    thread_local Arena bodies(Arena::Cold);
+    thread_local Arena bodies(Arena::Bodies);
     if (!p) p = bodies.alloc(usize{n} * BodyPage::slot_size, alignof(BodyPage));
     auto* g = new (p) BodyPage;
     g->slots = n;

@@ -127,6 +127,7 @@ enum State : u8 { Open, Watched, Stored };
 struct Chunk {
     uptr base = 0;
     bool live = false;
+    Phase phase = Phase::Front;
     SpinLock lock;
     std::atomic<u64> used{0};
     u8 state[chunk_blocks] = {};
@@ -149,10 +150,14 @@ struct Pool {
     SpinLock lock;
     Free* lists[packed_max / unit + 2] = {};
     char *cur = nullptr, *end = nullptr;
+    // A slab starts with the address of the slab before it.
+    char* slabs = nullptr;
+    usize used = 0;
     static usize units(usize n) { return (n + unit - 1) / unit; }
     u8* take(usize n) {
         SpinGuard g(lock);
         usize k = units(n);
+        used += k;
         if (Free* f = lists[k]) {
             lists[k] = f->next;
             return reinterpret_cast<u8*>(f);
@@ -164,6 +169,8 @@ struct Pool {
                 cur += part * unit, left -= part;
             }
             cur = static_cast<char*>(map_pages(slab)), end = cur + slab;
+            std::memcpy(cur, &slabs, sizeof slabs), slabs = cur;
+            cur += unit;
         }
         char* p = cur;
         cur += k * unit;
@@ -171,7 +178,15 @@ struct Pool {
     }
     void give(u8* p, usize n) {
         SpinGuard g(lock);
-        give_units(reinterpret_cast<char*>(p), units(n));
+        used -= units(n);
+        if (used) return give_units(reinterpret_cast<char*>(p), units(n));
+        while (slabs) {
+            char* s = slabs;
+            std::memcpy(&slabs, s, sizeof slabs);
+            munmap(s, slab);
+        }
+        cur = end = nullptr;
+        std::fill(std::begin(lists), std::end(lists), nullptr);
     }
     void give_units(char* p, usize k) {
         auto* f = reinterpret_cast<Free*>(p);
@@ -191,7 +206,8 @@ struct Store {
     int mem = -1;
     bool started = false, off = false;
     SpinLock adding, evicting;
-    Pool pool;
+    Pool pools[2];
+    Pool& pool(const Chunk& c) { return pools[usize(c.phase)]; }
     // A buffer for one block in the handler, whose stack is small.
     struct Buffer { Buffer* next; };
     Buffer* buffers = nullptr;
@@ -245,11 +261,11 @@ void store_block(Chunk& c, usize b) {
     if (!protect(c, b, 1, PROT_READ)) return;
     u8* out = take_buffer();
     usize n = pack(reinterpret_cast<const u64*>(c.at(b)), c.base + b * block_size, out);
-    u8* keep = s.pool.take(n);
+    u8* keep = s.pool(c).take(n);
     std::memcpy(keep, out, n);
     give_buffer(out);
     if (!protect(c, b, 1, PROT_NONE)) {
-        s.pool.give(keep, n);
+        s.pool(c).give(keep, n);
         c.state[b] = protect(c, b, 1, PROT_READ | PROT_WRITE) ? Open : Watched;
         return;
     }
@@ -311,7 +327,7 @@ void restore_stored(Chunk& c, usize b) {
         done += usize(k);
     }
     give_buffer(words);
-    s.pool.give(c.packed[b], c.size[b]);
+    s.pool(c).give(c.packed[b], c.size[b]);
     s.open_bytes += i64(block_size), s.stored -= i64(block_size), s.packed -= i64(c.size[b]);
     c.packed[b] = nullptr;
     c.state[b] = Watched;
@@ -374,7 +390,7 @@ bool start() {
 }
 }
 
-void add(void* chunk) {
+void add(void* chunk, Phase phase) {
     Store& s = store();
     auto base = reinterpret_cast<uptr>(chunk);
     {
@@ -402,7 +418,7 @@ void add(void* chunk) {
             s.chunks.store(n + 1, std::memory_order_release);
         }
         SpinGuard h(c->lock);
-        c->live = true;
+        c->live = true, c->phase = phase;
         std::fill(c->state, c->state + chunk_blocks, u8(Open));
         s.open_bytes += i64(arena_chunk_size);
         if (s.open_bytes <= s.budget) return;
@@ -429,16 +445,16 @@ void remove(void* chunk) {
             s.open_bytes -= i64(block_size);
             continue;
         }
-        s.pool.give(c->packed[b], c->size[b]);
+        s.pool(*c).give(c->packed[b], c->size[b]);
         s.stored -= i64(block_size), s.packed -= i64(c->size[b]);
         c->packed[b] = nullptr;
     }
 }
 
-void add_range(const void* p, usize bytes) {
+void add_range(const void* p, usize bytes, Phase phase) {
     uptr at = reinterpret_cast<uptr>(p), end = (at + bytes) & ~uptr(arena_chunk_size - 1);
     for (at = (at + arena_chunk_size - 1) & ~uptr(arena_chunk_size - 1); at < end; at += arena_chunk_size)
-        add(reinterpret_cast<void*>(at));
+        add(reinterpret_cast<void*>(at), phase);
 }
 
 void remove_range(const void* p, usize bytes, bool keep) {
@@ -462,9 +478,9 @@ Stats stats() {
 }
 #else
 namespace Ftl::Cold {
-void add(void*) {}
+void add(void*, Phase) {}
 void remove(void*) {}
-void add_range(const void*, usize) {}
+void add_range(const void*, usize, Phase) {}
 void remove_range(const void*, usize, bool) {}
 Stats stats() { return {}; }
 }

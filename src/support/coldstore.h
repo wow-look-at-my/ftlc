@@ -10,12 +10,14 @@
 // Restored blocks raise it, up to twice that.
 namespace Ftl::Cold {
 
+// Memory of one phase goes away at the end of the phase, and then its packed form does too.
+enum class Phase : u8 { Front, Back };
 // Registers a chunk of arena_chunk_size bytes, aligned to its size. No system call and no futex can use the memory.
-void add(void* chunk);
+void add(void* chunk, Phase phase);
 // Ends the registration. The caller then unmaps the chunk.
 void remove(void* chunk);
 // The same for the whole chunks inside a buffer. An owner that keeps the contents asks for them back.
-void add_range(const void* p, usize bytes);
+void add_range(const void* p, usize bytes, Phase phase);
 void remove_range(const void* p, usize bytes, bool keep);
 
 struct Stats {
