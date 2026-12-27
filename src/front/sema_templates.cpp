@@ -10900,8 +10900,16 @@ void Parser::add_member_partial(TemplateDef* m, TemplateDef* ps, Type* owner) {
 
 TemplateDef* Parser::pick_partial(TemplateDef* td, const Vec<TArg>& args, Vec<TArg>& out) {
     Vec<Pair<TemplateDef*, Vec<TArg>>> m;
+    usize busy = vtmpl_busy_.size();
+    if (!td->runtime) {
+        // The specialization is incomplete while its partial specializations are matched.
+        String key = std::to_string(reinterpret_cast<uptr>(td)) + '<' + targ_key(args);
+        if (busy_instance(key)) fatal(peek().loc(), "implicit instantiation of '{}' depends on itself", instance_name(td, targ_key(args)));
+        vtmpl_busy_.push_back(std::move(key));
+    }
     for (TemplateDef* ps : td->partials)
         if (Vec<TArg> o; match_partial(td, ps, args, o)) m.push_back({ps, std::move(o)});
+    vtmpl_unwind(busy);
     if (m.empty()) return nullptr;
     usize best = 0;
     auto order = [&](usize i, usize j) {

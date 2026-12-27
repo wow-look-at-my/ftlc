@@ -379,8 +379,7 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
             return vtmpl_const_expr_ = int_lit(it->second, vt, loc);
         }
         // A use inside its own initializer is not a constant expression.
-        if (auto at = std::ranges::find(vtmpl_busy_, memo_key); at != vtmpl_busy_.end()) {
-            vtmpl_cycle_ = min(vtmpl_cycle_, usize(at - vtmpl_busy_.begin()));
+        if (busy_instance(memo_key)) {
             pop_scope();
             restore(st);
             if (sfinae_ && !soft_depth) return sfinae_fail_ = true, int_lit(0, vt, loc);

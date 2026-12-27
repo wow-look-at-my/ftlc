@@ -1692,6 +1692,12 @@ class Parser {
     Vec<TemplateDef*> patterns_building_;
     Vec<String> vtmpl_busy_;
     usize vtmpl_cycle_ = SIZE_MAX;
+    bool busy_instance(const String& key) {
+        auto at = std::ranges::find(vtmpl_busy_, key);
+        if (at == vtmpl_busy_.end()) return false;
+        vtmpl_cycle_ = min(vtmpl_cycle_, usize(at - vtmpl_busy_.begin()));
+        return true;
+    }
     void vtmpl_unwind(usize n) {
         if (vtmpl_busy_.size() > n) vtmpl_busy_.resize(n);
         if (vtmpl_cycle_ != SIZE_MAX && vtmpl_cycle_ >= n) vtmpl_cycle_ = SIZE_MAX;

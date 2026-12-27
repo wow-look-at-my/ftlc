@@ -2971,6 +2971,13 @@ Type* Parser::array_suffix_slow(Type* base) {
         bool sv_ice = exchange(ice_, true);
         ice_ub_ = false;
         usize size_at = pos_;
+        // A bound that cannot be parsed before the template arguments are known is checked in the instance.
+        if (in_pattern_ && cxx() && !softly([&] { return conditional() && is(Tok::RBrack); })) {
+            pos_ = closer(size_at - 1) + 1;
+            ice_ = sv_ice;
+            dims.push_back(1), vdims.push_back(nullptr);
+            continue;
+        }
         Expr* d = conditional();
         if (!cxx() && !is(Tok::RBrack)) pos_ = size_at, d = assignment();
         d = fold(d);

@@ -552,7 +552,9 @@ const HeaderInt* find_header_int(StringView name) {
         {"MAP_NORESERVE", 0x4000}, {"MAP_HUGETLB", 0x40000}, {"MAP_LOCKED", 0x2000}, {"MAP_GROWSDOWN", 0x100}, {"MAP_POPULATE", 0x8000}, {"MAP_STACK", 0x20000}, {"MAP_FIXED_NOREPLACE", 0x100000},
         {"MADV_NORMAL", 0}, {"MADV_RANDOM", 1}, {"MADV_SEQUENTIAL", 2}, {"MADV_WILLNEED", 3}, {"MADV_DONTNEED", 4},
         {"MS_ASYNC", 1}, {"MS_INVALIDATE", 2}, {"MS_SYNC", 4}, {"MADV_FREE", 8}, {"MADV_HUGEPAGE", 14},
-        {"MADV_NOHUGEPAGE", 15}, {"FD_SETSIZE", 1024}, {"CPU_SETSIZE", 1024}, {"FUTEX_WAIT", 0}, {"FUTEX_WAKE", 1},
+        {"MADV_NOHUGEPAGE", 15}, {"MADV_REMOVE", 9}, {"MADV_MERGEABLE", 12}, {"MADV_UNMERGEABLE", 13},
+        {"MADV_DONTDUMP", 16}, {"MADV_DODUMP", 17}, {"MADV_COLD", 20}, {"MADV_PAGEOUT", 21}, {"FUTEX_CLOCK_REALTIME", 256},
+        {"FD_SETSIZE", 1024}, {"CPU_SETSIZE", 1024}, {"FUTEX_WAIT", 0}, {"FUTEX_WAKE", 1},
         {"MADV_DONTFORK", 10}, {"MADV_DOFORK", 11}, {"PROT_GROWSDOWN", 0x01000000}, {"PROT_GROWSUP", 0x02000000},
         {"FUTEX_PRIVATE_FLAG", 128}, {"FUTEX_WAIT_PRIVATE", 128}, {"FUTEX_WAKE_PRIVATE", 129},
         {"FUTEX_WAIT_BITSET", 9}, {"FUTEX_WAKE_BITSET", 10}, {"FUTEX_WAIT_BITSET_PRIVATE", 137},
@@ -1480,6 +1482,9 @@ struct Preprocessor {
         int_macro("__FTLC_LOAD__", 1);
         int_macro(arch_int_macro, 1);
         int_macro(os_int_macro, 1);
+#if defined(FTL_OS_LINUX)
+        if (lex_options.cxx) int_macro("_GNU_SOURCE", 1);
+#endif
         int_macro("FLT_EVAL_METHOD", 0);
         int_macro("__ORDER_LITTLE_ENDIAN__", 1234);
         if (!lex_options.cxx) {
