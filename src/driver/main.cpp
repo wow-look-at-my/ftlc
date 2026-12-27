@@ -2325,7 +2325,7 @@ bool pull_units(const Vec<Unit>& units, IncludePlan& plan, Vec<u8>& main_lines) 
         roots.push_back({own[k], units[k].src});
     }
     plan.main_lines = &main_lines;
-    plan.share = cxx_units > 1;
+    plan.share = cxx_units > 1 && !std::getenv("FTLC_NOSHARE");
     std::tie(plan.lib_image, plan.lib_image_size) = library_image();
     return plan.build_units(targets, us, roots, unit_search);
 }
