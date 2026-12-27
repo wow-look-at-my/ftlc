@@ -2024,12 +2024,14 @@ void Parser::define_decl_only_instances() {
                 for (int alike = 1; alike >= 0 && !td->def; --alike)
                     for (auto* t = static_cast<TemplateDef*>(e->p); t && !td->def; t = t->next)
                         if (t != td && t->params.size() == td->params.size() && t->sig_params == td->sig_params
-                            && (alike ? t->sig_shape == td->sig_shape : param_spelling(t) == param_spelling(td))
+                            && (alike ? param_spelling(t) == param_spelling(td) : t->sig_shape == td->sig_shape)
                             && t->constraints() == td->constraints()
                             && t->ns == td->ns && !t->runtime && t->pos >= tu_start_)
                             td->def = t->def ? t->def : t->fwd_decl ? nullptr : t;
         f->lazy = lazy;
-        attach_late_template_definition(f);
+        // Another overload can have the same shape: its parameters need not even form with these arguments.
+        if (td->def == sv_def) attach_late_template_definition(f);
+        else softly([&] { return attach_late_template_definition(f), true; });
         td->def = sv_def;
         if (toks_[f->lazy->pos].kind == Tok::Semi) f->lazy = nullptr, decl_only_insts_.push_back({f, lazy});
         else parse_lazy(f);
