@@ -7001,8 +7001,13 @@ bool Parser::deduce_impl(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out, Dedu
     for (usize i = 0; i < td->params.size() && i < explicit_n; ++i)
         if (const TParamDef& p = td->params[i]; !p.is_pack && (p.is_template ? !out[i].tt : out[i].tt && !out[i].ty))
             return false;
+    // Constraints come first: an instance whose constraints fail must not reach the class's list of methods.
+    bool constrained = !td->runtime && td->constraints();
+    if (constrained && !check_constraints_impl(td, out, why)) return false;
+    if (why) why->kind = DeduceWhy::Substitution;
     if (!td->guide_ret && !(td->is_ctor && !td->owner) && signature_may_fail(td, &out) && !instantiate_func(td, out)) return false;
     if (why) why->kind = DeduceWhy::None;
+    if (constrained) return true;
     return !td->constraints() || check_constraints_impl(td, out, why);
 }
 
@@ -7446,6 +7451,9 @@ bool Parser::concept_id_at(usize k) {
             e
             && ((e->kind == EntryKind::Var && e->depth > 0)
                 || (!e->rt && e->kind != EntryKind::Type && e->kind != EntryKind::Namespace))) {
+            // A concept of a nearer namespace hides the other declaration.
+            const ConceptDef* cd = e->depth == 0 ? concept_named(peek(k).sym, pos_ + k) : nullptr;
+            if (int r = cd ? ns_rank(cd->ns) : -1; r >= 0 && ns_rank(e->ns) > r) return true;
             return in_runtime();
         }
     }
@@ -10167,7 +10175,8 @@ Expr* Parser::type_trait(StringView name, SrcLoc loc, bool known_only) {
     }
     for (Type* x : ts)
         if (is_dependent(x))
-            return known_only ? (pos_ = start, peek_lim_ = 0, nullptr) : (tree_lossy_ = true, int_lit(0, bool_type, loc));
+            return known_only ? (pos_ = start, peek_lim_ = 0, nullptr)
+                : (tree_lossy_ = true, in_pattern_ ? dependent_value_ref(loc) : int_lit(0, bool_type, loc));
     return int_lit(trait_value(base, ts), bool_type, loc);
 }
 

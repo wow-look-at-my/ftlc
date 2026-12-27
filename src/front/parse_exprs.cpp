@@ -2652,8 +2652,13 @@ TemplateDef* Parser::member_templates_of(Expr*& obj, u32 name, Vec<TemplateDef*>
         for (const BaseSpec& b : obj->ty->sd->bases)
             if (!via && b.ty->is_class() && declares(b.ty) && via_using(obj->ty->sd, name, b.ty)) via = &b;
         if (!via) break;
-        obj = via->is_virtual ? deref(upcast(addr_of(obj->is_lvalue() ? obj : materialize(obj)), via->ty, true), loc)
+        bool rv = false;
+        if (cxx() && !in_runtime()) ref_qual_viable({}, obj, &rv);
+        obj = via->is_virtual ? un(ExprKind::Deref, obj_const(obj) ? Types::qual(via->ty, Type::cv_const) : via->ty,
+                                   upcast(addr_of(obj->is_lvalue() ? obj : materialize(obj)), via->ty, true))
                               : base_subobject(obj, *via);
+        // The base part of an rvalue is an rvalue: a ref-qualified member depends on it.
+        if (rv) obj->xvalue = true;
     }
     for (TemplateDef* m : obj->ty->sd->member_templates)
         if (m->name == name) td = m, tds.push_back(m);

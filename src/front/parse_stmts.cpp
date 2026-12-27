@@ -1941,6 +1941,7 @@ Stmt* Parser::local_decl() {
             }
         } else if (ds.is_static && cxx()
                    && (static_needs_runtime_init(ty) || ty->kind == TypeKind::Ref
+                       || ds.decltype_auto
                        || (ds.is_auto && is(Tok::Assign) && toks_[pos_ + 1].kind == Tok::LBrace))) {
             check_abstract(ty, name, dloc);
             Override sv_npi(ce_no_ptr_int_, !ds.is_constexpr);
@@ -2260,7 +2261,9 @@ void Parser::declared_type(const DeclSpec& ds, Type*& ty, u8& dcv, Expr*& init, 
                         named = false, is_ref = true;
                 if (!temp && !(named && xmember()) && (src->xvalue || last->xvalue)) is_ref = rref = true;
                 else if (!temp && !is_rvalue(src) && !named) is_ref = true;
-                if (is_ref) t = src->ty;
+                bool literal = !in_runtime() && src->ty->kind == TypeKind::Array && (src->kind == ExprKind::Str || as_wide_string_var(src));
+                if (literal) is_ref = true, rref = false, t = Types::qual(src->ty, Type::cv_const);
+                else if (is_ref) t = src->ty;
                 else if (folded && named)
                     t = Types::qual(src->var->ty, src->var->is_const ? Type::cv_const : 0);
             }

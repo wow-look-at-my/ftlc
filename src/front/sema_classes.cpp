@@ -536,6 +536,7 @@ parse_init:
     if (known && memo) var_tmpl_values_[memo_key] = v;
     else if (memo && !lib && !unevaluated()) constexpr_failed(primary->name, loc);
     if (known && is_const && r->ty->is_integer() && r->kind != ExprKind::Int) r = int_lit(v, r->ty, loc);
+    if (any_dep && in_pattern_ && r->ty->is_integer()) return dependent_value_ref(loc);
     if (is_const) {
         vtmpl_const_expr_ = r;
         if (!any_dep) vtmpl_const_key_ = memo ? memo_key : tkey("");
