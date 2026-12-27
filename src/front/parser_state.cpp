@@ -1079,7 +1079,7 @@ const Entry* Parser::injected_entry(const void* p, EntryKind k) const {
 const Entry* Parser::base_class_name(u32 sym) const {
     for (Type* c : {cur_class_, body_class_})
         if (c && c->is_struct())
-            if (Type* b = named_base(c, sym)) return injected_entry(b);
+            if (Type* b = named_base(c, sym)) return injected_entry(c->sd->spec_of && c->sd->spec_of->name == sym ? c : b);
     auto lib_based = [&](Type* c) {
         if (!c || !c->is_class()) return false;
         return c->sd->lib_base || (!c->sd->bases.empty() && const_cast<Parser*>(this)->lib_base_type(c));

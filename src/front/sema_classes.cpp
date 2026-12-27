@@ -931,7 +931,8 @@ void Parser::enter_class_scope(Type* cls, bool as_base) {
         Override base_enums(base_scope_, as_base);
         for (auto& [sym, v, ety] : sd->enumerators) declare(sym, EntryKind::EnumConst, ety, v, {});
     }
-    if (sd->tmpl || (sd->spec_of && as_base)) declare(sd->tmpl ? sd->tmpl->name : sd->spec_of->name, EntryKind::Type, cls, 0, {});
+    // The name of a specialization hides a base class of the same name.
+    if (sd->tmpl || (sd->spec_of && (as_base || named_base(cls, sd->spec_of->name)))) declare(sd->tmpl ? sd->tmpl->name : sd->spec_of->name, EntryKind::Type, cls, 0, {});
     else if (sd->name && sd->user_class) {
         const Entry* e = lookup(sd->name);
         if (!e || e->kind != EntryKind::Type || static_cast<Type*>(e->p)->sd != sd) declare(sd->name, EntryKind::Type, cls, 0, {});
@@ -977,6 +978,7 @@ bool Parser::class_scope_names(Type* cls, Vec<Pair<u32, Entry>>& out, bool as_ba
     for (auto& [sym, td] : sd->nested_templates) out.push_back({sym, {EntryKind::Template, 0, td, 0}});
     for (auto& [sym, v, ety] : sd->enumerators) out.push_back({sym, {EntryKind::EnumConst, 0, ety, v}});
     if (sd->tmpl) out.push_back({sd->tmpl->name, {EntryKind::Type, 0, cls, 0}});
+    else if (sd->spec_of && named_base(cls, sd->spec_of->name)) out.push_back({sd->spec_of->name, {EntryKind::Type, 0, cls, 0}});
     return true;
 }
 
@@ -1196,10 +1198,12 @@ bool Parser::declares_member(StructDef* sd, u32 name) {
 }
 
 [[gnu::noinline, gnu::cold]] bool Parser::enum_hidden_slow(const Entry* e, u32 sym) {
-    if (!cur_class_ || !cur_class_->is_struct()
-        || cur_class_->sd->bases.empty() || (cur_class_ == member_fn_class_ && e->depth > member_fn_depth_)
+    if (!cur_class_ || !cur_class_->is_struct() || (cur_class_ == member_fn_class_ && e->depth > member_fn_depth_)
         || static_slot(cur_class_->sd, sym, true) >= 0)
         return false;
+    // The enumerator then belongs to an enclosing class.
+    if (any_of(cur_class_->sd->fields, [&](const Field& f) { return f.name == sym; })) return true;
+    if (cur_class_->sd->bases.empty()) return false;
     Pair<Type*, Type*> amb{};
     Type* d = member_class(cur_class_, sym, &amb, 0, true);
     return amb.first || (d && static_slot(d->sd, sym, true) < 0);

@@ -1025,8 +1025,8 @@ void Parser::member_template(Type* cls, TemplateDef* pre) {
         if (!memo) member_tmpl_memo_.emplace(start, MemberTmplMemo{arena().make<TemplateDecl>(*td), pos_, cur_ns_, ctor_name});
     };
     td->owner = cls;
-    if (!pre && td->pos != SIZE_MAX && (is(Tok::KwClass) || is(Tok::KwStruct) || is_ident(S_union)) && peek(1).kind == Tok::Ident
-        && peek(2).kind == Tok::Lt)
+    // An explicit specialization is a partial one without parameters.
+    if (!pre && (is(Tok::KwClass) || is(Tok::KwStruct) || is_ident(S_union)) && peek(1).kind == Tok::Ident && peek(2).kind == Tok::Lt)
         if (const Entry* e = lookup(peek(1).sym);
             e && e->kind == EntryKind::Template && static_cast<TemplateDef*>(e->p)->is_class
             && static_cast<TemplateDef*>(e->p)->owner == cls) {

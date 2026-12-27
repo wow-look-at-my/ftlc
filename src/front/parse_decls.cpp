@@ -1571,11 +1571,19 @@ Type* Parser::struct_spec() {
         sd->shadows_lib = own_class
             || (cxx() && !anon && !in_runtime() && !cur_ns_ && !sd->outer && depth() == 0 && interner().name(name) == "string");
         sd->str_view = cxx() && in_runtime() && !cur_ns_ && !sd->outer && interner().name(name) == "string_view";
+        // 'class X *p' in a class declares X in the namespace around the class.
+        bool outward = cxx() && !nest && !fn_ && !in_runtime() && depth() > 0 && (class_body_depth_ > 0 || cur_class_)
+            && !is(Tok::LBrace) && !is(Tok::Colon) && !fwd_decl;
+        Override to_ns(force_global_, force_global_ || outward);
         if (cxx() && !anon) declare(name, EntryKind::Type, slot, 0, loc);
         else if (anon_td_ >> 32 == pos_) sd->linkage_name = u32(anon_td_);
         if (cxx() && !anon && sd->outer && depth() == 0 && class_body_depth_ > 0)
             member_shadows_.push_back({name, slot});
         if ((!anon || td_anon) && depth() == 0 && in_tu_main(loc)) tu_tag(key, slot, loc);
+    } else if (cxx() && !anon && !nest && !in_runtime() && depth() == 0 && class_body_depth_ == 0
+               && (fwd_decl || is(Tok::LBrace) || is(Tok::Colon)) && !lookup_in(cur_ns_, name, false)) {
+        // An instantiation named the class first, inside a scope that is gone.
+        declare(name, EntryKind::Type, slot, 0, loc);
     }
     Type* st = slot;
     if (view_filter_ && cxx() && !anon && class_body_depth_ > 0 && !st->sd->outer && !fn_ && !in_runtime())
@@ -2625,8 +2633,9 @@ bool Parser::later_arg_is_value(usize k) const {
         else if (t == Tok::Comma && d == 0 && lt == 0) {
             dflt = false;
             Tok n = peek(j + 1).kind, after = peek(j + 2).kind;
+            if (n == Tok::Ident && after == Tok::Lt && const_cast<Parser*>(this)->first_arg_is_member_value(j + 1)) return true;
             if (n != Tok::Ellipsis && n != Tok::LBrack && !is_type_start(j + 1)) {
-                if (n == Tok::LParen || peek(j + 1).sym == S_new) return true;
+                if (n == Tok::Amp || n == Tok::Star || n == Tok::LParen || peek(j + 1).sym == S_new) return true;
                 if (n == Tok::Ident) {
                     if (named_cast(peek(j + 1).sym)) return true;
                     const Entry* e = lookup(peek(j + 1).sym);
