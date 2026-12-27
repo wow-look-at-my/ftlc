@@ -4000,6 +4000,7 @@ struct Preprocessor {
         return guard != ~0u ? is_defined(guard) : unit_reads.contains(read) || once[read_file[read]];
     }
     void reuse(u32 read, u32 guard) {
+/*TR*/if (getenv("FTR") && reads.contains(read)) fprintf(stderr, "u%zu   %*sreuse %u guard=%s has=%d unit_reads=%d once=%d\n", unit_at, int(replaying*2), "", read, guard == ~0u ? "-" : interner().name(guard).data(), has_read(read, guard), unit_reads.contains(read), once[read_file[read]]);
         if (!open_reads.empty() && !replaying) read_log.push_back({guard, read, 2, {}});
         if (has_read(read, guard)) return;
         auto it = reads.find(read);
@@ -4383,6 +4384,7 @@ struct Preprocessor {
         if (auto u = unit_read_of.find(id); !n && u != unit_read_of.end() && !reread) n = u->second;
         u32 guard = g ? g : po ? ~0u : bg ? bg : ~0u;
         u8 had = once[id];
+/*TR*/if (getenv("FTR")) fprintf(stderr, "u%zu %*sinclude %s skip=%d g=%s bg=%s po=%d same=%u n=%u reread=%d\n", unit_at, int(frames.size()*2), "", program_files->id_file.size() ? String(map_file(first_line_of(file))).c_str() : "", skip, g ? interner().name(g).data() : "-", bg ? interner().name(bg).data() : "-", po, same, n, reread);
         if (n) {
             reuse(n, guard);
             share_read(n);
@@ -4390,6 +4392,7 @@ struct Preprocessor {
         if (hit) {
             once[id] = 1;
             unit_read_of[id] = n;
+
             return false;
         }
         if (same && !hit) {
@@ -4410,6 +4413,7 @@ struct Preprocessor {
         if (no_new_read || !(g || po || (c == 0 && bg))) return;
         note_plain();
         auto n = u32(read_file.size());
+/*TR*/if (getenv("FTR")) fprintf(stderr, "u%zu %*s open %u\n", unit_at, int(frames.size()*2), "", n);
         read_file.push_back(program_files->id[file]),
             read_parent.push_back(open_reads.empty() ? 0 : open_reads.back().n),
             read_guard_sym.push_back(g ? g : po || !bg ? ~0u : bg);
