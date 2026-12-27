@@ -1205,6 +1205,7 @@ class Parser {
     Func* last_ctor_ = nullptr;
     void add_friend(StructDef* sd, u32 name);
     void add_friend_class(StructDef* sd, usize from, usize to);
+    bool friend_special_member(StructDef* sd);
     struct FriendSpecs {
         Vec<usize> at;
         u32 name;
@@ -1689,6 +1690,7 @@ class Parser {
     Vec<StructDef*> defining_;
     Vec<StructDef*> instantiating_;
     Vec<TemplateDef*> patterns_building_;
+    Vec<String> vtmpl_busy_;
     bool decl_types_lazy_ = false;
     Func* no_capture_fn_ = nullptr;
     Func* no_odr_use_fn_ = nullptr;
@@ -5865,7 +5867,7 @@ class Parser {
 #define FTL_SOFT_FAIL_STATE(X) X(bool, qualified_call_) X(u8, conv_ref_) X(Type*, qual_obj_) X(QualSelf, qual_self_)
     struct SoftMark {
         SavedState st;
-        usize n_scopes, n_temps, n_queue, n_def, n_live, n_inst, n_pat, n_renamed, n_hidden, n_bodies, n_lazy;
+        usize n_scopes, n_temps, n_queue, n_def, n_live, n_inst, n_pat, n_vtmpl, n_renamed, n_hidden, n_bodies, n_lazy;
         Vec<LambdaCtx*> lambdas;
         jmp_buf jmp, *prev;
 #define X(type, member) type saved_##member;
@@ -5880,6 +5882,7 @@ class Parser {
         m.n_lazy = lazy_busy_.size();
         m.n_live = live_.size();
         m.n_inst = instantiating_.size(), m.n_pat = patterns_building_.size();
+        m.n_vtmpl = vtmpl_busy_.size();
         m.lambdas = lambdas_;
 #define X(type, member) m.saved_##member = member;
         FTL_SOFT_STATE(X) FTL_SOFT_FAIL_STATE(X)
@@ -5909,6 +5912,7 @@ class Parser {
         }
         if (instantiating_.size() > m.n_inst) instantiating_.resize(m.n_inst);
         if (patterns_building_.size() > m.n_pat) patterns_building_.resize(m.n_pat);
+        if (vtmpl_busy_.size() > m.n_vtmpl) vtmpl_busy_.resize(m.n_vtmpl);
         lambdas_ = std::move(m.lambdas);
         if (!(ok && keep)) {
             usize kept = m.n_queue;

@@ -131,6 +131,7 @@ void Parser::guarded_statement(Vec<Stmt*>& out, bool contract) {
                    n_queue = lazy_queue_.size();
     volatile usize n_live = live_.size(), n_break = break_depth_.size(), n_cont = cont_depth_.size(),
                    n_sw = switches_.size();
+    volatile usize n_vtmpl = vtmpl_busy_.size();
     volatile usize n_usings = block_usings_.size(), n_defining = defining_.size(), n_inst = instantiating_.size();
     volatile usize n_hidden = hidden_entries_.size();
     u32 n_undo = undo_log.n;
@@ -162,6 +163,7 @@ void Parser::guarded_statement(Vec<Stmt*>& out, bool contract) {
     if (switches_.size() > n_sw) switches_.resize(n_sw), switch_types_.resize(n_sw);
     if (defining_.size() > n_defining) defining_.resize(n_defining);
     if (instantiating_.size() > n_inst) instantiating_.resize(n_inst);
+    if (vtmpl_busy_.size() > n_vtmpl) vtmpl_busy_.resize(n_vtmpl);
     if (block_usings_.size() > n_usings) block_usings_.resize(n_usings);
     stmt_temp_mark_ = s_mark;
     restore(st);
@@ -177,6 +179,7 @@ void Parser::guarded_top_level() {
     SavedState st = save();
     volatile usize n_scopes = scopes_.size(), n_temps = temps_.size(), n_lambdas = lambdas_.size(),
                    n_queue = lazy_queue_.size();
+    volatile usize n_vtmpl = vtmpl_busy_.size();
     volatile usize n_live = live_.size(), n_defining = defining_.size(), n_inst = instantiating_.size();
     volatile usize n_hidden = hidden_entries_.size(), n_bodies = outer_bodies_.size();
     u32 n_undo = undo_log.n;
@@ -209,6 +212,7 @@ void Parser::guarded_top_level() {
     if (live_.size() > n_live) live_.resize(n_live);
     if (defining_.size() > n_defining) defining_.resize(n_defining);
     if (instantiating_.size() > n_inst) instantiating_.resize(n_inst);
+    if (vtmpl_busy_.size() > n_vtmpl) vtmpl_busy_.resize(n_vtmpl);
     if (outer_bodies_.size() > n_bodies) leave_bodies(n_bodies);
     restore(st);
     decl_ns_ = sv_decl_ns;

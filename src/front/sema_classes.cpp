@@ -378,6 +378,14 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
             vtmpl_const_key_ = memo_key;
             return vtmpl_const_expr_ = int_lit(it->second, vt, loc);
         }
+        // A use inside its own initializer is not a constant expression.
+        if (contains(vtmpl_busy_, memo_key)) {
+            pop_scope();
+            restore(st);
+            if (sfinae_) return sfinae_fail_ = true, int_lit(0, vt, loc);
+            fatal(loc, "the initializer of '{}' depends on its own value", String(interner().name(primary->name)));
+        }
+        vtmpl_busy_.push_back(memo_key);
     }
     bool const_dyn = cxx() && !once && !any_dep && !in_runtime() && !in_pattern_ && !declared_constexpr
         && !vds.is_constexpr && !deduced && vt->is_scalar();
@@ -511,6 +519,7 @@ parse_init:
             return done(g);
         }
     }
+    if (memo) vtmpl_busy_.pop_back();
     pop_scope();
     restore(st);
     bool is_const = declared_constexpr || vds.is_constexpr || (vcv & Type::cv_const) || (!is_ptr_decl && vds.is_const);
@@ -1314,6 +1323,28 @@ void Parser::add_friend_class(StructDef* sd, usize from, usize to) {
     if (it == specs.end()) specs.push_back({{}, pn, !spec}), it = specs.end() - 1;
     if (spec) it->at.push_back(from);
     else it->any = true;
+}
+
+// 'friend A::B::B(', 'friend A::B::~B(' and 'friend A::B::operator T(': befriends the class B.
+bool Parser::friend_special_member(StructDef* sd) {
+    usize k = is(Tok::ColonColon), last = 0;
+    bool qualified = false;
+    while (peek(k).kind == Tok::Ident) {
+        usize e = k + 1;
+        if (peek(e).kind == Tok::Lt)
+            if (usize a = angle_end(pos_ + e)) e = a - pos_;
+        if (peek(e).kind != Tok::ColonColon) break;
+        last = k, k = e + 1, qualified = true;
+    }
+    bool ctor = peek(k).kind == Tok::Ident && peek(k).sym == peek(last).sym;
+    if (!qualified || (!ctor && peek(k).kind != Tok::Tilde && !(is_ident(S_operator, k) && is_type_start(k + 1)))) return false;
+    if (ctor && k != 2 && peek(k + 1).kind != Tok::LParen) return false;
+    const Entry* e = k == 2 ? lookup(peek().sym) : nullptr;
+    if (e && e->kind == EntryKind::Type && static_cast<Type*>(e->p)->is_class())
+        add_friend(sd, static_cast<Type*>(e->p)->sd->name);
+    else if (k > 2) add_friend(sd, peek(last).sym);
+    else sd->friends_unknown = true;
+    return true;
 }
 
 bool Parser::friend_spec_ok(StructDef* sd, Type* c) {
@@ -2709,13 +2740,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             add_friend_class(sd, from, pos_ - 1);
             continue;
         }
-        if (is_friend && is(Tok::Ident) && peek(1).kind == Tok::ColonColon
-            && ((peek(2).kind == Tok::Ident && peek(2).sym == peek().sym) || peek(2).kind == Tok::Tilde
-                || (is_ident(S_operator, 2) && is_type_start(3)))) {
-            const Entry* fe = lookup(peek().sym);
-            if (fe && fe->kind == EntryKind::Type && static_cast<Type*>(fe->p)->is_class())
-                add_friend(sd, static_cast<Type*>(fe->p)->sd->name);
-            else sd->friends_unknown = true;
+        if (is_friend && friend_special_member(sd)) {
             while (!is(Tok::Semi) && !is(Tok::Eof)) {
                 if (is(Tok::LParen)) skip_parens();
                 else next();
@@ -2742,6 +2767,14 @@ Type* Parser::class_body(Type* st, u32 name) {
                         if (j >= 2 && peek(j - 1).kind == Tok::ColonColon && peek(j - 2).kind == Tok::Ident)
                             if (ne = lookup(peek(j - 2).sym); ne && ne->kind == EntryKind::Namespace)
                                 te = lookup_in(u32(ne->value), peek(j).sym);
+                        usize b = j, qe = 0;
+                        while (b > 0 && peek(b - 1).kind == Tok::ColonColon) {
+                            bool more = b > 1 && peek(b - 2).kind == Tok::Ident;
+                            b -= 1 + more;
+                            if (!more) break;
+                        }
+                        if (b + 2 != j && b != j)
+                            if (int q = qual_chain(b, &qe); q >= 0 && qe == j) te = lookup_in(u32(q), peek(j).sym);
                         if (te && te->kind == EntryKind::Template && !static_cast<TemplateDef*>(te->p)->is_class)
                             fname = peek(j).sym;
                         if (!fname && ne && ne->kind == EntryKind::Type && static_cast<Type*>(ne->p)->is_struct())
