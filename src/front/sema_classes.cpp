@@ -1520,6 +1520,9 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
 
 bool Parser::in_access_scope(const StructDef* x, const AccessClasses& cl) {
     if (std::ranges::contains(cl, x)) return true;
+    // A default member initializer has the access rights of its class.
+    for (const Type* c = init_class_; c && c->is_struct() && c->sd; c = c->sd->outer)
+        if (c->sd == x) return true;
     if (fn_ && fn_ == trait_fn_ && !probe_ctx_.own) return false;
     if (pos_ >= x->body_begin && pos_ < x->body_end) return true;
     for (const DeriveAccess& d : derive_access_)
