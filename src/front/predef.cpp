@@ -111,6 +111,10 @@ bool gnu89_inline = false;
 bool fcommon = false;
 const Vec<u8>* unit_contracts = nullptr;
 const Vec<u8>* unit_common = nullptr;
+const Vec<CStd>* unit_c_std = nullptr;
+void use_c_std(const CStd& s) {
+    c_stdc_version = s.version, c_before_c23 = s.version < 202311, gnu89_inline = s.gnu89_inline;
+}
 Vec<Pair<String, String>> macro_prefix_map;
 Vec<Pair<u32, String>> unit_base_files;
 u32 first_non_keyword_sym() { return first_ident_id; }

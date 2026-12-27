@@ -259,6 +259,8 @@ struct TemplateDef : TemplateDecl {
     };
     LazyStringMap<SubstMemo> subst_memo;
     UnorderedMap<String, Vec<TArg>> dflt_memo;
+    // The number of the `explicit` reading that the memos belong to.
+    u32 memo_epoch = 0;
     struct SatMemo {
         bool ok;
         u8 why_kind;
@@ -553,6 +555,11 @@ class Parser {
     Vec<Pair<Func*, LazyBody*>> decl_only_insts_;
     Vec<Func*> decl_only_members_;
     void define_decl_only_instances();
+    // The instances that `extern template class` names. The value turns false at the explicit instantiation.
+    UnorderedMap<const StructDef*, bool> extern_insts_;
+    Vec<Func*> extern_members_;
+    bool extern_member(Func* f, const Type* inst, bool is_inline);
+    void define_extern_members(const StructDef* inst);
     bool link_earlier_unit_instance(Func* f);
     Vec<u32> last_named_, earlier_named_;
     Vec<NsInfo> nss_{NsInfo{0, 0, false, false, {}}};
@@ -577,6 +584,7 @@ class Parser {
     bool fold_wide() const { return !fn_ || static_init_ || c_constexpr_init_; }
     bool no_lean_ = false;
     i8 tgmath_ = -1;
+    usize tgmath_unit_ = 0;
     bool using_call_ = false;
     bool adl_lib_soft_ = false;
     bool prefer_user_ = false;
@@ -2861,6 +2869,7 @@ class Parser {
     const Vec<u8>* unit_langs_ = parse_setup.unit_langs;
     Vec<usize> unit_starts_;
     void c_names();
+    void c_names(usize from, usize to_pos, bool c17, const Vec<String>& headers);
     usize user_end_ = 0;
     bool lib_cxx_ = false, units_started_ = false;
     usize c_lib_begin_ = 0, c_lib_end_ = 0;
@@ -3057,10 +3066,6 @@ class Parser {
     };
     UnorderedMap<Type*, usize> tu_tag_pos_;
     UnorderedMap<u32, TuTag> tu_prev_tags_;
-    UnorderedSet<u32> tu_distinct_tags_;
-    UnorderedMap<u32, Type*> tu_prev_typedefs_;
-    UnorderedSet<u32> tu_distinct_typedefs_;
-    UnorderedMap<u32, i64> tu_prev_consts_;
     usize tu_first_difference(usize a, usize b, bool to_semi = false) const;
     struct NameMeaning {
         usize at;
@@ -3083,6 +3088,52 @@ class Parser {
         t->guides.push_back(g);
         if (tu_main_lines_) unit_edit(UnitEdit::Guide, 0, t, reinterpret_cast<u64>(g), toks_[g->pos].loc());
     }
+    // One definition of a C tag, typedef or enumerator, and what the names in it mean.
+    struct CVariant {
+        usize from = 0, to = 0;
+        u64 hash = 0;
+        Type* t = nullptr;
+        Vec<Pair<u64, CVariant*>> uses;
+    };
+    struct CNode {
+        usize from = 0, to = 0, at = 0;
+        u64 hash = 0, in = 0;
+        bool own = false;
+        Vec<u64> uses;
+        Vec<CVariant*> choices;
+        CVariant* pick = nullptr;
+    };
+    UnorderedMap<u64, Vec<CVariant*>> c_variants_;
+    UnorderedMap<u64, CNode> c_nodes_;
+    Vec<Pair<Var*, Type*>> c_viewed_;
+    bool c_unit_ready_ = false;
+    struct ExplicitReading {
+        u32 unit, read;
+        Vec<Pair<Func*, bool>> fns;
+    };
+    UnorderedMap<StructDef*, Vec<ExplicitReading>> explicit_readings_;
+    usize explicit_at_ = SIZE_MAX;
+    u32 explicit_epoch_ = 0;
+    void set_explicit(Func* f, bool on);
+    void fresh_memos(TemplateDef* td) {
+        if (exchange(td->memo_epoch, explicit_epoch_) == explicit_epoch_) [[likely]]
+            return;
+        td->converts_memo.clear(), td->sat_memo = {}, td->subst_memo = {}, td->dflt_memo.clear();
+    }
+    bool explicit_reading(Type* c, usize at);
+    void explicit_unit_begin();
+    UnorderedMap<u32, usize> unit_classes_;
+    bool unit_classes_ready_ = false;
+    bool unit_redefines(u32 key, const StructDef* sd);
+    bool c_same_text(usize a, usize b, usize n) const;
+    void c_unit_begin();
+    void c_unit_scan();
+    void c_unit_match(const Vec<u64>& defined);
+    void c_declare_uses(const CVariant* v, SrcLoc loc);
+    CVariant* c_unit_variant(u64 key);
+    CVariant* c_unit_variant(u32 sym, bool tag);
+    bool c_types_split(const Type* a, const Type* b) const;
+    void c_view_type(Var* g, Type* ty);
     Type* tu_same_class(u32 key, u32 name, SrcLoc loc);
     void c_nested_tags(Type* c, SrcLoc loc);
     void odr_differs(usize prev, usize k, u32 name, SrcLoc loc);
@@ -3126,6 +3177,11 @@ class Parser {
         return fs;
     }
     usize unit_at_pos() const;
+    // True when the unit of the current token reads the library header.
+    bool includes_header(StringView h) const;
+    bool read_later(u32 read) const;
+    mutable Vec<Pair<u32, usize>> read_pos_;
+    mutable usize read_pos_unit_ = 0;
     bool fns_unseen(const Func* chain) const;
     bool tmpls_unseen(const TemplateDef* chain) const;
     bool decl_seen(u32 unit, u32 line) const;
@@ -3135,11 +3191,12 @@ class Parser {
     bool entry_view_hides(u32 view) const;
     bool entry_hides(const Entry& x, bool fns = false) const {
         return view_filter_ && !x.rt
-            && ((x.kind == EntryKind::Type && view_hides(x.p)) || (x.view && entry_view_hides(x.view))
+            && ((x.kind == EntryKind::Type && view_hides(x.p, false, true)) || (x.view && entry_view_hides(x.view))
                 || (fns && x.depth == 0 && x.kind == EntryKind::Func && fns_unseen(static_cast<const Func*>(x.p)))
                 || (fns && x.depth == 0 && x.kind == EntryKind::Template && tmpls_unseen(static_cast<const TemplateDef*>(x.p))));
     }
-    bool view_hides(const void* p, bool enums = false) const;
+    bool view_hides(const void* p, bool enums = false, bool class_name = false) const;
+    bool class_unseen(const void* p) const;
     bool fn_hidden(Func* f) { return f->view_kept && fn_view_hides(f); }
     bool fn_view_hides(Func* f);
     static const void* ns_view_key(u64 id) { return reinterpret_cast<const void*>(uptr(id) * 2 + 1); }
@@ -3977,6 +4034,7 @@ class Parser {
     Vec<DeclRange> decl_ranges_;
     usize first_pass_end_ = 0;
     u32 seq_at(usize pos) const;
+    const Entry* earlier_type(const Vec<Entry>& st, u32 sym, const Entry* e) const;
     u32 two_phase_at(const Entry* e, const Vec<Expr*>& args, Func* fs, TemplateDef* ts, usize found, SrcLoc loc);
     bool late_overload(u32 seq, u32 ns, u32 at, const Vec<Expr*>& args);
     void drop_unassociated_friends(Vec<Func*>& cands, const Vec<Expr*>& args);

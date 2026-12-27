@@ -6,9 +6,8 @@
 namespace Ftl {
 
 bool Parser::tgmath() {
-    if (tgmath_ < 0)
-        tgmath_ = (!cxx() || unit_langs_)
-            && contains(lx_.includes, "tgmath.h");
+    if (tgmath_ < 0 || tgmath_unit_ != tu_count_)
+        tgmath_ = (!cxx() || unit_langs_) && includes_header("tgmath.h"), tgmath_unit_ = tu_count_;
     return tgmath_ && !in_runtime() && !cxx();
 }
 
@@ -420,7 +419,8 @@ Func* Parser::declare_func(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params) {
 void Parser::note_fn_view(Func* f, u32 sym, SrcLoc loc, bool first) {
     note_fn_place(sym, loc);
     if (!view_filter_ || !cxx() || f->cls || in_runtime() || f->runtime || ((f->extern_c || f->c_linkage) && !decl_internal_)) return;
-    if (first && (depth() != 0 || class_body_depth_ || cur_class_)) return;
+    // A friend or a block declares the function first: no view says which units see it, so no lookup may hide it.
+    if (first && (depth() != 0 || class_body_depth_ || cur_class_)) return void(f->placed = false);
     if (FnPlace& p = fn_places_[sym]; p.unit != ~0u) {
         if (first) fn_pending_.push_back({f, p.pending}), p.pending = u32(fn_pending_.size());
         return;
@@ -428,6 +428,7 @@ void Parser::note_fn_view(Func* f, u32 sym, SrcLoc loc, bool first) {
     auto it = first ? tu_view_decls_.try_emplace(f).first : tu_view_decls_.find(f);
     if (it != tu_view_decls_.end())
         it->second.push_back({static_cast<u32>(tu_count_), read_of_line(loc.line)}), f->view_kept = fn_views_ = cand_filters_ = true;
+    else f->placed = false;
 }
 
 void Parser::note_fn_place(u32 sym, SrcLoc loc) {
@@ -654,7 +655,8 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                         return nf;
                     }
                 if (!cxx() && tu_main_lines_ && !in_runtime() && !ty->noproto && !f->ty->noproto
-                    && !ty->variadic && !f->ty->variadic && (f->link || f->ty->params.size() != ty->params.size())
+                    && !ty->variadic && !f->ty->variadic
+                    && (f->link || f->ty->params.size() != ty->params.size() || c_types_split(f->ty, ty))
                     && !tu_funcs_.contains(f) && same_register_classes(f->ty, ty)) {
                     Func* c = f;
                     while (c->link) c = c->link;
@@ -4789,6 +4791,7 @@ bool Parser::ruled_out(TemplateDef* td, const Vec<Expr*>& args) {
 }
 
 bool Parser::converts_memoized(TemplateDef* td, usize i, Expr* a, Type* p) {
+    fresh_memos(td);
     Type* t = unref(a->ty);
     Type* up = unref(p);
     auto unstable = [](Type* c) { return !c->sd || c->sd->lazy || !c->sd->complete; };
@@ -5029,7 +5032,7 @@ const MethodIndex* Parser::conversion_bits(StructDef* sd) {
     };
     static const u32 conv = interner().intern("operator ");
     MethodIndex* ix = method_index(sd);
-    ix->closed = !(sd->inherit_ctors && sd->inherit_ctors->sd != sd) && sd->inherit_more.empty()
+    ix->closed = !explicit_readings_.contains(sd) && !(sd->inherit_ctors && sd->inherit_ctors->sd != sd) && sd->inherit_more.empty()
         && none_of(ts, [](const TemplateDef* td) { return td->is_ctor && !td->always_explicit; })
         && none_of(methods_named(sd, sd->name), converting);
     ix->own_conversions = !ix->conversions.empty() || (!ts.empty() && !member_templates_named(sd, conv).empty());

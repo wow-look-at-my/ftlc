@@ -2837,6 +2837,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     bool mixed = false;
     bool deferred = false;
     Vec<u8> unit_langs, unit_common, unit_contracts;
+    Vec<Ftl::CStd> unit_c_std;
     String main_text;
     bool hygiene = false;
     bool every_header = false;
@@ -2870,10 +2871,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                 Ftl::fatal("'%s' was compiled with -funsigned-char, '%s' without: FTLC links all units with one "
                            "char signedness", name(u.link.unsigned_char ? u : (*units)[0]),
                            name(u.link.unsigned_char ? (*units)[0] : u));
-            if (!u.cxx && u.gnu89_inline != first_c->gnu89_inline)
-                Ftl::fatal("'%s' and '%s' disagree on -fgnu89-inline: FTLC links all C units with one inline rule",
-                           name(u), name(*first_c));
             unit_langs.push_back(u.cxx), unit_common.push_back(u.link.common), unit_contracts.push_back(u.contracts);
+            unit_c_std.push_back(u.cxx ? Ftl::CStd{202311, false} : Ftl::CStd{u.c_stdc_version, u.gnu89_inline});
             cxx |= u.cxx;
             opt.opt_level = max(opt.opt_level, u.opt_level);
             opt.isa |= pragma_program_isa(u.src, u.isa);
@@ -2903,6 +2902,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             parse_setup.line_reads = &plan.line_reads;
             parse_setup.unit_reads = &plan.unit_read_sets;
             parse_setup.exact_reads = &plan.unit_exact_reads;
+            parse_setup.read_at = &plan.unit_read_at;
             spliced = scan_text(src), spliced_known = true;
             u32 line = 1;
             usize at = 0;
@@ -2974,6 +2974,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Ftl::gnu89_inline = opt.gnu89_inline;
     Ftl::fcommon = opt.link.common, Ftl::unit_common = unit_common.empty() ? nullptr : &unit_common;
     Ftl::unit_contracts = unit_contracts.empty() ? nullptr : &unit_contracts;
+    Ftl::unit_c_std = unit_c_std.empty() ? nullptr : &unit_c_std;
+    parse_setup.unit_includes = unit_c_std.empty() ? nullptr : &plan.unit_includes;
     Ftl::macro_prefix_map = opt.macro_prefix_map;
     if (!Ftl::target_is_x64 && x87_long_double) Ftl::fatal("-fx87-long-double: the x87 80-bit type exists on x86-64 only");
 

@@ -21,6 +21,7 @@
 #include "front/parse_init.cpp"
 #include "front/parser.cpp"
 #include "front/parse_decls.cpp"
+#include "front/c_types.cpp"
 #include "front/parse_stmts.cpp"
 #include "front/sema_overload.cpp"
 #include "front/sema_classes.cpp"

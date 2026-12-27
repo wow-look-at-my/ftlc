@@ -1,0 +1,6 @@
+lrm.cpp trie.cpp m.cpp
+lrm.cpp m.cpp trie.cpp
+trie.cpp lrm.cpp m.cpp
+trie.cpp m.cpp lrm.cpp
+m.cpp lrm.cpp trie.cpp
+m.cpp trie.cpp lrm.cpp

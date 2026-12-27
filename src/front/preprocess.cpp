@@ -1268,13 +1268,15 @@ struct Preprocessor {
         static Vec<Pair<String, String>> v[2] = {list({"d", "i", "u", "x", "X", "o"}), list({"b", "B"})};
         return v[binary];
     }
+    static bool includes_per_unit() { return lex_options.files && !lex_options.files->units.empty(); }
+    const Vec<String>& includes() const { return includes_per_unit() ? unit_includes : lx.includes; }
     const HeaderInt* limit(u32 sym) const {
         static const u32 eval = interner().intern("FLT_EVAL_METHOD");
-        if (sym == eval && !lex_options.cxx && !std::ranges::contains(lx.includes, "float.h")) return nullptr;
+        if (sym == eval && !lex_options.cxx && !std::ranges::contains(includes(), "float.h")) return nullptr;
         const HeaderInt* c = pp_limit(sym);
         if (!c) return c;
         auto any_included = [&](InitList<StringView> hs) {
-            return any_of(hs, [&](StringView h) { return std::ranges::contains(lx.includes, h); });
+            return any_of(hs, [&](StringView h) { return std::ranges::contains(includes(), h); });
         };
         StringView n = c->n;
         if (n.starts_with("LOG_")) return any_included({"syslog.h", "sys/syslog.h"}) ? c : nullptr;
@@ -1338,6 +1340,8 @@ struct Preprocessor {
         }();
         return set.contains(sym);
     }
+    UnorderedMap<u32, Macro>* collect_to = nullptr;
+    Macro& slot(u32 sym) { return collect_to ? (*collect_to)[sym] : macros[sym]; }
     void int_macro(const char* n, i64 v, bool long_lit = false) {
         Macro m;
         Token t{};
@@ -1346,17 +1350,17 @@ struct Preprocessor {
         t.suffix = long_lit || v > 0x7fffffff ? SufLong : 0;
         m.body.push_back(t);
         u32 sym = interner().intern(n);
-        macros[sym] = std::move(m);
+        slot(sym) = std::move(m);
         note_macro(sym);
     }
     void gnu_source(u32 name) {
         static const u32 want = interner().intern("_GNU_SOURCE");
-        if (name == want && !lex_options.cxx && std::ranges::contains(lx.includes, "string.h"))
-            text_macros("strerror_r __ftl_strerror_gnu\n");
+        if (name == want && !lex_options.cxx && std::ranges::contains(includes(), "string.h"))
+            define_now([&] { text_macros("strerror_r __ftl_strerror_gnu\n"); });
     }
     void floatn_limits(u32 name) {
         static const u32 want = interner().intern("__STDC_WANT_IEC_60559_TYPES_EXT__");
-        if (name != want || lex_options.cxx || !std::ranges::contains(lx.includes, "float.h")) return;
+        if (name != want || lex_options.cxx || !std::ranges::contains(includes(), "float.h")) return;
         String text;
         static const char* const fields[][2] = {{"MANT_DIG", "MANT_DIG"}, {"DIG", "DIG"}, {"MIN_EXP", "MIN_EXP"},
             {"MIN_10_EXP", "MIN_10_EXP"}, {"MAX_EXP", "MAX_EXP"}, {"MAX_10_EXP", "MAX_10_EXP"}, {"MAX", "MAX"},
@@ -1369,7 +1373,7 @@ struct Preprocessor {
             for (const auto& f : fields) text += String(t[0]) + f[0] + " " + t[1] + f[1] + "__\n";
             if (c_stdc_version > 201710) text += String(t[0]) + "SNAN (__builtin_nans" + t[2] + " (\"\"))\n";
         }
-        text_macros(text.c_str());
+        define_now([&] { text_macros(text.c_str()); });
     }
     void fn_macros(StringView text) {
         for (usize at = 0; at < text.size();) {
@@ -1391,7 +1395,7 @@ struct Preprocessor {
                 if (t.kind != Tok::Eof) m.body.push_back(t);
             if (!m.body.empty()) m.body[0].line_start = false;
             u32 sym = interner().intern(text.substr(at, open - at));
-            macros[sym] = std::move(m);
+            slot(sym) = std::move(m);
             note_macro(sym);
             at = nl + 1;
         }
@@ -1404,9 +1408,9 @@ struct Preprocessor {
         for (const Token& t : raw) {
             if (t.kind == Tok::Eof) break;
             if (t.line_start) {
-                m = &macros[t.sym];
+                m = &slot(name_sym(t));
                 *m = Macro{};
-                note_macro(t.sym);
+                note_macro(name_sym(t));
             } else {
                 m->body.push_back(t);
             }
@@ -1421,7 +1425,7 @@ struct Preprocessor {
             lx.strings.push_back(v);
             m.body.push_back(t);
             u32 sym = interner().intern(n);
-            macros[sym] = std::move(m);
+            slot(sym) = std::move(m);
             note_macro(sym);
         }
     }
@@ -1461,6 +1465,14 @@ struct Preprocessor {
     "_mm512_permutex_pd(a, n) __ftl_vk1(__m512d, __m512d, __FTL_Z | __FTL_W | __FTL_E3A(0x01) | __FTL_EIMM((int)(n)), a)\n";
     static constexpr const char* alt_token_macros =
         "and &&\nand_eq &=\nbitand &\nbitor |\ncompl ~\nnot !\nnot_eq !=\nor ||\nor_eq |=\nxor ^\nxor_eq ^=\n";
+    static constexpr const char* pthread_macros =
+        "PTHREAD_MUTEX_INITIALIZER {0}\nPTHREAD_COND_INITIALIZER {0}\nPTHREAD_RWLOCK_INITIALIZER {0}\n";
+    void int_constant_macros(const String& pre) {
+        fn_macros(pre + "INT8_C(__x) __x\n" + pre + "INT16_C(__x) __x\n" + pre + "INT32_C(__x) __x\n" + pre
+                  + "INT64_C(__x) __x ## L\n" + pre + "INTMAX_C(__x) __x ## L\n" + pre + "UINT8_C(__x) __x\n" + pre
+                  + "UINT16_C(__x) __x\n" + pre + "UINT32_C(__x) __x ## U\n" + pre + "UINT64_C(__x) __x ## UL\n" + pre
+                  + "UINTMAX_C(__x) __x ## UL\n");
+    }
     void predefine_core() {
         if constexpr (target_has_x86_vector_ops) fn_macros(avx512_imm_macros);
         if constexpr (target_is_x64) fn_macros("__builtin_readcyclecounter() __builtin_ia32_rdtsc()\n");
@@ -1476,12 +1488,8 @@ struct Preprocessor {
         if (lex_options.cxx) text_macros(alt_token_macros);
         text_macros("__restrict __ftl_restrict\n__restrict__ __ftl_restrict\n");
         if (!lex_options.cxx) text_macros("restrict __ftl_restrict\n");
-        text_macros("PTHREAD_MUTEX_INITIALIZER {0}\nPTHREAD_COND_INITIALIZER {0}\nPTHREAD_RWLOCK_INITIALIZER {0}\n");
-        for (const char* pre : {"", "__"})
-            fn_macros(String(pre) + "INT8_C(__x) __x\n" + pre + "INT16_C(__x) __x\n" + pre + "INT32_C(__x) __x\n" + pre
-                + "INT64_C(__x) __x ## L\n" + pre + "INTMAX_C(__x) __x ## L\n" + pre + "UINT8_C(__x) __x\n" + pre
-                + "UINT16_C(__x) __x\n" + pre + "UINT32_C(__x) __x ## U\n" + pre + "UINT64_C(__x) __x ## UL\n" + pre
-                + "UINTMAX_C(__x) __x ## UL\n");
+        text_macros(pthread_macros);
+        for (const char* pre : {"", "__"}) int_constant_macros(pre);
         int_macro("__STDC_HOSTED__", 1);
         int_macro("__STDC_EMBED_NOT_FOUND__", 0);
         int_macro("__STDC_EMBED_FOUND__", 1);
@@ -1614,10 +1622,9 @@ struct Preprocessor {
         if (lex_options.optimize_size) int_macro("__OPTIMIZE_SIZE__", 1);
         if (!lex_options.optimize) int_macro("__NO_INLINE__", 1);
         if (macros.ldbl != ldbl_kind()) text_macros(x87_long_double ? gnu_ldbl_x87 : gnu_ldbl_double());
-        auto included = [&](const char* h) { return std::ranges::contains(lx.includes, h); };
+        auto included = [&](const char* h) { return !includes_per_unit() && std::ranges::contains(lx.includes, h); };
         if (!lex_options.cxx) {
             auto hide = [&](const char* n) { macros.erase(interner().intern(n)); };
-            if (included("inttypes.h")) define_inttypes_macros(), define_inttypes_macros(true);
             if (!included("stdint.h") && !included("inttypes.h"))
                 for (const char* n : {"INT8_C", "INT16_C", "INT32_C", "INT64_C", "INTMAX_C", "UINT8_C", "UINT16_C",
                                       "UINT32_C", "UINT64_C", "UINTMAX_C"})
@@ -1627,38 +1634,103 @@ struct Preprocessor {
             if (!included("pthread.h"))
                 for (const char* n : {"PTHREAD_MUTEX_INITIALIZER", "PTHREAD_COND_INITIALIZER", "PTHREAD_RWLOCK_INITIALIZER"})
                     hide(n);
-            if (included("stdckdint.h")) int_macro("__STDC_VERSION_STDCKDINT_H__", 202311);
-            if (included("stdbit.h")) int_macro("__STDC_VERSION_STDBIT_H__", 202311);
-            if (included("stdnoreturn.h")) text_macros("noreturn _Noreturn\n");
-            if (c_before_c23 && included("stdalign.h"))
-                text_macros("alignas _Alignas\nalignof _Alignof\n__alignas_is_defined 1\n__alignof_is_defined 1\n");
-            if (c_before_c23 && included("threads.h")) text_macros("thread_local _Thread_local\n");
-            if (included("stdatomic.h"))
-                text_macros(
-                    "atomic_int_least8_t _Atomic signed char\natomic_uint_least8_t _Atomic unsigned char\n"
-                    "atomic_int_least16_t _Atomic short\natomic_uint_least16_t _Atomic unsigned short\n"
-                    "atomic_int_least32_t _Atomic int\natomic_uint_least32_t _Atomic unsigned int\n"
-                    "atomic_int_least64_t _Atomic long\natomic_uint_least64_t _Atomic unsigned long\n"
-                    "atomic_int_fast8_t _Atomic signed char\natomic_uint_fast8_t _Atomic unsigned char\n"
-                    "atomic_int_fast16_t _Atomic long\natomic_uint_fast16_t _Atomic unsigned long\n"
-                    "atomic_int_fast64_t _Atomic long\natomic_uint_fast64_t _Atomic unsigned long\n"
-                    "atomic_uint_fast32_t _Atomic unsigned long\n");
+            c_header_macros(included);
         }
+        if (includes_per_unit()) return;
         define_gated_macros(0);
+    }
+    template <class I> void c_header_macros(I&& included) {
+        if (included("inttypes.h")) define_inttypes_macros(), define_inttypes_macros(true);
+        if (included("stdckdint.h")) int_macro("__STDC_VERSION_STDCKDINT_H__", 202311);
+        if (included("stdbit.h")) int_macro("__STDC_VERSION_STDBIT_H__", 202311);
+        if (included("stdnoreturn.h")) text_macros("noreturn _Noreturn\n");
+        if (c_before_c23 && included("stdalign.h"))
+            text_macros("alignas _Alignas\nalignof _Alignof\n__alignas_is_defined 1\n__alignof_is_defined 1\n");
+        if (c_before_c23 && included("threads.h")) text_macros("thread_local _Thread_local\n");
+        if (included("stdatomic.h"))
+            text_macros(
+                "atomic_int_least8_t _Atomic signed char\natomic_uint_least8_t _Atomic unsigned char\n"
+                "atomic_int_least16_t _Atomic short\natomic_uint_least16_t _Atomic unsigned short\n"
+                "atomic_int_least32_t _Atomic int\natomic_uint_least32_t _Atomic unsigned int\n"
+                "atomic_int_least64_t _Atomic long\natomic_uint_least64_t _Atomic unsigned long\n"
+                "atomic_int_fast8_t _Atomic signed char\natomic_uint_fast8_t _Atomic unsigned char\n"
+                "atomic_int_fast16_t _Atomic long\natomic_uint_fast16_t _Atomic unsigned long\n"
+                "atomic_int_fast64_t _Atomic long\natomic_uint_fast64_t _Atomic unsigned long\n"
+                "atomic_uint_fast32_t _Atomic unsigned long\n");
     }
     // The macros of the headers in lx.includes from `from` on. A file reached through a computed #include is lexed
     // only when it is entered, so its headers are not yet listed when predefine_flags runs.
     void define_gated_macros(usize from) {
         gated_includes = lx.includes.size();
-        auto included = [&](const char* h) {
+        header_macros([&](const char* h) {
             return std::find(lx.includes.begin() + isize(from), lx.includes.end(), h) != lx.includes.end();
-        };
+        });
+    }
+    // Runs `define` so that the unit, or the open header, owns the macros it makes.
+    template <class F> void define_now(F&& define) {
+        if (!includes_per_unit() || collect_to) return define();
+        UnorderedMap<u32, Macro> made;
+        collect_to = &made;
+        define();
+        collect_to = nullptr;
+        apply_macros(made, false);
+    }
+    void apply_macros(const UnorderedMap<u32, Macro>& made, bool again) {
+        // A toolchain header for an older C library may define the constant itself.
+        static const u32 stack_size = interner().intern("SIGSTKSZ"), min_stack = interner().intern("MINSIGSTKSZ");
+        bool has_stack = macros.contains(stack_size);
+        for (const auto& [sym, m] : made) {
+            if (share) note_define(sym);
+            if (!again && !(has_stack && (sym == stack_size || sym == min_stack))) {
+                unit_change(sym);
+                if (sym < first_non_keyword_sym() && !kw_macros) kw_macros = true, macros[kw_marker] = Macro{};
+                macros[sym] = m;
+                note_macro(sym);
+            }
+            log_change(sym);
+        }
+    }
+    Vec<String> unit_includes, target_includes;
+    struct HeaderMacros {
+        bool ready = false;
+        UnorderedMap<u32, Macro> made;
+    };
+    UnorderedMap<u32, HeaderMacros> made_by_header[3];
+    void unit_include(u32 header) {
+        StringView h = interner().name(header).substr(1);
+        bool again = std::ranges::contains(unit_includes, h);
+        if (!again) {
+            unit_includes.emplace_back(h);
+            if (saving_target) target_includes.emplace_back(h);
+        }
+        if (!open_reads.empty() && !replaying) read_log.push_back({header, 0, 6, {}});
+        if (replaying) return;
+        auto& [ready, made] = made_by_header[lex_options.cxx ? 0 : c_before_c23 ? 1 : 2][header];
+        if (!exchange(ready, true)) {
+            collect_to = &made;
+            auto included = [&](const char* n) { return h == n; };
+            header_macros(included);
+            if (!lex_options.cxx) {
+                c_header_macros(included);
+                if (h == "stdint.h" || h == "inttypes.h") int_constant_macros("");
+                if (h == "float.h") int_macro("FLT_EVAL_METHOD", 0);
+                if (h == "stdbool.h") int_macro("__bool_true_false_are_defined", 1);
+                if (h == "stdbool.h" && c_before_c23) text_macros("bool _Bool\ntrue 1\nfalse 0\n");
+                if (h == "pthread.h") text_macros(pthread_macros);
+            }
+            collect_to = nullptr;
+        }
+        if (!made.empty()) apply_macros(made, again);
+        static const u32 gnu = interner().intern("_GNU_SOURCE"), types = interner().intern("__STDC_WANT_IEC_60559_TYPES_EXT__");
+        if (!again && h == "string.h" && macros.contains(gnu)) gnu_source(gnu);
+        if (!again && h == "float.h" && macros.contains(types)) floatn_limits(types);
+    }
+    template <class I> void header_macros(I&& included) {
         if (!lex_options.cxx && included("iso646.h")) text_macros(alt_token_macros);
         if (lex_options.cxx && (included("stdbool.h") || included("cstdbool")))
             int_macro("__bool_true_false_are_defined", 1);
-        // A toolchain header for an older C library may define the constant itself.
         if (lex_options.cxx && (included("signal.h") || included("csignal"))
-            && !macros.contains(interner().intern("SIGSTKSZ")))
+            && (collect_to || !macros.contains(interner().intern("SIGSTKSZ"))))
             text_macros("SIGSTKSZ " "sysconf(250)\n" "MINSIGSTKSZ SIGSTKSZ\n");
         if (lex_options.cxx && (included("inttypes.h") || included("cinttypes"))) define_inttypes_macros(true);
         if (lex_options.cxx && included("stdatomic.h"))
@@ -1684,7 +1756,7 @@ struct Preprocessor {
     }
     usize gated_includes = 0;
     void define_late_gated_macros() {
-        if (lx.includes.size() > gated_includes) define_gated_macros(gated_includes);
+        if (!includes_per_unit() && lx.includes.size() > gated_includes) define_gated_macros(gated_includes);
     }
 
     bool at_line_end() const { return in[i].kind == Tok::Eof || in[i].line_start; }
@@ -1952,7 +2024,7 @@ struct Preprocessor {
                 return v;
             }
             case Tok::KwTrue:
-                return {!c_before_c23 || lex_options.cxx || std::ranges::contains(lx.includes, "stdbool.h"), false};
+                return {!c_before_c23 || lex_options.cxx || std::ranges::contains(includes(), "stdbool.h"), false};
             case Tok::Ident:
                 if (const HeaderInt* h = limit(t.sym)) return {h->v, h->t == 'u' || h->t == 'L' || h->t == 'y'};
                 return {0, false};
@@ -3844,6 +3916,7 @@ struct Preprocessor {
         statics = {}, statics.at = dst->size(), static_prototypes.clear();
         expansion_line = 0;
         line_states.clear(), open_ifs.clear();
+        unit_includes = u.target == cur_target ? target_includes : Vec<String>{};
         unit_base_files.push_back({program_files->next_line, u.base});
         program_files->unit_lines.push_back(program_files->next_line);
         diag_set_unit_lines(&program_files->unit_lines);
@@ -3854,6 +3927,7 @@ struct Preprocessor {
         in = reading(u.root), i = 0, cur_file = u.root;
         if (u.target != cur_target) {
             restore(target_saved);
+            target_includes.clear();
             cur_target = u.target;
             if (u.target != ~0u) {
                 frames.push_back({in, 0, u.root, 0, std::move(own)});
@@ -3868,14 +3942,17 @@ struct Preprocessor {
         if (!open_ifs.empty()) end_of_input_in_group(open_ifs.back());
         restore(unit_saved);
         next_counter = 0, pushed_macros.clear(), user_macros.clear(), poisoned.clear();
+        program_files->unit_includes.push_back(std::move(unit_includes));
         if (share) note_unit_reads();
         if (++unit_at == program_files->units.size()) return false;
         static const u32 sym_tu_end = interner().intern("__ftl_tu_end");
         Token end = in[i];
         end.kind = Tok::Ident, end.sym = sym_tu_end, end.line_start = true, end.space = false;
         dst->push_back(end);
+        types_from = dst->size();
         if (unit_langs && (*unit_langs)[unit] != (*unit_langs)[unit + 1]) end_sharing();
-        if (unit_langs) switch_language((*unit_langs)[++unit]);
+        ++unit;
+        switch_language(unit_langs ? (*unit_langs)[unit] : lex_options.cxx, unit);
         begin_unit();
         return true;
     }
@@ -3893,7 +3970,13 @@ struct Preprocessor {
         TokenSpan s = file_span(f);
         guards[f] = 0;
         usize lead = 0;
-        while (lead + 1 < s.size() && s[lead].kind == Tok::Hash && s[lead + 1].line_start) ++lead;
+        // An empty directive, or the #include of a library header.
+        auto passes = [&](usize k) -> usize {
+            if (k + 1 >= s.size() || s[k].kind != Tok::Hash) return 0;
+            if (s[k + 1].line_start) return 1;
+            return s[k + 1].kind == Tok::EmbedLit && s[k + 1].ival == ProgramFiles::Builtin ? 3 : 0;
+        };
+        while (usize n = passes(lead)) lead += n;
         s = TokenSpan(&s[lead], s.size() - lead);
         if (s.size() < 4 || s[0].kind != Tok::Hash || name_sym(s[1]) != s_ifndef || s[2].kind != Tok::Ident
             || !(s[3].line_start || s[3].kind == Tok::Eof))
@@ -3908,6 +3991,7 @@ struct Preprocessor {
             else if (depth == 1 && (n == s_else || n == s_elif || n == s_elifdef || n == s_elifndef)) return 0;
         }
         for (k += 2; k < s.size() && s[k].kind != Tok::Eof && !s[k].line_start; ++k) {}
+        while (usize n = passes(k)) k += n;
         if (k < s.size() && s[k].kind == Tok::Eof) guards[f] = s[2].sym;
         return guards[f];
     }
@@ -3915,6 +3999,11 @@ struct Preprocessor {
         auto f = i32(in[i].ival);
         bool angle = in[i].suffix & 1, next = in[i].suffix & 2;
         ++i;
+        if (f == ProgramFiles::Builtin) {
+            u32 header = in[i].sym;
+            skip_line();
+            return unit_include(header);
+        }
         if (f == ProgramFiles::Unseen) {
             String name = lx.strings[in[i++].str].substr(1);
             skip_line();
@@ -3933,6 +4022,7 @@ struct Preprocessor {
         rl.line = loc.line;
         rl.run();
         lex_options.files = was;
+        if (includes_per_unit()) unit_include(interner().intern("<" + name));
         define_late_gated_macros();
         frames.push_back({in, i, cur_file, open_ifs.size(), std::move(own)});
         in = TokenSpan(v), i = 0;
@@ -4072,6 +4162,8 @@ struct Preprocessor {
                 ++next_counter;
             } else if (c.kind == 5) {
                 once[c.sym] = 1;
+            } else if (c.kind == 6) {
+                unit_include(c.sym);
             } else if (c.kind == 3) {
                 if (has_read(c.read, c.sym)) {
                     if (auto r = reads.find(c.read); r != reads.end()) k = r->second.second - 1;
@@ -4127,6 +4219,7 @@ struct Preprocessor {
     UnorderedMap<u64, bool> same_value;
     UnorderedMap<u32, u32> unit_read_of;
     UnorderedSet<u32> unit_files, unit_reads_all;
+    Vec<Pair<u32, SrcLoc>> read_at;
     Vec<u8> pragma_once;
     Vec<u32> ns_open;
     usize ns_scanned = 0, ns_from = 0;
@@ -4140,7 +4233,13 @@ struct Preprocessor {
             v += t.space ? " " : "", v += t.kind == Tok::StrLit ? '"' + lx.strings[t.str] + '"' + std::to_string(t.suffix) : spell(t);
         return v;
     }
-    String value_of(u32 sym) const { return macro_value(macros.find(sym)); }
+    String value_of(u32 sym) const {
+        const Macro* m = macros.find(sym);
+        static const u32 orders[] = {interner().intern("BYTE_ORDER"), interner().intern("LITTLE_ENDIAN"),
+                                     interner().intern("BIG_ENDIAN"), interner().intern("PDP_ENDIAN")};
+        if (!m && std::ranges::contains(orders, sym) && limit(sym)) return "\x05";
+        return macro_value(m);
+    }
     void note_define(u32 sym) {
         if (open_reads.empty()) return;
         usize c = cond_now();
@@ -4386,12 +4485,223 @@ struct Preprocessor {
         }
         return true;
     }
-    void have_read(u32 n) {
+    // Units can differ in the scope that declares a type: `struct Set;` in the global namespace for
+    // one unit, `oo::Set` for the next. A read is good only for a unit where each such name finds the same scope. The
+    // scan looks at the expanded text.
+    struct TypeKey {
+        u32 scope, tag;
+        bool operator==(const TypeKey&) const = default;
+    };
+    struct TypeDecl {
+        u32 sym;
+        TypeKey key;
+    };
+    struct TypeUse {
+        u32 sym, scope, read, site;
+        TypeKey key;
+    };
+    struct SeenType {
+        TypeKey key;
+        u32 site;
+    };
+    static constexpr u32 no_scope = ~0u;
+    usize types_from = 0;
+    Vec<u32> scope_parent{0}, type_braces;
+    UnorderedMap<u64, u32> scope_ids;
+    UnorderedMap<u32, Vec<TypeDecl>> types_in;
+    UnorderedMap<u32, Vec<TypeKey>> type_keys;
+    UnorderedMap<u32, Vec<TypeUse>> type_uses, unsure_uses;
+    UnorderedMap<u32, Vec<SeenType>> types_seen;
+    Vec<u64> type_used_at;
+    struct TypeStatement {
+        enum Kind : u8 { Other, Tag, Typedef, Using, Namespace, Linkage };
+        Kind kind = Other;
+        bool first = true, clean = true, tmpl = false, fixed = false;
+        u32 names = 0, name = 0, fn_name = 0, scope = 0, parens = 0, tag = 0;
+        i32 angle = 0;
+    };
+    TypeStatement stmt;
+    Tok type_prev = Tok::Eof;
+    u32 type_scope() const {
+        for (usize k = type_braces.size(); k-- > 0;)
+            if (type_braces[k] != no_scope) return type_braces[k];
+        return 0;
+    }
+    const SeenType* seen_type(u32 sym, u32 scope) const {
+        auto it = types_seen.find(sym);
+        if (it == types_seen.end()) return nullptr;
+        for (u32 s = scope;; s = scope_parent[s]) {
+            const SeenType* found = nullptr;
+            for (const SeenType& t : it->second)
+                if (t.key.scope == s && (!found || found->key.tag)) found = &t;
+            if (found || !s) return found;
+        }
+    }
+    bool in_scope(u32 scope, u32 outer) const {
+        while (scope && scope != outer) scope = scope_parent[scope];
+        return scope == outer;
+    }
+    void see_type(const TypeDecl& d, u32 site) {
+        Vec<SeenType>& v = types_seen[d.sym];
+        if (none_of(v, [&](const SeenType& t) { return t.key == d.key; })) v.push_back({d.key, site});
+    }
+    void declare_type(u32 sym, u32 tag, u32 read) {
+        TypeDecl d{sym, {type_scope(), tag}};
+        if (sym >= type_used_at.size()) type_used_at.resize(sym + 1 + sym / 2, 0);
+        if (!type_used_at[sym]) type_used_at[sym] = 1;
+        Vec<TypeKey>& keys = type_keys[sym];
+        if (!std::ranges::contains(keys, d.key)) {
+            keys.push_back(d.key);
+            if (auto uses = type_uses.find(sym); keys.size() == 2 && uses != type_uses.end())
+                for (const TypeUse& u : uses->second) unsure_uses[u.read].push_back(u);
+        }
+        if (read) types_in[read].push_back(d);
+        see_type(d, read);
+    }
+    void use_type(u32 sym, u32 read) {
+        if (!read || sym >= type_used_at.size() || !type_used_at[sym]) return;
+        u32 scope = type_scope();
+        u64 here = u64{read} << 32 | (scope + 2);
+        if (type_used_at[sym] == here) return;
+        const SeenType* t = seen_type(sym, scope);
+        if (!t) return;
+        type_used_at[sym] = here;
+        TypeUse u{sym, scope, read, t->site, t->key};
+        type_uses[sym].push_back(u);
+        if (type_keys.find(sym)->second.size() > 1) unsure_uses[read].push_back(u);
+    }
+    void declare_tag(u32 read, bool body) {
+        if (stmt.names == 1 && stmt.clean) declare_type(stmt.name, body && !read ? u32(unit_at + 1) << 1 : 0, read);
+        stmt.names = 2;
+    }
+    void type_token(const Token& t, u32 read) {
+        using S = TypeStatement;
+        Tok k = t.kind, prev = exchange(type_prev, k);
+        bool named = k == Tok::Ident;
+        bool top = type_braces.empty() || type_braces.back() != no_scope;
+        S& s = stmt;
+        if (named && prev != Tok::KwClass && prev != Tok::KwStruct && prev != Tok::KwEnum && prev != Tok::ColonColon
+            && prev != Tok::Dot && prev != Tok::Arrow && prev != Tok::KwNamespace && prev != Tok::KwUsing)
+            use_type(t.sym, read);
+        if (s.kind == S::Typedef || s.kind == S::Using)
+            s.tag = s.tag * 0x9E3779B1 + u32(k) + (named ? t.sym : k == Tok::IntLit ? u32(t.ival) : 0) * 62;
+        if (k == Tok::LBrace) {
+            u32 open = no_scope;
+            if (top && s.parens == 0) {
+                if (s.kind == S::Namespace) open = s.scope;
+                else if (s.kind == S::Linkage) open = type_scope();
+                else if (s.kind == S::Tag) declare_tag(read, true);
+            }
+            type_braces.push_back(open);
+            if (open != no_scope) s = {};
+            return;
+        }
+        if (k == Tok::RBrace) {
+            u32 b = type_braces.empty() ? 0 : take_back(type_braces);
+            top = type_braces.empty() || type_braces.back() != no_scope;
+            if (top && (b != no_scope || (s.kind != S::Typedef && s.kind != S::Tag))) s = {};
+            return;
+        }
+        if (!top) return;
+        if (k == Tok::LParen || k == Tok::LBrack) return void(++s.parens);
+        if (k == Tok::RParen || k == Tok::RBrack) return void(s.parens -= s.parens != 0);
+        if (s.parens) {
+            if (named && prev == Tok::Star && s.kind == S::Typedef && !s.fn_name) s.fn_name = t.sym;
+            return;
+        }
+        if (k == Tok::Semi) {
+            u32 name = s.fn_name ? s.fn_name : s.name;
+            if (s.kind == S::Tag) declare_tag(read, false);
+            else if ((s.kind == S::Typedef || s.kind == S::Using) && name) declare_type(name, s.tag | 1, read);
+            s = {};
+            return;
+        }
+        if (k == Tok::KwTemplate) return void(s.tmpl = true);
+        if (s.tmpl) {
+            s.angle += k == Tok::Lt ? 1 : k == Tok::Gt ? -1 : k == Tok::Shr ? -2 : 0;
+            if (s.angle <= 0 && (k == Tok::Gt || k == Tok::Shr)) s.tmpl = false, s.angle = 0;
+            return;
+        }
+        if (k == Tok::KwInline) return;
+        bool first = exchange(s.first, false);
+        if (first && k == Tok::KwTypedef) return void(s.kind = S::Typedef);
+        if (first && k == Tok::KwUsing) return void(s.kind = S::Using);
+        if (first && k == Tok::KwExtern) return void(s.kind = S::Linkage);
+        if (first && k == Tok::KwNamespace) {
+            s.kind = S::Namespace, s.scope = type_scope(), s.fixed = prev == Tok::KwInline;
+            return;
+        }
+        if (s.kind == S::Linkage && k == Tok::StrLit) return;
+        if (k == Tok::KwClass || k == Tok::KwStruct || k == Tok::KwEnum || (named && t.sym == S_union)) {
+            if (first || s.kind == S::Linkage) s.kind = S::Tag;
+            return;
+        }
+        if (s.kind == S::Linkage) s.kind = S::Other;
+        if (named && (t.sym == S___attribute__ || t.sym == S_final || t.sym == S_alignas || t.sym == S___ftl_packed)) return;
+        if (s.kind == S::Namespace) {
+            if (!named || s.fixed) return;
+            auto [id, fresh] = scope_ids.try_emplace(u64{s.scope} << 32 | t.sym, u32(scope_parent.size()));
+            if (fresh) scope_parent.push_back(s.scope);
+            s.scope = id->second;
+        } else if (s.kind == S::Tag) {
+            if (named) ++s.names, s.name = t.sym;
+            else if (k == Tok::Colon) declare_tag(read, true);
+            else s.clean = false;
+        } else if (s.kind == S::Using) {
+            if (named && !s.fixed) s.name = t.sym;
+            else if (k == Tok::Assign) s.fixed = true;
+            else if (k == Tok::KwNamespace) s.kind = S::Other;
+        } else if (s.kind == S::Typedef && named) {
+            s.name = t.sym;
+        }
+    }
+    void note_types() {
+        u32 n = open_reads.empty() ? 0 : open_reads.back().n;
+        for (types_from = min(types_from, dst->size()); types_from < dst->size(); ++types_from) type_token((*dst)[types_from], n);
+    }
+    bool types_hold(u32 n) {
+        if (unsure_uses.empty()) return true;
+        Vec<u32> work{n};
+        UnorderedSet<u32> inside;
+        while (!work.empty()) {
+            u32 m = take_back(work);
+            if ((m != n && has_read(m, read_guard_sym[m])) || !inside.insert(m).second) continue;
+            if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
+        }
+        for (u32 m : inside)
+            if (auto it = unsure_uses.find(m); it != unsure_uses.end())
+                for (const TypeUse& u : it->second) {
+                    const SeenType* t = seen_type(u.sym, u.scope);
+                    if (!t && !inside.contains(u.site)) {
+                        auto own = [&](u32 r) {
+                            auto d = types_in.find(r);
+                            return d != types_in.end() && any_of(d->second, [&](const TypeDecl& e) {
+                                return e.sym == u.sym && !(e.key == u.key) && in_scope(u.scope, e.key.scope);
+                            });
+                        };
+                        if (any_of(inside, own)) return false;
+                    }
+                    if (!t || t->key == u.key) continue;
+                    bool deeper = false;
+                    for (u32 s = u.scope; !deeper && s != u.key.scope; s = scope_parent[s]) deeper = s == t->key.scope;
+                    if (deeper || !inside.contains(u.site)) return false;
+                }
+        return true;
+    }
+    void end_unit_types() {
+        types_from = dst->size(), type_prev = Tok::Eof;
+        type_braces.clear(), types_seen.clear(), stmt = {};
+    }
+    void have_read(u32 n, bool shared = false) {
+        SrcLoc after = dst->empty() ? SrcLoc{} : dst->back().loc();
         Vec<u32> work{n};
         while (!work.empty()) {
             u32 m = take_back(work);
             if (auto u = unit_read_of.find(read_file[m]); m != n && u != unit_read_of.end() && u->second != m) continue;
             if (!unit_reads_all.insert(m).second) continue;
+            if (shared) read_at.push_back({m, after});
+            if (auto it = types_in.find(m); it != types_in.end())
+                for (const TypeDecl& d : it->second) see_type(d, m);
             if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
         }
     }
@@ -4399,7 +4709,7 @@ struct Preprocessor {
         if (!read_kept[n])
             for (OpenRead& r : open_reads) r.kept = false;
         if (!open_reads.empty()) reads_inside[open_reads.back().n].push_back(n);
-        have_read(n);
+        have_read(n, true);
         if (auto d = read_deps.find(n); d != read_deps.end())
             for (const Dep& e : d->second) note_dep(e.sym, e.value, e.via ? e.via : n, true);
         bool top = cond_now() == 0;
@@ -4448,6 +4758,7 @@ struct Preprocessor {
     }
     bool shared_include(u32 file, u32 twin) {
         u32 id = program_files->id[file];
+        note_types();
         no_new_read = false;
         for (const Frame& f : frames)
             if (program_files->id[f.file] == id) {
@@ -4467,7 +4778,8 @@ struct Preprocessor {
         if (!skip && (g || po || bg))
             if (auto it = file_reads.find(id); it != file_reads.end())
                 for (const FileRead& r : it->second)
-                    if (r.ctx == include_ctx && deps_hold(r.deps, r.n) && nested_hold(r.n) && plain_hold(r.n)) {
+                    if (r.ctx == include_ctx && deps_hold(r.deps, r.n) && nested_hold(r.n) && plain_hold(r.n)
+                        && types_hold(r.n)) {
                         same = r.n;
                         break;
                     }
@@ -4505,6 +4817,7 @@ struct Preprocessor {
         bool po = has_pragma_once(file);
         usize c = cond_now();
         if (no_new_read || !(g || po || (c == 0 && bg))) return;
+        note_types();
         note_plain();
         scan_statics();
         auto n = u32(read_file.size());
@@ -4525,6 +4838,7 @@ struct Preprocessor {
         have_read(n);
     }
     void close_read() {
+        note_types();
         note_plain();
         scan_statics();
         OpenRead r = std::move(open_reads.back());
@@ -4548,6 +4862,7 @@ struct Preprocessor {
     bool sharing() const { return share && (!unit_langs || (*unit_langs)[unit]); }
     void end_sharing() {
         file_reads.clear(), read_deps.clear(), read_nested.clear(), reads_inside.clear(), read_guards.clear();
+        types_in.clear(), type_keys.clear(), type_uses.clear(), unsure_uses.clear(), type_used_at.clear();
         used_from.clear(), used_at.clear(), used_inside.clear(), same_value.clear(), plain_in.clear();
     }
     void note_unit_reads() {
@@ -4558,23 +4873,31 @@ struct Preprocessor {
             if (files.contains(read_file[r])) s.push_back(r);
         Vec<u32>& x = program_files->unit_exact_reads.emplace_back(unit_reads_all.begin(), unit_reads_all.end());
         sort(x);
+        program_files->unit_read_at.push_back(std::move(read_at));
+        read_at.clear(), end_unit_types();
         unit_reads_all.clear(), unit_files.clear(), unit_read_of.clear(), shadows.clear(), shadowed.clear();
         open_reads.clear(), unit_reads.clear();
     }
     void start_units(const Vec<u8>* langs) {
         unit_langs = langs;
         lib_cxx = lex_options.cxx;
-        switch_language((*langs)[0]);
+        switch_language((*langs)[0], 0);
     }
-    void switch_language(bool cxx) {
-        if (cxx == lex_options.cxx) return;
+    void switch_language(bool cxx, usize to_unit = SIZE_MAX) {
+        CStd was{c_stdc_version, gnu89_inline};
+        CStd to = unit_c_std && !cxx && to_unit < unit_c_std->size() ? (*unit_c_std)[to_unit] : was;
+        if (cxx == lex_options.cxx && to == was) return;
+        restore(target_saved);
+        target_includes.clear(), cur_target = ~0u;
         auto predefined = [&](bool c) {
             lex_options.cxx = c;
             Vec<Token> none;
             Preprocessor p(TokenSpan(nullptr, 0), none, lx);
             return std::move(p.macros.all());
         };
-        UnorderedMap<u32, Macro> before = predefined(!cxx), now = predefined(cxx);
+        UnorderedMap<u32, Macro> before = predefined(lex_options.cxx);
+        use_c_std(to);
+        UnorderedMap<u32, Macro> now = predefined(cxx);
         lex_options.cxx = cxx;
         for (auto& [sym, m] : before)
             if (!now.contains(sym)) macros.erase(sym);
