@@ -3323,7 +3323,6 @@ class Lowerer {
         if (e->kind == ExprKind::Int) return *v = e->ival, true;
         if (e->kind == ExprKind::Cast && !e->ty->is_float()) return literal(e->a, v) && (e->ty->kind != TypeKind::Bool || (*v = *v != 0, true));
         i64 a, b;
-        if (e->kind == ExprKind::Not && literal(e->a, &a)) return *v = !a, true;
         if ((e->kind == ExprKind::Ne || e->kind == ExprKind::Eq) && literal(e->a, &a) && literal(e->b, &b))
             return *v = (a == b) == (e->kind == ExprKind::Eq), true;
         return false;
