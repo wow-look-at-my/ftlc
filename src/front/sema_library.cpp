@@ -4320,8 +4320,8 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
                 if (t->kind != TypeKind::Array) fatal(loc, "offsetof: subscript of a non-array");
                 t = t->base;
                 Expr* index = conditional();
-                if (i64 v; cxx() || constant_int(index, &v)) {
-                    off += u64(const_int(index)) * t->size;
+                if (i64 v; constant_int(index, &v)) {
+                    off += u64(v) * t->size;
                 } else {
                     index = binary(ExprKind::Mul, cast(index, ulong_type), int_lit(i64(t->size), ulong_type, loc), loc);
                     scaled = scaled ? binary(ExprKind::Add, scaled, index, loc) : index;

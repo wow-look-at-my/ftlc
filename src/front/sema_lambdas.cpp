@@ -1427,6 +1427,7 @@ void Parser::deduce_return(Expr* e, bool parens, Var* id_var) {
     bool xv = e && (e->xvalue || xl->xvalue);
     if (f->ty->base == decltype_auto_ret_ && e && !id_var && !xv && t->kind != TypeKind::Ref && t->kind != TypeKind::Void
         && (e->kind == ExprKind::Deref || (xl->kind == ExprKind::Deref && xl->is_lvalue())
+            || ((e->kind == ExprKind::Str || as_wide_string_var(e)) && t->kind == TypeKind::Array && !in_runtime())
             || (parens && e->is_lvalue() && !(e->kind == ExprKind::Var && e->var->prvalue)))) {
         f->ty->base = ref_cv(t, dcv);
         return;

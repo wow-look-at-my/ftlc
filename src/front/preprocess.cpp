@@ -252,7 +252,7 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
     {"SYS_epoll_pwait2", 441}, {"O_DIRECTORY", 0200000}, {"O_NOFOLLOW", 0400000}, {"O_DIRECT", 040000},
     {"SYS_pidfd_open", 434}, {"O_TMPFILE", 020200000}, {"SYS_sched_setaffinity", 203}, {"__NR_sched_setaffinity", 203},
     {"__NR_sched_getaffinity", 204}, {"MINSIGSTKSZ", 2048}, {"SIGSTKSZ", 8192}, {"SYS_getcpu", 309},
-    {"__NR_getcpu", 309}, {"SYS_waitid", 247}, {"__NR_waitid", 247}, {"SYS_pidfd_send_signal", 424},
+    {"__NR_getcpu", 309}, {"SYS_waitid", 247}, {"SYS_rt_tgsigqueueinfo", 297}, {"__NR_rt_tgsigqueueinfo", 297}, {"__NR_waitid", 247}, {"SYS_pidfd_send_signal", 424},
     {"__NR_pidfd_send_signal", 424}, {"__NR_clone", 56}, {"__NR_futex", 202},
     {"SYS_perf_event_open", 298}, {"__NR_perf_event_open", 298}, {"SYS_personality", 135}, {"__NR_personality", 135}};
 #elif defined(FTL_ARCH_A64)
@@ -279,7 +279,7 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
     {"SYS_ioprio_set", 30}, {"SYS_ioprio_get", 31}, {"SYS_epoll_pwait2", 441}, {"O_DIRECTORY", 040000},
     {"O_NOFOLLOW", 0100000}, {"O_DIRECT", 0200000}, {"SYS_pidfd_open", 434}, {"O_TMPFILE", 020040000},
     {"SYS_sched_setaffinity", 122}, {"__NR_sched_setaffinity", 122}, {"__NR_sched_getaffinity", 123},
-    {"SYS_getcpu", 168}, {"__NR_getcpu", 168}, {"SYS_waitid", 95}, {"__NR_waitid", 95},
+    {"SYS_getcpu", 168}, {"__NR_getcpu", 168}, {"SYS_waitid", 95}, {"SYS_rt_tgsigqueueinfo", 240}, {"__NR_rt_tgsigqueueinfo", 240}, {"__NR_waitid", 95},
     {"SYS_pidfd_send_signal", 424}, {"__NR_pidfd_send_signal", 424}, {"__NR_clone", 220}, {"__NR_futex", 98},
     {"SYS_perf_event_open", 241}, {"__NR_perf_event_open", 241}, {"SYS_personality", 92}, {"__NR_personality", 92},
 #if defined(FTL_OS_MACOS)
@@ -552,13 +552,16 @@ const HeaderInt* find_header_int(StringView name) {
         {"MAP_NORESERVE", 0x4000}, {"MAP_HUGETLB", 0x40000}, {"MAP_LOCKED", 0x2000}, {"MAP_GROWSDOWN", 0x100}, {"MAP_POPULATE", 0x8000}, {"MAP_STACK", 0x20000}, {"MAP_FIXED_NOREPLACE", 0x100000},
         {"MADV_NORMAL", 0}, {"MADV_RANDOM", 1}, {"MADV_SEQUENTIAL", 2}, {"MADV_WILLNEED", 3}, {"MADV_DONTNEED", 4},
         {"MS_ASYNC", 1}, {"MS_INVALIDATE", 2}, {"MS_SYNC", 4}, {"MADV_FREE", 8}, {"MADV_HUGEPAGE", 14},
-        {"MADV_NOHUGEPAGE", 15}, {"FD_SETSIZE", 1024}, {"CPU_SETSIZE", 1024}, {"FUTEX_WAIT", 0}, {"FUTEX_WAKE", 1},
+        {"MADV_NOHUGEPAGE", 15}, {"MADV_REMOVE", 9}, {"MADV_MERGEABLE", 12}, {"MADV_UNMERGEABLE", 13},
+        {"MADV_DONTDUMP", 16}, {"MADV_DODUMP", 17}, {"MADV_COLD", 20}, {"MADV_PAGEOUT", 21}, {"FUTEX_CLOCK_REALTIME", 256},
+        {"FD_SETSIZE", 1024}, {"CPU_SETSIZE", 1024}, {"FUTEX_WAIT", 0}, {"FUTEX_WAKE", 1},
         {"MADV_DONTFORK", 10}, {"MADV_DOFORK", 11}, {"PROT_GROWSDOWN", 0x01000000}, {"PROT_GROWSUP", 0x02000000},
         {"FUTEX_PRIVATE_FLAG", 128}, {"FUTEX_WAIT_PRIVATE", 128}, {"FUTEX_WAKE_PRIVATE", 129},
         {"FUTEX_WAIT_BITSET", 9}, {"FUTEX_WAKE_BITSET", 10}, {"FUTEX_WAIT_BITSET_PRIVATE", 137},
         {"FUTEX_WAKE_BITSET_PRIVATE", 138}, {"FUTEX_BITSET_MATCH_ANY", 0xffffffffLL, 'u'}, {"PR_SET_PDEATHSIG", 1},
         {"PR_GET_PDEATHSIG", 2}, {"PR_GET_DUMPABLE", 3}, {"PR_SET_DUMPABLE", 4}, {"PR_SET_NAME", 15},
         {"PR_GET_NAME", 16}, {"PR_GET_TIMERSLACK", 30}, {"PR_SET_TIMERSLACK", 29}, {"PR_SET_NO_NEW_PRIVS", 38},
+        {"PR_GET_SECCOMP", 21}, {"PR_SET_SECCOMP", 22},
         {"PR_GET_NO_NEW_PRIVS", 39}, {"PR_SET_THP_DISABLE", 41}, {"PR_GET_THP_DISABLE", 42},
         {"PR_SET_VMA", 0x53564d41}, {"PR_SET_VMA_ANON_NAME", 0}, {"AT_NULL", 0}, {"AT_PHDR", 3}, {"AT_PHENT", 4},
         {"AT_PHNUM", 5}, {"AT_PAGESZ", 6}, {"AT_BASE", 7}, {"AT_FLAGS", 8}, {"AT_ENTRY", 9}, {"AT_UID", 11},
@@ -626,7 +629,12 @@ const HeaderInt* find_header_int(StringView name) {
         {"SA_RESETHAND", 0x80000000u, 'u'}, {"INADDR_ANY", 0, 'u'}, {"INADDR_LOOPBACK", 0x7f000001, 'u'},
         {"INADDR_BROADCAST", 0xffffffffu, 'u'}, {"INADDR_NONE", 0xffffffffu, 'u'}, {"POLLNVAL", 32},
         {"POSIX_SPAWN_RESETIDS", 1}, {"POSIX_SPAWN_SETPGROUP", 2}, {"POSIX_SPAWN_SETSIGDEF", 4},
-        {"POSIX_SPAWN_SETSIGMASK", 8}, {"POSIX_SPAWN_SETSID", 128}, {"RUSAGE_SELF", 0}, {"_SC_ARG_MAX", 0},
+        {"POSIX_SPAWN_SETSIGMASK", 8}, {"POSIX_SPAWN_SETSID", 128}, {"POSIX_SPAWN_USEVFORK", 64}, {"LOGIN_NAME_MAX", 256},
+        {"TRAP_BRKPT", 1}, {"TRAP_TRACE", 2}, {"P_ALL", 0}, {"P_PID", 1}, {"P_PGID", 2}, {"SIOCGIFHWADDR", 0x8927},
+        {"ARPHRD_ETHER", 1}, {"ARPHRD_LOOPBACK", 772}, {"NETLINK_ROUTE", 0}, {"RTMGRP_LINK", 1},
+        {"RTMGRP_IPV4_IFADDR", 0x10}, {"RTMGRP_IPV6_IFADDR", 0x100}, {"IFF_UP", 1}, {"IFF_BROADCAST", 2},
+        {"IFF_LOOPBACK", 8}, {"IFF_POINTOPOINT", 16}, {"IFF_RUNNING", 64}, {"IFF_NOARP", 128}, {"IFF_PROMISC", 256},
+        {"IFF_MULTICAST", 4096}, {"RUSAGE_SELF", 0}, {"_SC_ARG_MAX", 0},
         {"_SC_CLK_TCK", 2}, {"_SC_OPEN_MAX", 4}, {"_SC_PAGESIZE", 30}, {"_SC_PAGE_SIZE", 30},
         {"_SC_NPROCESSORS_CONF", 83}, {"_SC_NPROCESSORS_ONLN", 84}, {"_SC_PHYS_PAGES", 85}, {"_SC_AVPHYS_PAGES", 86},
         {"_SC_MINSIGSTKSZ", 249}, {"_SC_SIGSTKSZ", 250},
@@ -1480,6 +1488,9 @@ struct Preprocessor {
         int_macro("__FTLC_LOAD__", 1);
         int_macro(arch_int_macro, 1);
         int_macro(os_int_macro, 1);
+#if defined(FTL_OS_LINUX)
+        if (lex_options.cxx) int_macro("_GNU_SOURCE", 1);
+#endif
         int_macro("FLT_EVAL_METHOD", 0);
         int_macro("__ORDER_LITTLE_ENDIAN__", 1234);
         if (!lex_options.cxx) {
@@ -1643,7 +1654,9 @@ struct Preprocessor {
         if (!lex_options.cxx && included("iso646.h")) text_macros(alt_token_macros);
         if (lex_options.cxx && (included("stdbool.h") || included("cstdbool")))
             int_macro("__bool_true_false_are_defined", 1);
-        if (lex_options.cxx && (included("signal.h") || included("csignal")))
+        // A toolchain header for an older C library may define the constant itself.
+        if (lex_options.cxx && (included("signal.h") || included("csignal"))
+            && !macros.contains(interner().intern("SIGSTKSZ")))
             text_macros("SIGSTKSZ " "sysconf(250)\n" "MINSIGSTKSZ SIGSTKSZ\n");
         if (lex_options.cxx && (included("inttypes.h") || included("cinttypes"))) define_inttypes_macros(true);
         if (lex_options.cxx && included("stdatomic.h"))
@@ -2867,8 +2880,9 @@ struct Preprocessor {
                       need);
         }
         static const u32 sym_strict = interner().intern("__STRICT_ANSI__");
+        static const u32 sym_clang = interner().intern("__clang__");
         const bool va_absent = m.variadic && args.size() < m.params.size()
-            && !(m.params.size() == 1 && macros.contains(sym_strict));
+            && !(m.params.size() == 1 && macros.contains(sym_strict) && !(lex_options.cxx && macros.contains(sym_clang)));
         bool va_lead_space = false;
         if (m.variadic && !va_absent && m.params.size() >= 2 && arg_commas.size() + 1 == args.size()
             && !args[m.params.size() - 1].empty()) {

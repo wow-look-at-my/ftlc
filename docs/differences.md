@@ -33,7 +33,6 @@ does not support gives one error (the few noted below throw at run time instead)
 - No `ifunc`, `target` multiversioning, `weakref` or `#pragma weak`.
 - `_BitInt` is at most 128 bits.
 - No single object of 4 GiB or more (`malloc` has no limit).
-- In C++, `offsetof(S, a[n])` needs a constant `n`.
 - A function pointer holds a small number, not a code address. Assembly that calls through one, or puts one on a
   new stack as a return address (hand-written fiber switches), crashes. Call the function by name from a
   file-scope `asm` block (`call f`, `jmp f`); an `asm` statement inside a function cannot name it yet.
@@ -84,5 +83,7 @@ does not support gives one error (the few noted below throw at run time instead)
 - Time zones: `std::chrono` knows only UTC; on Linux `localtime` and `TZ` use the system's zone files.
 - No DNS on Linux: `getaddrinfo` takes numeric addresses, `localhost` and `/etc/hosts` names.
   On macOS and Windows it uses the system's resolver.
+- `backtrace` and `std::stacktrace` report no frames.
+- `getifaddrs` fails with `ENOSYS`.
 - Threads cannot be cancelled (`pthread_cancel` returns `ENOSYS`); robust mutexes behave as normal ones; no
   `mq_notify` with `SIGEV_THREAD`.

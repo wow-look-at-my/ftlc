@@ -1024,7 +1024,18 @@ class Parser {
     bool names_own_params(const TemplateDef* m, usize lt, usize end) const;
     bool heads_another_spec(const TemplateDef* m, usize q, const TemplateDef* own, const TemplateDef* ct);
     bool primary_args_written(const TemplateDef* def) const;
-    UnorderedMap<Type*, Pair<Type*, TemplateDef*>> nested_pending_;
+    struct NestedPending {
+        Type* inst = nullptr;
+        TemplateDef* def = nullptr;
+        u32 pos = 0, packed = 0;
+        bool is_final = false;
+    };
+    UnorderedMap<Type*, NestedPending> nested_pending_;
+    bool defer_nested_ = false;
+    bool defer_nested_class(Type* st, u32 packed);
+    void define_deferred_nested(Type* t, const NestedPending& p);
+    void deferred_nested_body(Type* t, const NestedPending& p);
+    void attach_nested_defs(Type* inst, Type* only = nullptr);
     bool lazy_member_skip(StructDef* sd);
     struct LazySkip {
         u32 name = 0;
@@ -1195,6 +1206,7 @@ class Parser {
     Func* last_ctor_ = nullptr;
     void add_friend(StructDef* sd, u32 name);
     void add_friend_class(StructDef* sd, usize from, usize to);
+    bool friend_special_member(StructDef* sd);
     struct FriendSpecs {
         Vec<usize> at;
         u32 name;
@@ -1448,7 +1460,7 @@ class Parser {
     bool has_member_template_named(Type* cls, u32 name, int depth = 0);
     bool names_type_param(const TemplateDef* ps, usize pos) const;
     void define_member_class_template(Type* cls, TemplateDef* def);
-    void define_member_template_statics(Type* inst);
+    void define_member_template_statics(Type* inst, const Type* in_member = nullptr);
     Type* member_class_at(Type* inst, usize* j);
     bool match_partial(TemplateDef* td, TemplateDef* ps, const Vec<TArg>& args, Vec<TArg>& result);
     bool deduces_from(Type* p, Type* a);
@@ -1679,6 +1691,18 @@ class Parser {
     Vec<StructDef*> defining_;
     Vec<StructDef*> instantiating_;
     Vec<TemplateDef*> patterns_building_;
+    Vec<String> vtmpl_busy_;
+    usize vtmpl_cycle_ = SIZE_MAX;
+    bool busy_instance(const String& key) {
+        auto at = std::ranges::find(vtmpl_busy_, key);
+        if (at == vtmpl_busy_.end()) return false;
+        vtmpl_cycle_ = min(vtmpl_cycle_, usize(at - vtmpl_busy_.begin()));
+        return true;
+    }
+    void vtmpl_unwind(usize n) {
+        if (vtmpl_busy_.size() > n) vtmpl_busy_.resize(n);
+        if (vtmpl_cycle_ != SIZE_MAX && vtmpl_cycle_ >= n) vtmpl_cycle_ = SIZE_MAX;
+    }
     bool decl_types_lazy_ = false;
     Func* no_capture_fn_ = nullptr;
     Func* no_odr_use_fn_ = nullptr;
@@ -2253,7 +2277,7 @@ class Parser {
     UnorderedMap<u32, Vec<usize>> ttp_lists_;
     usize targ_name_at_ = 0, targ_end_ = 0;
     void ttp_defaults(TemplateDef* td, usize at, Vec<TArg>& given);
-    bool member_specialization();
+    bool member_specialization(Type* in_class = nullptr);
     TemplateDef* spec_td_ = nullptr;
     Vec<TemplateDef*> spec_tds_;
     Vec<TArg> spec_args_;
@@ -2297,7 +2321,7 @@ class Parser {
         for (int d = 0;
              toks_[++k].kind != Tok::Semi && toks_[k].kind != Tok::Eof && !(d == 0 && toks_[k].kind == Tok::Comma);) {
             Tok t = toks_[k].kind;
-            if (t == Tok::Ident || t == Tok::LParen) return true;
+            if (t == Tok::Ident || t == Tok::LParen || t == Tok::Slash) return true;
             d += (t == Tok::LBrace || t == Tok::LBrack) - (t == Tok::RBrace || t == Tok::RBrack);
         }
         return false;
@@ -4310,6 +4334,8 @@ class Parser {
     }
     Type* arith_conv(Type* a, Type* b);
     Expr* rvalue(Expr* e);
+    // Keeps an overload set until the target pointer type selects a function.
+    Expr* cast_init(Expr* e, Type* to) { return cast(e->kind == ExprKind::FuncRef && to->is_ptr() ? e : rvalue(e), to); }
     static bool lvalue_operand(const Expr* e);
     Expr* convert_arg(Expr* e, Type* to);
     Expr* promote_vararg(Expr* e);
@@ -5465,10 +5491,11 @@ class Parser {
     bool guide_decl(TemplateDef* td);
     Var* nttp_address_or_float_global(TemplateDef* td, usize i, Expr* e, usize arg_at = 0, u8* ref_param = nullptr);
     Var* nttp_global(Type* ty, Var* to, i64 off);
+    void plain_ctor_name(usize k);
     bool skip_to_ctor_name(bool evaluate = false);
     void decl_defaults(TemplateDef* td, const Vec<TArg>& args, Vec<Var*>& params);
     Type* reparse_params(TemplateDef* td, Vec<Var*>& dp);
-    static bool names_incomplete(const Vec<TArg>& args);
+    bool names_incomplete(const Vec<TArg>& args) const;
     Type alias_fails_, alias_fails_surely_;
     bool trailing_names_param(TemplateDef* td);
     bool names_param(const TemplateDef* td, usize from, usize to);
@@ -5893,7 +5920,7 @@ class Parser {
 #define FTL_SOFT_FAIL_STATE(X) X(bool, qualified_call_) X(u8, conv_ref_) X(Type*, qual_obj_) X(QualSelf, qual_self_)
     struct SoftMark {
         SavedState st;
-        usize n_scopes, n_temps, n_queue, n_def, n_live, n_inst, n_pat, n_renamed, n_hidden, n_bodies, n_lazy;
+        usize n_scopes, n_temps, n_queue, n_def, n_live, n_inst, n_pat, n_vtmpl, n_renamed, n_hidden, n_bodies, n_lazy;
         Vec<LambdaCtx*> lambdas;
         jmp_buf jmp, *prev;
 #define X(type, member) type saved_##member;
@@ -5908,6 +5935,7 @@ class Parser {
         m.n_lazy = lazy_busy_.size();
         m.n_live = live_.size();
         m.n_inst = instantiating_.size(), m.n_pat = patterns_building_.size();
+        m.n_vtmpl = vtmpl_busy_.size();
         m.lambdas = lambdas_;
 #define X(type, member) m.saved_##member = member;
         FTL_SOFT_STATE(X) FTL_SOFT_FAIL_STATE(X)
@@ -5937,6 +5965,7 @@ class Parser {
         }
         if (instantiating_.size() > m.n_inst) instantiating_.resize(m.n_inst);
         if (patterns_building_.size() > m.n_pat) patterns_building_.resize(m.n_pat);
+        vtmpl_unwind(m.n_vtmpl);
         lambdas_ = std::move(m.lambdas);
         if (!(ok && keep)) {
             usize kept = m.n_queue;

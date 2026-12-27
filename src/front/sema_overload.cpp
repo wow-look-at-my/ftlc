@@ -1406,6 +1406,9 @@ ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only,
             if (!lone && s.rref && !const_ref && s.arg_rvalue && (t->is_struct() || comma_last(a)->xvalue) && obj_const(a)
                 && same_type(ua, ut))
                 return bad;
+            if (!lone && cxx() && !in_runtime() && s.rref && !(s.ref_cv & Type::cv_volatile) && s.arg_rvalue
+                && comma_last(a)->xvalue && obj_vol(a) && same_type(ua, ut))
+                return bad;
             if (t->kind == TypeKind::Array && uat->kind == TypeKind::Array && t->count < 0 && uat->count >= 0)
                 s.qual = true, s.rank = ConvSeq::Exact;
             if (!lone && s.rref && !s.arg_rvalue && t->kind == TypeKind::Array && uat->kind == TypeKind::Array) return bad;
@@ -2465,7 +2468,7 @@ scan:
         const auto& ps = f->ty->params;
         usize visible = ps.size() - first;
         bool obj_only = f->is_static && f->cls && !f->xobj && !hidden_friend(f);
-        usize skip = obj_only && !args.empty() && (args.size() > visible || obj_first) && args[0]->ty->is_class()
+        usize skip = obj_only && !args.empty() && ((args.size() > visible && !f->ty->variadic) || obj_first) && args[0]->ty->is_class()
                 && object_of(f->cls)
             ? 1
             : 0;
@@ -2684,9 +2687,14 @@ void Parser::deleted_operator_check(u32 sym, const Vec<Expr*>& operands, SrcLoc 
         if (d->cls ? o0->is_struct() && (d->cls->sd == o0->sd || is_base_of(d->cls, o0, nullptr))
                    : ns_rank(d->ns) >= 0 || contains(adl, d->ns))
             found.push_back(d);
+    bool same_enum = o0->is_enum && operands.size() == 2 && Types::unqual(unref(operands[1]->ty)) == Types::unqual(o0);
     erase_if(found, [&](Func* d) {
         usize p = sret_count(d);
         if (p + operands.size() > d->ty->params.size()) return false;
+        // The built-in comparison takes both operands as they are.
+        if (same_enum)
+            for (usize i = 0; i < 2; ++i)
+                if (Types::unqual(unref(d->ty->params[p + i])) != Types::unqual(o0)) return true;
         for (usize i = 0; i < operands.size(); ++i)
             if (conv_seq(d, d->ty->params[p + i], operands[i], i == 0 && has_this(d)).kind == ConvSeq::Bad) return true;
         return false;
@@ -2996,7 +3004,7 @@ Expr* Parser::call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first) {
         && args[0]->ty->is_class()
         && ((args.size() + sret > ps.size() && !f->ty->variadic)
             || ((args[0]->ty->sd == f->cls->sd || is_base_of(f->cls, args[0]->ty, nullptr))
-                && (obj_first || args.size() + sret > ps.size())));
+                && (obj_first || (args.size() + sret > ps.size() && !f->ty->variadic))));
     if (f->runtime && has_this(f) && !f->const_method && !drop_obj && !args.empty() && f->cls && cxx()
         && check_lib_const_call(f, args[0], loc, !sfinae_)) {
         sfinae_fail_ = true;

@@ -606,8 +606,20 @@ struct ifaddrs {
   struct ifaddrs* ifa_next; char* ifa_name; unsigned int ifa_flags; struct sockaddr* ifa_addr;
   struct sockaddr* ifa_netmask; struct sockaddr* ifa_ifu; void* ifa_data;
 };
+struct sockaddr_nl { sa_family_t nl_family; unsigned short nl_pad; unsigned nl_pid, nl_groups; };
+struct ifreq {
+  char ifr_name[16];
+  union {
+    struct sockaddr ifr_addr, ifr_dstaddr, ifr_broadaddr, ifr_netmask, ifr_hwaddr;
+    short ifr_flags; int ifr_ifindex, ifr_metric, ifr_mtu; char ifr_newname[16]; char* ifr_data; char __pad[24];
+  };
+};
 int getifaddrs(struct ifaddrs** out) { *out = 0; errno = 38; return -1; }
 void freeifaddrs(struct ifaddrs* a) { (void)a; }
+// No unwind tables and no fixed frame register: there are no frames to report, as with std::stacktrace.
+int backtrace(void** frames, int n) { (void)frames; (void)n; return 0; }
+char** backtrace_symbols(void* const* frames, int n) { (void)frames; (void)n; return (char**)malloc(sizeof(char*)); }
+void backtrace_symbols_fd(void* const* frames, int n, int fd) { (void)frames; (void)n; (void)fd; }
 static long __ftl_ifreq(unsigned long req, char name[16], int* index) {
   struct { char name[16]; int index; char rest[20]; } r = {{0}, *index, {0}};
   for (int i = 0; i < 16 && name[i]; ++i) r.name[i] = name[i];
@@ -1158,6 +1170,7 @@ typedef struct {
     struct { long si_band; int si_fd; };
     struct { int si_timerid, si_overrun; };
     void* si_addr;
+    struct { void* si_call_addr; int si_syscall; unsigned si_arch; };
   };
 } siginfo_t;
 struct sigaction {

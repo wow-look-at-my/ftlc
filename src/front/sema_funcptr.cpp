@@ -464,6 +464,7 @@ Expr* Parser::member_pointer_at(SrcLoc loc) {
         if (pos_ != k || !cls || !cls->is_class()) return rewound(start);
         pos_ = k - 1;
     }
+    complete_lazy(cls);
     if (targs_at) {
         Vec<TemplateDef*> tds;
         Vec<Type*> todo{cls};

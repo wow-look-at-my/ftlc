@@ -54,7 +54,21 @@ for (let i = 0; i < args.length; i++) {
 	else if (/\.a$/.test(a) && !/\/libc\+\+(abi)?\.a$/.test(a) && !libs.includes(a)) libs.push(a);
 }
 
+// The kernel's own headers, which Epic's sysroot also carries. ftlc has no copy of most of them. Only these three
+// folders are visible, so the host's C library headers never mix with ftlc's.
+function kernelHeaders() {
+	const dir = path.join(here, '..', '..', '..', 'build', 'kernel-headers');
+	const from = { linux: '/usr/include/linux', 'asm-generic': '/usr/include/asm-generic', asm: '/usr/include/x86_64-linux-gnu/asm' };
+	fs.mkdirSync(dir, { recursive: true });
+	for (const [name, target] of Object.entries(from)) {
+		if (!fs.existsSync(target)) throw new Error(`no ${target}: install the kernel headers (linux-libc-dev)`);
+		try { fs.symlinkSync(target, path.join(dir, name)); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+	}
+	return dir;
+}
+
 async function main() {
+	if (compile) out.push('-idirafter', kernelHeaders());
 	if (compile) out.unshift('-w', '-ferror-limit=0', '-include', path.join(compat, 'ftlc_unreal.h'));
 	for (const lib of compile ? [] : libs) {
 		const objects = await buildLib(ftlc, lib, process.cwd());
