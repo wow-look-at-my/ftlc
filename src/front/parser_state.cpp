@@ -1010,14 +1010,6 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         if ((kind != EntryKind::Namespace || p) && in_tu_main(at)
             && ((kind != EntryKind::Func && kind != EntryKind::Var) || decl_internal_)) {
             tu_local(sym, p, at);
-            if (Type* ty = cxx() ? nullptr : kind == EntryKind::Type ? static_cast<Type*>(p)
-                                   : kind == EntryKind::Var ? static_cast<Var*>(p)->ty
-                                   : kind == EntryKind::Func ? static_cast<Func*>(p)->ty : nullptr)
-                if (auto [t, fresh] = tu_prev_typedefs_.try_emplace(sym, ty); !fresh && !same_type_cv(t->second, ty))
-                    tu_distinct_typedefs_.insert(sym);
-            if (!cxx() && kind == EntryKind::EnumConst)
-                if (auto [v, fresh] = tu_prev_consts_.try_emplace(sym, value); !fresh && v->second != value)
-                    tu_distinct_typedefs_.insert(sym);
         } else if (kind == EntryKind::Var && !in_runtime() && (decl_internal_ || (cur_ns_ && nss_[cur_ns_].sym == 0))) {
             header_statics_.push_back({sym, static_cast<Var*>(p)}), static_cast<Var*>(p)->header_static = 1;
             if (Var* o = !stack.empty() && stack.back().depth == 0 && stack.back().ns == cur_ns_

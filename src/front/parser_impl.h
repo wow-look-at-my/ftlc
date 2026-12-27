@@ -553,6 +553,11 @@ class Parser {
     Vec<Pair<Func*, LazyBody*>> decl_only_insts_;
     Vec<Func*> decl_only_members_;
     void define_decl_only_instances();
+    // The instances that `extern template class` names. The value turns false at the explicit instantiation.
+    UnorderedMap<const StructDef*, bool> extern_insts_;
+    Vec<Func*> extern_members_;
+    bool extern_member(Func* f, const Type* inst, bool is_inline);
+    void define_extern_members(const StructDef* inst);
     bool link_earlier_unit_instance(Func* f);
     Vec<u32> last_named_, earlier_named_;
     Vec<NsInfo> nss_{NsInfo{0, 0, false, false, {}}};
@@ -3059,10 +3064,6 @@ class Parser {
     };
     UnorderedMap<Type*, usize> tu_tag_pos_;
     UnorderedMap<u32, TuTag> tu_prev_tags_;
-    UnorderedSet<u32> tu_distinct_tags_;
-    UnorderedMap<u32, Type*> tu_prev_typedefs_;
-    UnorderedSet<u32> tu_distinct_typedefs_;
-    UnorderedMap<u32, i64> tu_prev_consts_;
     usize tu_first_difference(usize a, usize b, bool to_semi = false) const;
     struct NameMeaning {
         usize at;
@@ -3085,6 +3086,34 @@ class Parser {
         t->guides.push_back(g);
         if (tu_main_lines_) unit_edit(UnitEdit::Guide, 0, t, reinterpret_cast<u64>(g), toks_[g->pos].loc());
     }
+    // One definition of a C tag, typedef or enumerator, and what the names in it mean.
+    struct CVariant {
+        usize from = 0, to = 0;
+        u64 hash = 0;
+        Type* t = nullptr;
+        Vec<Pair<u64, CVariant*>> uses;
+    };
+    struct CNode {
+        usize from = 0, to = 0, at = 0;
+        u64 hash = 0, in = 0;
+        bool own = false;
+        Vec<u64> uses;
+        Vec<CVariant*> choices;
+        CVariant* pick = nullptr;
+    };
+    UnorderedMap<u64, Vec<CVariant*>> c_variants_;
+    UnorderedMap<u64, CNode> c_nodes_;
+    Vec<Pair<Var*, Type*>> c_viewed_;
+    bool c_unit_ready_ = false;
+    bool c_same_text(usize a, usize b, usize n) const;
+    void c_unit_begin();
+    void c_unit_scan();
+    void c_unit_match(const Vec<u64>& defined);
+    void c_declare_uses(const CVariant* v, SrcLoc loc);
+    CVariant* c_unit_variant(u64 key);
+    CVariant* c_unit_variant(u32 sym, bool tag);
+    bool c_types_split(const Type* a, const Type* b) const;
+    void c_view_type(Var* g, Type* ty);
     Type* tu_same_class(u32 key, u32 name, SrcLoc loc);
     void c_nested_tags(Type* c, SrcLoc loc);
     void odr_differs(usize prev, usize k, u32 name, SrcLoc loc);

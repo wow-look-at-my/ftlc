@@ -7666,6 +7666,16 @@ void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params
                 skip_method_body();
                 return;
             }
+    // Another unit deleted this member of the shared instance.
+    if (!target && tu_main_lines_ && is(Tok::Assign) && is_ident(S_delete, 1))
+        if (auto it = deleted_fns_.find(name); it != deleted_fns_.end())
+            for (const Func* m : it->second)
+                if (m->cls && m->cls->sd == cls->sd && m->const_method == last_const_qual_ && m->ref_qual == last_ref_qual_
+                    && m->ty->params.size() - m->hidden == fty->params.size()
+                    && equal(fty->params, std::span(m->ty->params).subspan(m->hidden), [&](Type* x, Type* y) { return same_type(x, y); })) {
+                    pos_ += 2;
+                    return void(expect(Tok::Semi));
+                }
     if (!target)
         fatal(peek().loc(), "no declaration of '{}'{}{} in '{}' matches this definition",
               String(interner().name(name)), last_const_qual_ ? " const" : "",

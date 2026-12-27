@@ -1,0 +1,312 @@
+// MIT License, see LICENSE. Copyright (c) Rysana, Inc.
+
+// The file-scope types of C units. Units share a type only when the text of its definition is the same and every
+// name in that text means the same in both. `struct Dev { struct Priv* p; }` is thus types when the units define
+// `struct Priv` differently.
+
+#include "front/parser_impl.h"
+
+namespace Ftl {
+
+namespace {
+u64 c_name_key(u32 sym, bool tag) { return u64{sym} << 1 | tag; }
+}
+
+bool Parser::c_same_text(usize a, usize b, usize n) const {
+    for (usize k = 0; k < n; ++k) {
+        const Token &x = toks_[a + k], &y = toks_[b + k];
+        if (x.kind != y.kind || x.suffix != y.suffix) return false;
+        if (x.kind == Tok::StrLit || x.kind == Tok::PPNumber) {
+            if (lx_.strings[x.str] != lx_.strings[y.str]) return false;
+        } else if (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit) {
+            if (x.ival != y.ival) return false;
+        }
+    }
+    return true;
+}
+
+void Parser::c_unit_scan() {
+    c_nodes_.clear();
+    auto tag_word = [&](usize k) {
+        const Token& t = toks_[k];
+        return t.kind == Tok::KwStruct || t.kind == Tok::KwEnum || (t.kind == Tok::Ident && t.sym == S_union);
+    };
+    auto past_markers = [&](usize k) {
+        for (;;) {
+            if (toks_[k].kind == Tok::Ident && toks_[k].sym == S___ftl_packed) ++k;
+            else if (toks_[k].kind == Tok::Ident && toks_[k].sym == sym_ftl_alignas_ && toks_[k + 1].kind == Tok::LParen)
+                k = closer(k + 1) + 1;
+            else return k;
+        }
+    };
+    auto unit_ends = [&](usize k) {
+        return toks_[k].kind == Tok::Eof || (toks_[k].kind == Tok::Ident && toks_[k].sym == sym_tu_end_);
+    };
+    auto library_tag = [&](u32 sym) {
+        need_decl(sym);
+        auto t = tags_.find(sym);
+        return t != tags_.end() && t->second && t->second->is_struct() && t->second->sd->complete
+            && t->second->sd->def_pos < user_start_;
+    };
+    auto define = [&](u32 sym, bool tag, usize from, usize to, u64 in) {
+        u64 key = c_name_key(sym, tag);
+        CNode& n = c_nodes_[key];
+        if (n.to) return key;
+        n.from = from, n.to = to, n.in = in;
+        return key;
+    };
+    // The definitions in the declaration that starts at `from`.
+    struct Open {
+        usize end;
+        u64 key;
+    };
+    Vec<u64> defined;
+    for (usize i = pos_; !unit_ends(i);) {
+        usize from = i;
+        bool is_typedef = toks_[i].kind == Tok::KwTypedef, assigned = false, body = false, unnamed = false;
+        u64 owner = 0;
+        int depth = 0;
+        Vec<Open> open;
+        Vec<u32> names;
+        u32 name = 0, inner = 0;
+        auto name_ends = [&] {
+            if (is_typedef && (name || inner)) names.push_back(inner ? inner : name);
+            name = inner = 0;
+        };
+        for (; !unit_ends(i); ++i) {
+            const Token& t = toks_[i];
+            while (!open.empty() && i >= open.back().end) open.pop_back();
+            if (tag_word(i) && depth == 0) {
+                usize k = past_markers(i + 1);
+                u32 tag = toks_[k].kind == Tok::Ident ? toks_[k].sym : 0;
+                if (tag) k = past_markers(k + 1);
+                if (toks_[k].kind == Tok::LBrace) {
+                    usize close = closer(k), to = past_markers(close + 1);
+                    if (toks_[close].kind != Tok::RBrace) return c_nodes_.clear();
+                    u64 in = open.empty() ? 0 : open.back().key;
+                    u64 key = in;
+                    if (tag) key = define(tag, true, i, to, in), defined.push_back(key);
+                    else if (t.kind != Tok::KwEnum && open.empty()) {
+                        usize after = is_typedef && i == from + 1 ? typedef_name_after(close) : 0;
+                        unnamed |= !after;
+                        if (after) key = owner = define(toks_[after].sym, false, from, 0, 0);
+                    }
+                    if (t.kind == Tok::KwEnum) {
+                        int d = 0;
+                        for (usize e = k + 1; e < close; ++e) {
+                            if (d == 0 && toks_[e].kind == Tok::Ident && (toks_[e - 1].kind == Tok::LBrace || toks_[e - 1].kind == Tok::Comma))
+                                defined.push_back(define(toks_[e].sym, false, i, to, key));
+                            d += nesting(toks_[e].kind);
+                        }
+                        i = close;
+                    } else {
+                        open.push_back({close, key});
+                        i = k;
+                    }
+                } else {
+                    i = k - 1;
+                }
+                continue;
+            }
+            if (!open.empty()) {
+                depth += (t.kind == Tok::LParen || t.kind == Tok::LBrack) - (t.kind == Tok::RParen || t.kind == Tok::RBrack);
+                continue;
+            }
+            if (t.kind == Tok::LParen || t.kind == Tok::LBrack) {
+                // The declarator `(*name)`, or `(name)(`.
+                if (usize j = i + 1; is_typedef && depth == 0 && t.kind == Tok::LParen && !inner) {
+                    while (toks_[j].kind == Tok::Star || toks_[j].kind == Tok::KwConst || toks_[j].kind == Tok::LParen) ++j;
+                    if (toks_[j].kind == Tok::Ident
+                        && (toks_[j - 1].kind != Tok::LParen
+                            || (toks_[j + 1].kind == Tok::RParen && toks_[j + 2].kind == Tok::LParen)))
+                        inner = toks_[j].sym;
+                }
+                ++depth;
+                continue;
+            }
+            if (t.kind == Tok::RParen || t.kind == Tok::RBrack) {
+                --depth;
+                continue;
+            }
+            if (depth) continue;
+            if (t.kind == Tok::Assign) assigned = true;
+            if (t.kind == Tok::LBrace) {
+                i = closer(i);
+                if (assigned) continue;
+                body = true;
+                ++i;
+                break;
+            }
+            if (t.kind == Tok::Comma) name_ends();
+            if (t.kind == Tok::Semi) {
+                name_ends();
+                ++i;
+                break;
+            }
+            if (t.kind == Tok::Ident && !interner().name(t.sym).starts_with("__ftl_")) name = t.sym;
+        }
+        if (body || !is_typedef) continue;
+        for (u32 n : names) {
+            CNode& node = c_nodes_[c_name_key(n, false)];
+            if (node.to) continue;
+            node.from = from, node.to = i, node.own = unnamed;
+            if (u64 key = c_name_key(n, false); owner && owner != key) node.in = owner;
+            defined.push_back(c_name_key(n, false));
+        }
+    }
+    // The names that each definition uses.
+    for (u64 key : defined) {
+        CNode& n = c_nodes_.find(key)->second;
+        if (n.hash) continue;
+        u64 h = key * 0x9E3779B97F4A7C15;
+        if (n.in) n.uses.push_back(n.in);
+        for (usize k = n.from; k < n.to; ++k) {
+            const Token& t = toks_[k];
+            u64 v = t.kind == Tok::StrLit || t.kind == Tok::PPNumber ? std::hash<StringView>{}(lx_.strings[t.str])
+                : t.kind == Tok::Ident || t.kind == Tok::IntLit || t.kind == Tok::FloatLit || t.kind == Tok::CharLit ? u64(t.ival)
+                                                                                                                    : 0;
+            h = (h ^ (v + u64(t.kind) * 257 + t.suffix)) * 0x100000001B3;
+            h ^= h >> 29;
+            if (t.kind != Tok::Ident || t.sym == S_union) continue;
+            usize kw = k;
+            while (kw > n.from + 1 && toks_[kw - 1].kind == Tok::Ident && toks_[kw - 1].sym == S___ftl_packed) --kw;
+            bool tag = kw > n.from && tag_word(kw - 1);
+            u64 used = c_name_key(t.sym, tag);
+            if (used == key || std::ranges::contains(n.uses, used)) continue;
+            if (tag) {
+                if (!c_nodes_.contains(used) && library_tag(t.sym)) continue;
+                n.uses.push_back(used);
+            } else if (c_nodes_.contains(used)) {
+                Tok a = toks_[k - 1].kind, b = toks_[k + 1].kind;
+                bool declares = (b == Tok::Semi || b == Tok::Comma || b == Tok::LBrack || b == Tok::Colon || b == Tok::RParen)
+                    && (a == Tok::Ident || a == Tok::Star || a == Tok::RBrace || (a >= Tok::KwInt && a <= Tok::KwNoexcept && a != Tok::KwConst));
+                if (!declares) n.uses.push_back(used);
+            }
+        }
+        n.hash = h | 1;
+        std::ranges::sort(n.uses);
+    }
+    c_unit_match(defined);
+}
+
+// Finds, for each definition of the unit, an earlier one that it can share: the largest set in which all uses agree.
+void Parser::c_unit_match(const Vec<u64>& defined) {
+    for (u64 key : defined) {
+        CNode& n = c_nodes_.find(key)->second;
+        if (!n.choices.empty() || n.own) continue;
+        auto v = c_variants_.find(key);
+        if (v == c_variants_.end()) continue;
+        for (CVariant* c : v->second)
+            if (c->to && c->hash == n.hash && c->to - c->from == n.to - n.from && c->uses.size() == n.uses.size()
+                && c_same_text(c->from, n.from, n.to - n.from)
+                && std::ranges::equal(c->uses, n.uses, {}, &Pair<u64, CVariant*>::first))
+                n.choices.push_back(c);
+        for (CVariant* c : v->second)
+            if (!c->to && !(c->t && c->t->sd->complete)) n.choices.push_back(c);
+    }
+    auto pick = [](const CNode& n) { return n.at < n.choices.size() ? n.choices[n.at] : nullptr; };
+    UnorderedMap<u64, CVariant*> open;
+    for (bool changed = true, force = false; changed || force;) {
+        changed = false;
+        open.clear();
+        for (u64 key : defined) {
+            CNode& n = c_nodes_.find(key)->second;
+            CVariant* c = pick(n);
+            if (!c || !c->to) continue;
+            bool same = true, can_wait = false;
+            for (auto [used, want] : c->uses) {
+                auto m = c_nodes_.find(used);
+                if (m == c_nodes_.end() || !m->second.to) {
+                    auto [o, fresh] = open.try_emplace(used, want);
+                    if (o->second == want) continue;
+                } else if (pick(m->second) == want) {
+                    continue;
+                } else {
+                    for (usize k = m->second.at + 1; k < m->second.choices.size(); ++k) can_wait |= m->second.choices[k] == want;
+                }
+                same = false;
+                if (!can_wait) break;
+            }
+            if (same || (can_wait && !force)) continue;
+            ++n.at, changed = true;
+            if (force) break;
+        }
+        if (changed) {
+            force = false;
+            continue;
+        }
+        if (force) break;
+        // Uses that wait for another choice hold up nothing when no choice moves.
+        for (u64 key : defined) {
+            const CNode& n = c_nodes_.find(key)->second;
+            if (CVariant* c = pick(n); c && c->to)
+                for (auto [used, want] : c->uses)
+                    if (auto m = c_nodes_.find(used); m != c_nodes_.end() && m->second.to && pick(m->second) != want) force = true;
+        }
+    }
+    Vec<u64> made;
+    for (u64 key : defined) {
+        CNode& n = c_nodes_.find(key)->second;
+        if (n.pick) continue;
+        n.pick = pick(n);
+        if (n.pick && n.pick->to) continue;
+        if (!n.pick) n.pick = c_variants_[key].emplace_back(arena().make<CVariant>());
+        n.pick->from = n.from, n.pick->to = n.to, n.pick->hash = n.hash;
+        made.push_back(key);
+    }
+    for (auto [used, v] : open) c_nodes_[used].pick = v;
+    for (u64 key : made) {
+        Vec<u64> uses = c_nodes_.find(key)->second.uses;
+        CVariant* v = c_nodes_.find(key)->second.pick;
+        for (u64 used : uses) v->uses.push_back({used, c_unit_variant(used)});
+    }
+}
+
+// Declares the tags that a skipped definition names for the first time in this unit.
+void Parser::c_declare_uses(const CVariant* v, SrcLoc loc) {
+    for (auto [key, used] : v->uses)
+        if (u32 sym = u32(key >> 1); (key & 1) && used->t)
+            if (auto [slot, fresh] = tags_.try_emplace(sym, used->t); fresh) tu_tag(sym, used->t, loc);
+}
+
+Parser::CVariant* Parser::c_unit_variant(u64 key) {
+    CNode& n = c_nodes_[key];
+    if (!n.pick) {
+        Vec<CVariant*>& all = c_variants_[key];
+        if (all.empty()) all.push_back(arena().make<CVariant>());
+        n.pick = all.front();
+    }
+    return n.pick;
+}
+
+Parser::CVariant* Parser::c_unit_variant(u32 sym, bool tag) { return c_unit_variant(c_name_key(sym, tag)); }
+
+// True when declarations of one C name use other types for one tag.
+bool Parser::c_types_split(const Type* a, const Type* b) const {
+    if (a == b || a->kind != b->kind) return false;
+    if (a->kind == TypeKind::Struct) return a->sd != b->sd;
+    if (a->kind == TypeKind::Func) {
+        if (c_types_split(a->base, b->base)) return true;
+        for (usize i = 0; i < a->params.size() && i < b->params.size(); ++i)
+            if (c_types_split(a->params[i], b->params[i])) return true;
+        return false;
+    }
+    return (a->kind == TypeKind::Ptr || a->kind == TypeKind::Array) && c_types_split(a->base, b->base);
+}
+
+void Parser::c_view_type(Var* g, Type* ty) {
+    if (cxx() || !c_types_split(Types::unqual(g->ty), Types::unqual(ty)) || g->ty->size != ty->size) return;
+    if (g->undefined || !tu_defs_.contains(g)) return void(g->ty = ty);
+    c_viewed_.push_back({g, g->ty});
+    g->ty = ty;
+}
+
+void Parser::c_unit_begin() {
+    for (usize k = c_viewed_.size(); k-- > 0;)
+        if (auto [g, own] = c_viewed_[k]; tu_defs_.contains(g)) g->ty = own;
+    c_viewed_.clear();
+    c_nodes_.clear();
+    if (unit_c_std && (unit_langs_ ? pos_ >= user_start_ && !lang_at(pos_) : !cxx())) c_unit_scan();
+}
+
+}

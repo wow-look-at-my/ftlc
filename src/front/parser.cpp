@@ -19,6 +19,7 @@ Program Parser::run() {
                 continue;
             }
             if (unit_langs_) mixed_step();
+            if (!c_unit_ready_ && pos_ >= user_start_) c_unit_ready_ = true, c_unit_begin();
         }
         if (pos_ < user_start_ && lib_attr_ahead() && lib_fn_attributes()) continue;
         if (pos_ >= lazy_decl_end_ && !layouts_adopted_) adopt_layouts();
@@ -81,6 +82,17 @@ Program Parser::run() {
                 && none_of(prog_.funcs,
                                         [&](const Func* d) { return d->name == f->name && d->body && !d->runtime; }))
                 alias_thunk(f, r);
+    // A view that got the body becomes the end of its chain.
+    auto bodies_last = [&] {
+        if (!unit_langs_ && c_view_first_.empty()) return;
+        for (Func* f : prog_.funcs)
+            if (f->link && f->body) {
+                Func* r = f;
+                while (r->link) r = r->link;
+                if (!r->body) f->link = nullptr, r->link = f;
+            }
+    };
+    bodies_last();
     asm_same_func_.insert(asm_same_func_.end(), c_same_symbol_.begin(), c_same_symbol_.end());
     for (auto [f, first] : asm_same_func_) link_to(first, f, true);
     for (auto [f, first] : asm_same_func_) {
@@ -88,13 +100,7 @@ Program Parser::run() {
         link_to(f, first, true);
     }
     if (unit_langs_) set_lang(lib_cxx_);
-    if (unit_langs_ || !c_view_first_.empty())
-        for (Func* f : prog_.funcs)
-            if (f->link && f->body) {
-                Func* r = f;
-                while (r->link) r = r->link;
-                if (!r->body) f->link = nullptr, r->link = f;
-            }
+    bodies_last();
     if (user_malloc_ && runtime_func("__ftl_um_all"))
         for (auto [from, to] : {Pair<const char*, const char*>{"alloc", "alloc"}, {"node_take", "alloc"},
                  {"node_alloc", "alloc"}, {"node_free", "node_free"}, {"", "calloc"}, {"alloc_exc", "alloc_exc"},
@@ -123,6 +129,11 @@ Program Parser::run() {
         if (i64 v; (!instance || g->referenced)
             && !(init->ty->is_float() ? const_eval_float(init, &fv) : const_eval(init, &v)))
             constexpr_failed(name, loc);
+    // No unit holds the explicit instantiation: the program gets its own copy.
+    if (!parse_setup.main_optional)
+        for (Func* f : Vec<Func*>(extern_members_))
+            if (Vec<u32> path; const Type* inst = enclosing_instance(f->cls, &path)) define_extern_members(inst->sd);
+    drain_lazy();
     define_decl_only_instances();
     if (!contracts_.empty()) check_undefined_contracts();
     if (!res_classes_.empty()) report_resource_classes();
@@ -1744,8 +1755,7 @@ void Parser::end_translation_unit() {
     tu_local_.clear();
     tu_funcs_.clear();
     tu_tags_.clear();
-    tu_distinct_tags_.clear();
-    tu_distinct_typedefs_.clear();
+    c_unit_ready_ = false;
     tu_unit_defs_.clear();
     for (auto& e : tu_enums_) {
         auto [prev, fresh] = tu_prev_enums_.try_emplace(e.key, TuTag{e.t, e.pos});
@@ -2072,6 +2082,29 @@ bool Parser::link_earlier_unit_instance(Func* f) {
             return true;
         }
     return false;
+}
+
+// `extern template class` promises that some unit instantiates the members that are not inline.
+bool Parser::extern_member(Func* f, const Type* inst, bool is_inline) {
+    if (is_inline || f->declared_inline || f->constexpr_kind >= 2 || f->ty->base == auto_ret_ || f->ty->base == auto_ref_ret_
+        || f->ty->base == decltype_auto_ret_)
+        return false;
+    auto it = extern_insts_.find(inst->sd);
+    if (it == extern_insts_.end() || !it->second) return false;
+    extern_members_.push_back(f);
+    return true;
+}
+
+void Parser::define_extern_members(const StructDef* inst) {
+    extern_insts_[inst] = false;
+    for (usize k = extern_members_.size(); k-- > 0;) {
+        Func* f = extern_members_[k];
+        const Type* c = f->cls;
+        while (c->sd != inst && c->sd->outer) c = c->sd->outer;
+        if (c->sd != inst) continue;
+        extern_members_.erase(extern_members_.begin() + isize(k));
+        if (!f->body) lazy_queue_.push_back(f);
+    }
 }
 
 void Parser::define_decl_only_instances() {

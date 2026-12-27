@@ -9144,10 +9144,11 @@ bool Parser::attach_out_of_line(Func* f) {
             && (f->is_ctor || f->is_static || dtor || def_obj)
             && same_requires_tokens(f->req_pos, def_req, td, m);
         ok = ok && same_visible_params(f, fty);
-        if (ok) f->pack_syms = packs_of(fty), attach_lazy_body(f, params, b, is_inline);
+        bool waits = ok && !extern_insts_.empty() && extern_member(f, inst, is_inline);
+        if (ok && !waits) f->pack_syms = packs_of(fty), attach_lazy_body(f, params, b, is_inline);
         pop_scope();
         restore(s);
-        if (ok) return true;
+        if (ok) return !waits;
     }
     if (td->owner && td->owner->is_struct() && td->owner->sd->tmpl) return attach_nested_out_of_line(f, inst, path);
     return false;
@@ -9499,8 +9500,9 @@ void Parser::parse_lazy_body(Func* f) {
         body();
         return;
     }
+    usize waiting = extern_members_.size();
     if (!f->lazy && !(f->cls && !f->spec_declared && attach_out_of_line(f))) {
-        if (tu_main_lines_ && f->cls && f->cls->is_struct() && f->cls->sd->tmpl && !f->body && !f->spec_declared)
+        if (extern_members_.size() == waiting && tu_main_lines_ && f->cls && f->cls->is_struct() && f->cls->sd->tmpl && !f->body && !f->spec_declared)
             decl_only_members_.push_back(f);
         return;
     }

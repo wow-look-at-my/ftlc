@@ -655,7 +655,8 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                         return nf;
                     }
                 if (!cxx() && tu_main_lines_ && !in_runtime() && !ty->noproto && !f->ty->noproto
-                    && !ty->variadic && !f->ty->variadic && (f->link || f->ty->params.size() != ty->params.size())
+                    && !ty->variadic && !f->ty->variadic
+                    && (f->link || f->ty->params.size() != ty->params.size() || c_types_split(f->ty, ty))
                     && !tu_funcs_.contains(f) && same_register_classes(f->ty, ty)) {
                     Func* c = f;
                     while (c->link) c = c->link;
