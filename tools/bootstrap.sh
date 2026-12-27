@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Builds the compiler from src/ into build/, as docs/build.md describes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+seed= fast= targets= check= update=
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--seed) seed=$2; shift ;;
+		--fast) fast=1 ;;
+		--targets) targets=1 ;;
+		--check-checksums) targets=1 check=1 ;;
+		--update-checksums) targets=1 update=1 ;;
+		*) echo "bootstrap: unknown option $1" >&2; exit 2 ;;
+	esac
+	shift
+done
+
+flags="-std=c++23 -O3 -Wall -Wextra -Wno-unused-parameter"
+gxx=${CXX:-g++-14}
+mkdir -p build/gen
+
+if [ -n "$seed" ]; then
+	"$seed" -std=c++23 -O3 src/tools/mkembed.cpp -o build/mkembed
+	build/mkembed src build/gen
+	"$seed" -std=c++23 -O3 -Isrc -Ibuild/gen src/tools/mkimage.cpp -o build/mkimage
+	build/mkimage build/gen/libimage.bin build/gen/libimage_embed.cpp
+	"$seed" $flags -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage1
+else
+	"$gxx" -std=c++23 -O2 src/tools/mkembed.cpp -o build/mkembed
+	build/mkembed src build/gen
+	"$gxx" -std=c++23 -O1 -Isrc -Ibuild/gen src/tools/mkimage.cpp -o build/mkimage
+	build/mkimage build/gen/libimage.bin build/gen/libimage_embed.cpp
+	"$gxx" -std=c++23 -O0 -w -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage0
+	build/stage0 $flags -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage1
+fi
+if [ -n "$fast" ]; then
+	echo "bootstrap: build/stage1 is ready"
+	exit 0
+fi
+
+top=$PWD
+rm -rf build/rtmemo
+mkdir -p build/rtmemo
+n=0
+for f in src/tools/train/*.c src/tools/train/*.cpp; do
+	for o in -O0 -O3; do
+		n=$((n + 1))
+		mkdir -p "build/rtmemo/$n"
+		(cd build/rtmemo && FTLC_RTMEMO_RECORD="$PWD/$n" FTLC_NOCACHE=1 "$top/build/stage1" $o "$top/$f" -o /dev/null)
+	done
+done
+build/mkembed --rtmemo build/rtmemo build/gen
+memo=-DFTLC_RTMEMO_IMAGE=$(sha256sum build/gen/rtmemo.inc | cut -c1-64)
+build/stage1 $flags $memo -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage2
+build/stage2 $flags $memo -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage3
+cmp build/stage2 build/stage3
+echo "bootstrap: build/stage2 is ready (stage 3 is the same bytes)"
+[ -n "$targets" ] || exit 0
+
+rm -rf dist
+mkdir -p dist
+while read -r sum name; do
+	name=${name#\*} target=${name#ftlc-} target=${target%.exe}
+	if [ "$target" = x64-linux ]; then cp build/stage2 "dist/$name"; continue; fi
+	arch=${target%%-*} os=${target#*-} gen=build/gen/$target
+	defines="-DFTL_ARCH_${arch^^} -DFTL_OS_${os^^}"
+	build/mkembed src "$gen" "$target"
+	build/stage2 $flags $defines -Isrc -I"$gen" src/tools/mkimage.cpp -o "build/mkimage-$target"
+	"build/mkimage-$target" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
+	build/stage2 $flags $defines -Isrc -I"$gen" src/unity.cpp -static -o "build/cross-$target"
+	mkdir -p "build/$target"
+	case "$target" in
+		a64-linux) hosted=-fsigned-char ;;
+		*) hosted= ;;
+	esac
+	"build/cross-$target" $flags $hosted $defines -Isrc -I"$gen" src/unity.cpp -o "build/$target/ftlc"
+	cp "build/$target/ftlc" "dist/$name"
+done < checksums.txt
+
+sums=$(cd dist && sha256sum $(sed 's/^[0-9a-f]* \*\{0,1\} *//' ../checksums.txt))
+if [ -n "$update" ]; then
+	printf '%s\n' "$sums" | tee checksums.txt
+	echo "bootstrap: checksums.txt rewritten"
+elif [ -n "$check" ]; then
+	if [ "$sums" != "$(cat checksums.txt)" ]; then
+		echo "bootstrap: dist/ does not match checksums.txt; run tools/bootstrap.sh --update-checksums" >&2
+		diff <(printf '%s\n' "$sums") checksums.txt >&2 || true
+		exit 1
+	fi
+	echo "bootstrap: dist/ matches checksums.txt"
+fi
