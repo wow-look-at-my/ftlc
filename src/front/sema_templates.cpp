@@ -1240,11 +1240,18 @@ void Parser::member_template(Type* cls, TemplateDef* pre) {
             td->is_static = true;
             friend_tmpls_.insert(td);
             note_lookup_change();
-            if (const Entry* ne = lookup_in(cls->sd->ns, td->name); ne && ne->kind == EntryKind::Template)
+            if (const Entry* ne = lookup_in(cls->sd->ns, td->name); ne && ne->kind == EntryKind::Template) {
+                Vec<TemplateDef*> decls;
                 for (TemplateDef* nt = static_cast<TemplateDef*>(ne->p); nt; nt = nt->next)
                     if (nt->fwd_decl && !nt->def && !nt->owner && nt->params.size() == td->params.size()
                         && fn_params_at(nt->pos, td->name) == fn_params_at(td->pos, td->name))
-                        nt->def = td;
+                        decls.push_back(nt);
+                if (decls.size() > 1) {
+                    String want = param_spelling(td);
+                    erase_if(decls, [&](const TemplateDef* nt) { return param_spelling(nt) != want; });
+                }
+                for (TemplateDef* nt : decls) nt->def = td;
+            }
         }
     }
     accept(Tok::Semi);
@@ -1270,6 +1277,33 @@ void Parser::member_class_template(Type* cls, TemplateDef* td) {
     sym_bit_set(nested_template_names, td->name);
     mark_member_name(td->name);
     declare(td->name, EntryKind::Template, td, 0, {});
+}
+
+// The parameter types of a function template as written, without parameter names and default arguments.
+String Parser::param_spelling(const TemplateDef* td) const {
+    usize q = td->pos;
+    while (toks_[q].kind != Tok::Eof && !(toks_[q].kind == Tok::Ident && toks_[q].sym == td->name && toks_[q + 1].kind == Tok::LParen)) ++q;
+    if (toks_[q].kind == Tok::Eof) return {};
+    String s;
+    usize from = q + 1, end = closer(from);
+    bool dflt = false;
+    for (usize j = from + 1, d = 0; j < end; ++j) {
+        Tok k = toks_[j].kind, n = toks_[j + 1].kind, p = toks_[j - 1].kind;
+        if (k == Tok::Lt || k == Tok::LParen || k == Tok::LBrace) ++d;
+        else if (d && (k == Tok::Gt || k == Tok::RParen || k == Tok::RBrace)) --d;
+        if (d == 0 && k == Tok::Comma) dflt = false;
+        if (d == 0 && k == Tok::Assign) dflt = true;
+        if (dflt) continue;
+        bool last = j + 1 == end || (d == 0 && (n == Tok::Comma || n == Tok::Assign));
+        if (last && d == 0 && k == Tok::Ident && p != Tok::Comma && p != Tok::ColonColon && j != from + 1 && p != Tok::KwConst) continue;
+        s += std::to_string(int(k));
+        if (k == Tok::Ident) {
+            auto it = find_if(td->params, [&](const TParamDef& t) { return t.sym == toks_[j].sym; });
+            s += it != td->params.end() ? "#" + std::to_string(it - td->params.begin()) : ":" + String(interner().name(toks_[j].sym));
+        }
+        s += ' ';
+    }
+    return s;
 }
 
 bool Parser::same_member_template(const TemplateDecl* a, const TemplateDecl* b) const {
@@ -1564,6 +1598,7 @@ bool Parser::member_specialization(Type* in_class) {
                     signature_pattern(m);
                     if (!m->pattern || m->pattern->kind != TypeKind::Func || m->pattern->params.size() != pts.size())
                         continue;
+                    if (given.size() > m->params.size() && !(!m->params.empty() && m->params.back().is_pack)) continue;
                     Deduction d(*this, m->params.size());
                     bool ok = true;
                     for (usize i = 0; i < given.size() && i < m->params.size() && !m->params[i].is_pack && ok; ++i)
