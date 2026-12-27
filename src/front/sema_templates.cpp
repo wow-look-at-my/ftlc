@@ -9480,6 +9480,8 @@ void Parser::attach_late_template_definition(Func* f) {
     if (dty->kind != TypeKind::Func
         || (toks_[at].kind != Tok::LBrace && toks_[at].kind != Tok::Colon && toks_[at].kind != Tok::LazyBody))
         return;
+    // A definition with other parameter types belongs to another overload.
+    if (!td->owner && !f->cls && !same_visible_params(f, dty)) return;
     add_hidden_params(params, f->is_static || !td->owner ? nullptr : f->cls, f->ty->base);
     f->lazy->pos = u32(at);
     f->lazy->bindings = std::move(b);

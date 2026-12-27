@@ -2024,7 +2024,8 @@ void Parser::define_decl_only_instances() {
                 for (int alike = 1; alike >= 0 && !td->def; --alike)
                     for (auto* t = static_cast<TemplateDef*>(e->p); t && !td->def; t = t->next)
                         if (t != td && t->params.size() == td->params.size() && t->sig_params == td->sig_params
-                            && (!alike || t->sig_shape == td->sig_shape) && t->constraints() == td->constraints()
+                            && (alike ? t->sig_shape == td->sig_shape : param_spelling(t) == param_spelling(td))
+                            && t->constraints() == td->constraints()
                             && t->ns == td->ns && !t->runtime && t->pos >= tu_start_)
                             td->def = t->def ? t->def : t->fwd_decl ? nullptr : t;
         f->lazy = lazy;
