@@ -1073,6 +1073,10 @@ DeclSpec Parser::decl_spec_impl(Type* base) {
                     if (ref_param) ref_copy = *ref_param, ref_param = &ref_copy;
                     i64 ref_nttp = ref_param && ref_param->kind == EntryKind::Var ? ref_param->value
                         : ref_param && ref_param->kind == EntryKind::Func && (ref_param->value & ~fn_nttp_throws) == fn_nttp_ref ? ref_nttp_mark : 0;
+                    // The type of a template parameter that holds a function's address is a pointer.
+                    const Entry* fn_param = is(Tok::Ident) && peek(1).kind == Tok::RParen ? lookup(peek().sym)
+                        : parens && peek(1).kind == Tok::Ident && peek(2).kind == Tok::RParen ? lookup(peek(1).sym) : nullptr;
+                    bool fn_address = fn_param && fn_param->kind == EntryKind::Func && (fn_param->value & ~fn_nttp_throws) == fn_nttp_ptr;
                     bool deref_op = !parens && is(Tok::Star);
                     bool cast_op = !parens && is(Tok::Ident)
                         && ((peek().sym == S_static_cast) || (peek().sym == S_const_cast)
@@ -1203,6 +1207,7 @@ Expr* e = expression();
                             declared(declared, e->a->ty->sd, 0);
                         }
                     }
+                    if (fn_address && unref(base)->kind == TypeKind::Func) base = ptr(unref(base));
                     if (!parens && e == vtmpl_ref_.first) base = vtmpl_ref_.second;
                     if (ref_nttp && e->ty->kind != TypeKind::Ref) {
                         base = ref(e->ty);

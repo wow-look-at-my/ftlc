@@ -71,6 +71,19 @@ function sourceRoot(name, r, engineSource) {
 	return path.join(unpacked, r.top || '');
 }
 
+// The kernel's own headers, which Epic's sysroot also carries. ftlc has no copy of most of them. Only these
+// folders are visible, so the host's C library headers never mix with ftlc's.
+function kernelHeaders() {
+	const dir = path.join(__dirname, '..', 'build', 'kernel-headers');
+	const from = { linux: '/usr/include/linux', 'asm-generic': '/usr/include/asm-generic', asm: '/usr/include/x86_64-linux-gnu/asm' };
+	fs.mkdirSync(dir, { recursive: true });
+	for (const [name, target] of Object.entries(from)) {
+		if (!fs.existsSync(target)) throw new Error(`no ${target}: install the kernel headers (linux-libc-dev)`);
+		try { fs.symlinkSync(target, path.join(dir, name)); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+	}
+	return dir;
+}
+
 function filesUnder(dir) {
 	return fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)
 		.flatMap(e => e.isDirectory() ? filesUnder(path.join(dir, e.name)) : [path.join(dir, e.name)]);
@@ -86,6 +99,7 @@ function planLib(ftlc, lib, engineSource) {
 	const root = groups.some(g => g.sources.length) ? sourceRoot(name, r, engineSource) : '';
 	// "{libfoo.a}" is the source folder of another recipe.
 	const expand = f => f.replace('{root}', root).replace('{engine}', engineSource).replace('{config}', config)
+		.replace('{kernel}', () => kernelHeaders())
 		.replace(/\{(\w+\.a)\}/, (_, other) => sourceRoot(other, recipes[other], engineSource));
 	const units = groups.flatMap((g, k) => {
 		const flags = [...(r.flags || []), ...(g.flags || [])].map(expand);
@@ -123,4 +137,4 @@ async function buildLib(ftlc, lib, engineSource) {
 	return objects;
 }
 
-module.exports = { buildLib, planLib, compileArgs };
+module.exports = { buildLib, kernelHeaders, planLib, compileArgs };

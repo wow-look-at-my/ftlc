@@ -632,7 +632,8 @@
 		"flags": [
 			"-std=gnu11", "-DSDL_BUILD_MAJOR_VERSION=3", "-DSDL_BUILD_MINOR_VERSION=4", "-DSDL_BUILD_MICRO_VERSION=4", "-DEGL_NO_X11",
 			"-DMESA_EGL_NO_X11_HEADERS", "-DUSING_GENERATED_CONFIG_H", "-DSDL_STATIC_LIB", "-D_REENTRANT", "-D_GNU_SOURCE=1",
-			"-I{config}/SDL3/build_config", "-I{config}/SDL3", "-I{root}/include", "-I{root}/src", "-idirafter", "{root}/src/video/khronos"
+			"-I{config}/SDL3/build_config", "-I{config}/SDL3", "-I{root}/include", "-I{root}/src", "-idirafter", "{root}/src/video/khronos",
+			"-idirafter", "{kernel}"
 		]
 	}
 }

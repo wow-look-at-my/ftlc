@@ -2364,6 +2364,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             if (!(peek().kind == Tok::Ident && peek(1).kind == Tok::Assign)) {
                 for (;;) {
                     bool tn = accept(Tok::KwTypename);
+                    if (!tn && is(Tok::ColonColon) && peek(1).kind == Tok::Ident) next();
                     if (tn) {
                         usize e = pos_;
                         int d = 0;
