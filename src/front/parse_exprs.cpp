@@ -3864,30 +3864,62 @@ Expr* Parser::adl_call(u32 name, Vec<Expr*>& args, Vec<TArg>* targs, SrcLoc loc)
     return call_func(f, std::move(args), loc);
 }
 
+// True when the arguments leave a parameter that only a call or a target type can give.
+bool Parser::template_id_open(const TemplateDef* t, const Vec<TArg>& targs) {
+    if (t->is_class || t->is_var) return false;
+    usize n = targs.size();
+    for (usize k = 0; k < t->params.size() && k < n; ++k)
+        if (t->params[k].is_pack) n = k + 1;
+    return any_of(t->params.begin() + min(n, t->params.size()), t->params.end(),
+                  [](const TParamDef& p) { return !p.dflt_pos && !p.is_pack; });
+}
+
+// [over.over]: the one specialization that a template-id names when its other templates stay undeduced.
+Func* Parser::sole_specialization(Func* ph) {
+    auto given = template_ref_args_.find(ph);
+    if (given == template_ref_args_.end()) return nullptr;
+    Vec<TArg> targs = given->second;
+    Vec<TemplateDef*> tds = template_refs_[ph];
+    Func* only = nullptr;
+    for (TemplateDef* o : tds) {
+        if (template_id_open(o, targs) || (targs.size() > o->params.size() && !(o->params.size() && o->params.back().is_pack)))
+            continue;
+        Func* f = nullptr;
+        softly([&] {
+            Vec<TArg> oa = template_args(o, targs);
+            return (!o->constraints() || check_constraints(o, oa)) && (f = instantiate_func(o, oa)) != nullptr;
+        });
+        if (f && only && f != only) return nullptr;
+        if (f) only = f;
+    }
+    return only;
+}
+
 Expr* Parser::fn_template_value(TemplateDef* td, Vec<TArg>& targs, bool has_explicit, SrcLoc loc) {
     if (has_explicit) {
-        // True when the arguments leave a parameter that only the target type can give.
-        auto open = [&](const TemplateDef* t) {
-            if (t->is_class || t->is_var) return false;
-            usize n = targs.size();
-            for (usize k = 0; k < t->params.size() && k < n; ++k)
-                if (t->params[k].is_pack) n = k + 1;
-            return any_of(t->params.begin() + min(n, t->params.size()), t->params.end(),
-                          [](const TParamDef& p) { return !p.dflt_pos && !p.is_pack; });
+        // A type argument for a value parameter, or the reverse, rules a template out.
+        auto kinds_fit = [&](const TemplateDef* t) {
+            for (usize k = 0; k < t->params.size() && k < targs.size() && !t->params[k].is_pack; ++k) {
+                const TParamDef& p = t->params[k];
+                const TArg& a = targs[k];
+                if (!p.is_template && !a.tt && !a.vph && !is_arg_pack(a.ty) && p.is_type != (a.ty != nullptr)) return false;
+            }
+            return true;
         };
-        bool any_open = false;
-        for (TemplateDef* o = td; o; o = o->next) any_open |= open(o);
-        if (any_open) {
-            Vec<TemplateDef*> tds;
-            for (TemplateDef* o = td; o; o = o->next)
-                if (!o->is_class && !o->is_var) tds.push_back(o);
-            Expr* r = template_ref(std::move(tds), loc);
+        Vec<TemplateDef*> all;
+        for (TemplateDef* o = td; o; o = o->next)
+            if (!o->is_class && !o->is_var && kinds_fit(o)) all.push_back(o);
+        if (all.empty()) all.push_back(td);
+        td = all[0];
+        if (any_of(all, [&](const TemplateDef* o) { return template_id_open(o, targs); })) {
+            Expr* r = template_ref(std::move(all), loc);
             template_ref_args_[r->fn] = targs;
             return r;
         }
         Vec<Func*> alts;
-        for (TemplateDef* o = td->next; o; o = o->next) {
-            if (o->is_class || o->is_var || targs.size() > o->params.size()) continue;
+        for (usize i = 1; i < all.size(); ++i) {
+            TemplateDef* o = all[i];
+            if (targs.size() > o->params.size()) continue;
             Func* of = nullptr;
             softly([&] {
                 Vec<TArg> oa = targs.size() < o->params.size() || (!o->params.empty() && o->params.back().is_pack)

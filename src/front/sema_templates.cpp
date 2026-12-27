@@ -7195,15 +7195,17 @@ int Parser::deduce_call_arg(Deduction& d, TemplateDef* td, Type* pp, Expr* e, De
     Type* at = Types::unqual(e->ty)->kind == TypeKind::Struct ? e->ty : Types::unqual(e->ty);
     bool fn_lv = false;
     if (e->kind == ExprKind::FuncRef) {
-        if (template_refs_.contains(e->fn)) return -1;
+        Func* sole = nullptr;
+        if (template_refs_.contains(e->fn) && !(sole = sole_specialization(e->fn))) return -1;
         if (auto m = mixed_refs_.find(e); m != mixed_refs_.end()
             && any_of(m->second, [&](const TemplateDef* t) {
                    return !t->runtime || (e->fn->runtime && !e->fn->c_runtime);
                }))
             return -1;
-        at = visible_func_type(e->fn), fn_lv = true;
+        at = visible_func_type(sole ? sole : e->fn), fn_lv = true;
         bool listed = overload_refs_.contains(e);
-        if (e->fn->next_overload || listed || (e->fn->cls && e->fn->is_static && e->fn->cls->is_struct())) {
+        if (sole) {
+        } else if (e->fn->next_overload || listed || (e->fn->cls && e->fn->is_static && e->fn->cls->is_struct())) {
             Type* only = overload_set_arg(d, pp, e);
             if (!only || (!e->fn->next_overload && !listed && !same_type(only, visible_func_type(e->fn)))) return -1;
             at = only;
