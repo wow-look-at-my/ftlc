@@ -4683,6 +4683,20 @@ void Parser::using_declaration() {
     if (!e)
         fatal(sym_loc, "'{}{}' has not been declared", ns_prefix(u32(q)),
               interner().name(sym));
+    auto fn_kind = [](const Entry& x) {
+        return x.kind == EntryKind::Func || (x.kind == EntryKind::Template && !static_cast<TemplateDef*>(x.p)->is_class
+                                             && !static_cast<TemplateDef*>(x.p)->is_var);
+    };
+    // Functions and function templates of one name are separate entries: the declaration names both.
+    if (!lib && !in_runtime() && fn_kind(*e)) {
+        const Vec<Entry>& st = table_[sym];
+        for (usize i = st.size(); i-- > 0;)
+            if (st[i].depth == 0 && st[i].ns == e->ns && st[i].kind != e->kind && fn_kind(st[i]) && !st[i].rt) {
+                Entry first = st[i], last = *e;
+                use_entry(sym, &first, sym_loc);
+                return use_entry(sym, &last, sym_loc);
+            }
+    }
     use_entry(sym, e, sym_loc);
 }
 

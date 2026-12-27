@@ -5939,6 +5939,9 @@ usize Parser::defining_index(const Type* t, int depth) const {
 }
 
 void Parser::complete_lazy_slow(const Type* t) {
+    // The class can become complete inside a declarator that still needs its own qualifiers.
+    Override o1(spec_cv_, spec_cv_), o2(decl_cv_, decl_cv_), o3(top_cv_, top_cv_);
+    Override o4(spec_const_, spec_const_), o5(spec_const_kw_, spec_const_kw_);
     if (complete_nested(t)) return;
     auto it = lazy_insts_.find(t);
     if (it == lazy_insts_.end()) return;
