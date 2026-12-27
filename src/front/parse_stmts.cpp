@@ -2947,6 +2947,10 @@ bool Parser::starts_decl() {
                 }
             if (t == Tok::Ident && peek(k).kind != Tok::ColonColon) break;
         }
+        if (peek(k).kind == Tok::LParen) {
+            Tok after = peek(paren_close(k) + 1).kind;
+            if (after == Tok::Dot || after == Tok::Arrow) return false;
+        }
         return !(peek(k).kind == Tok::LBrace || (peek(k).kind == Tok::LParen && peek(k + 1).kind == Tok::RParen));
     }
     usize k = first == Tok::ColonColon ? 1 : 0;
