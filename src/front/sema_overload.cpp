@@ -3701,7 +3701,7 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
         }
     };
     auto named_eff = [&](u32 k) {
-        while (k && nss_[k].inl && (nss_[k].sym || (unqualified && nss_[k].parent && !encloses(k))))
+        while (k && nss_[k].inl && (nss_[k].sym || (unqualified && !encloses(k))))
             k = nss_[k].parent;
         return k;
     };

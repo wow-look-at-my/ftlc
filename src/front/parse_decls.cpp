@@ -5929,7 +5929,7 @@ void Parser::top_level() {
             if (!found) {
                 nss_.push_back({0, cur_ns_, true, false, {}, {}, toks_[pos_ - 1].loc()});
                 found = u32(nss_.size() - 1);
-                inline_nss_ |= cur_ns_ != 0;
+                inline_nss_ = true;
             }
             if (header) nss_[found].header = true;
             cur_ns_ = found;
@@ -6580,9 +6580,15 @@ void Parser::tu_redefinition(Func* f, bool is_inline, SrcLoc loc) {
 }
 
 usize Parser::tu_first_difference(usize a, usize b, bool to_semi) const {
+    // __COUNTER__ starts at another value in each unit. The texts are the same when all its values move by one amount.
+    i64 counter_shift = INT64_MIN;
     auto same_token = [&](const Token& x, const Token& y) {
         bool same = x.kind == y.kind && x.suffix == y.suffix;
         if (same && (x.kind == Tok::StrLit || x.kind == Tok::PPNumber)) return lx_.strings[x.str] == lx_.strings[y.str];
+        if (same && x.kind == Tok::IntLit && x.suffix == SufCounter) {
+            if (counter_shift == INT64_MIN) counter_shift = x.ival - y.ival;
+            return counter_shift == x.ival - y.ival;
+        }
         if (same && (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit))
             return x.ival == y.ival;
         return same;

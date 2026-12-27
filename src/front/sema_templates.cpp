@@ -2831,9 +2831,10 @@ void Parser::template_decl(TemplateDef* pre) {
     }
     const Entry* e = lookup(name);
     // An unnamed namespace can answer first. The template belongs to the entry of its own namespace.
-    if (tu_main_lines_ && cxx() && !in_runtime() && depth() == 0 && e && e->ns != td->ns)
+    if (tu_main_lines_ && cxx() && !in_runtime() && depth() == 0 && name < table_.size() && !(e && !e->rt && e->ns == td->ns))
         for (const Entry& o : table_[name])
-            if (o.ns == td->ns && o.depth == 0 && !o.rt && o.kind == EntryKind::Template && !static_cast<TemplateDef*>(o.p)->is_class) e = &o;
+            if (o.ns == td->ns && o.depth == 0 && !o.rt
+                && (o.kind == EntryKind::Func || (o.kind == EntryKind::Template && !static_cast<TemplateDef*>(o.p)->is_class))) e = &o;
     if (demand_reading_ && in_runtime() && e && !e->rt && name < table_.size())
         for (usize i = table_[name].size(); i-- > 0;)
             if (table_[name][i].rt && table_[name][i].depth == 0) {

@@ -1474,6 +1474,15 @@ bool Parser::decl_seen(u32 unit, u32 line) const {
     u32 r = read_of_line(line);
     return r && reads_have((*parse_setup.exact_reads)[at], r);
 }
+bool Parser::tmpls_unseen(const TemplateDef* td) const {
+    if (!cxx() || in_runtime() || td->is_class || td->is_var || (td->plain && !fns_unseen(td->plain))) return false;
+    usize at = unit_at_pos();
+    for (; td; td = td->next) {
+        if (td->runtime || td->owner || td->seen_unit == at + 1) return false;
+        if (!tu_view_decls_.contains(td) || !unseen_exact(td)) return td->seen_unit = u32(at + 1), false;
+    }
+    return true;
+}
 // True when the current unit reads no declaration of any function in the chain.
 bool Parser::fns_unseen(const Func* f) const {
     if (!cxx() || in_runtime()) return false;

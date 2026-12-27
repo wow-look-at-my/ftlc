@@ -3358,7 +3358,7 @@ struct Preprocessor {
             if (t.sym == builtin_syms[BCounter] || t.sym == builtin_syms[BIncludeLevel]) {
                 Token c = t;
                 c.kind = Tok::IntLit;
-                c.suffix = 0;
+                c.suffix = t.sym == builtin_syms[BCounter] ? SufCounter : 0;
                 c.ival = t.sym == builtin_syms[BCounter] ? next_counter++
                     : program_files                  ? i64(frames.size())
                                               : include_level(use_line(t));

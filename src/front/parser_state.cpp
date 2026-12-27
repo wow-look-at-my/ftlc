@@ -703,7 +703,7 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const
             if (x.depth < floor_) continue;
             return &x;
         }
-        if (entry_hides(x)) [[unlikely]]
+        if (entry_hides(x, true)) [[unlikely]]
             continue;
         if (&x == skip) continue;
         int r = x.rt && !ns_effective(x.ns) ? lib_rank(sym) : ns_rank(x.ns);

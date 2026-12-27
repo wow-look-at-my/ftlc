@@ -2946,7 +2946,7 @@ Expr* Parser::number_literal() {
     SrcLoc loc = t.loc();
     if (t.kind == Tok::IntLit) {
         u64 v = u64(t.ival);
-        if ((!t.suffix && v <= 0x7fffffff) || t.suffix == SufNegChar) {
+        if ((!t.suffix && v <= 0x7fffffff) || t.suffix == SufNegChar || (t.kind == Tok::IntLit && t.suffix == SufCounter)) {
             Expr* e = int_lit(i64(v), int_type, loc);
             return cxx() && is(Tok::Ident) ? udl_suffix(e, loc) : e;
         }
