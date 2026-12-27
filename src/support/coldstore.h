@@ -7,7 +7,6 @@
 // the block at the same address. So the store changes no pointer and no result.
 //
 // A program below the budget never starts it. The budget is an eighth of the machine's memory; FTLC_COLD_MB sets it.
-// Restored blocks raise it by up to a half.
 namespace Ftl::Cold {
 
 // Memory of one phase goes away at the end of the phase, and then its packed form does too.

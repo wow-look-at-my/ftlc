@@ -206,8 +206,7 @@ struct Store {
     std::atomic<usize> chunks{0};
     std::atomic<i64> open_bytes{0}, stored{0}, packed{0};
     std::atomic<u64> restores{0}, faults{0};
-    std::atomic<i64> budget{0};
-    i64 budget_limit = 0;
+    i64 budget = 0;
     usize hand = 0;
     int mem = -1;
     bool started = false, off = false, heap = false;
@@ -343,8 +342,6 @@ void restore_stored(Chunk& c, usize b) {
     c.packed[b] = nullptr;
     c.state[b] = Watched;
     ++s.restores;
-    // Code still needs what the store took: a larger budget costs less than more faults.
-    if (s.budget < s.budget_limit) s.budget += i64(block_size) / 2;
 }
 
 bool restore(uptr addr) {
@@ -457,7 +454,7 @@ void add(void* chunk, Phase phase) {
         if (!s.table) {
             s.table = static_cast<std::atomic<Chunk*>*>(map_pages(2 * max_chunks * sizeof(void*)));
             s.ring = static_cast<Chunk**>(map_pages(max_chunks * sizeof(void*)));
-            s.budget = memory_budget(), s.budget_limit = s.budget + s.budget / 2;
+            s.budget = memory_budget();
         }
         u8 state[chunk_blocks] = {};
         if (!enroll(base, phase, state)) return;
