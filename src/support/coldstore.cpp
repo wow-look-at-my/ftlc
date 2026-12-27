@@ -1,0 +1,464 @@
+// MIT License, see LICENSE. Copyright (c) Rysana, Inc.
+
+#include "support/coldstore.h"
+
+#include "support/common.h"
+#include "support/parallel.h"
+
+namespace Ftl::Cold {
+
+// A 4-bit tag per word, then the payload of each word in order.
+namespace {
+enum Tag : u8 { Zero, Same, Near16, Near32, Byte, Self, Low32, Raw, Loc8, Loc16 };
+struct Dict {
+    u64 by_page[256] = {};
+    u64 by_half[64] = {};
+    static u32 page_slot(u64 v) { return u32(((v >> 16) * 0x9E3779B97F4A7C15ull) >> 56); }
+    static u32 half_slot(u64 v) { return u32(((v >> 32) * 0x9E3779B97F4A7C15ull) >> 58); }
+    void note(u64 v) { by_page[page_slot(v)] = v, by_half[half_slot(v)] = v; }
+};
+template <class T> void put(u8*& p, T v) { std::memcpy(p, &v, sizeof v), p += sizeof v; }
+template <class T> T take(const u8*& p) {
+    T v;
+    std::memcpy(&v, p, sizeof v), p += sizeof v;
+    return v;
+}
+}
+
+usize pack(const u64* words, uptr at, u8* out) {
+    Dict d;
+    u8* p = out + block_words / 2;
+    for (usize i = 0; i < block_words; ++i) {
+        u64 v = words[i];
+        u8 tag = Zero;
+        if (v) {
+            u32 slot = Dict::page_slot(v), half = Dict::half_slot(v);
+            i64 self = i64(v - (at + 8 * i));
+            u64 above = i >= 8 ? words[i - 8] : 0;
+            i64 line = i64(u32(v)) - i64(u32(above));
+            u32 hi = u32(v >> 32);
+            if (d.by_page[slot] == v) tag = Same, put(p, u8(slot));
+            else if (v < 256) tag = Byte, put(p, u8(v));
+            else {
+                if ((self & 7) == 0 && self >= -(i64{1} << 18) && self < i64{1} << 18) tag = Self, put(p, i16(self >> 3));
+                else if (hi < 256 && line >= -128 && line < 128) tag = Loc8, put(p, i8(line)), put(p, u8(hi));
+                else if ((d.by_page[slot] ^ v) >> 16 == 0) tag = Near16, put(p, u8(slot)), put(p, u16(v));
+                else if (hi < 65536 && line >= -128 && line < 128) tag = Loc16, put(p, i8(line)), put(p, u16(hi));
+                else if (!hi) tag = Low32, put(p, u32(v));
+                else if ((d.by_half[half] ^ v) >> 32 == 0) tag = Near32, put(p, u8(half)), put(p, u32(v));
+                else tag = Raw, put(p, v);
+                d.note(v);
+            }
+        }
+        if (i & 1) out[i / 2] = u8(out[i / 2] | tag << 4);
+        else out[i / 2] = tag;
+    }
+    return usize(p - out);
+}
+
+void unpack(const u8* in, uptr at, u64* words) {
+    Dict d;
+    const u8* p = in + block_words / 2;
+    for (usize i = 0; i < block_words; ++i) {
+        u8 tag = in[i / 2] >> (i & 1 ? 4 : 0) & 15;
+        u64 v = 0, above = i >= 8 ? words[i - 8] : 0;
+        switch (tag) {
+            case Zero: words[i] = 0; continue;
+            case Same: words[i] = d.by_page[take<u8>(p)]; continue;
+            case Byte: words[i] = take<u8>(p); continue;
+            case Self: v = u64(i64(at + 8 * i) + i64(take<i16>(p)) * 8); break;
+            case Loc8:
+            case Loc16: {
+                u32 lo = u32(above) + u32(i32(take<i8>(p)));
+                u32 hi = tag == Loc8 ? take<u8>(p) : take<u16>(p);
+                v = u64{hi} << 32 | lo;
+                break;
+            }
+            case Near16: {
+                u8 slot = take<u8>(p);
+                v = (d.by_page[slot] & ~u64{0xFFFF}) | take<u16>(p);
+                break;
+            }
+            case Near32: {
+                u8 slot = take<u8>(p);
+                v = (d.by_half[slot] >> 32 << 32) | take<u32>(p);
+                break;
+            }
+            case Low32: v = take<u32>(p); break;
+            default: v = take<u64>(p); break;
+        }
+        d.note(v);
+        words[i] = v;
+    }
+}
+
+}
+
+#if defined(__linux__) && !defined(FTLC_ASAN_ARENA)
+#include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+namespace Ftl::Cold {
+namespace {
+
+constexpr usize chunk_blocks = arena_chunk_size / block_size;
+struct SpinLock {
+    std::atomic<u32> held{0};
+    bool try_lock() { return !held.exchange(1, std::memory_order_acquire); }
+    void lock() {
+        for (u32 n = 0; !try_lock(); ++n)
+            if (n > 64) sched_yield();
+    }
+    void unlock() { held.store(0, std::memory_order_release); }
+};
+struct SpinGuard {
+    SpinLock& l;
+    explicit SpinGuard(SpinLock& x) : l(x) { l.lock(); }
+    ~SpinGuard() { l.unlock(); }
+    SpinGuard(const SpinGuard&) = delete;
+    SpinGuard& operator=(const SpinGuard&) = delete;
+};
+
+// Open: code uses the block. Watched: its pages are here, and the next access faults. Stored: only 'packed' has it.
+enum State : u8 { Open, Watched, Stored };
+struct Chunk {
+    uptr base = 0;
+    bool live = false;
+    SpinLock lock;
+    u8 state[chunk_blocks] = {};
+    u32 size[chunk_blocks] = {};
+    u8* packed[chunk_blocks] = {};
+    char* at(usize b) const { return reinterpret_cast<char*>(base + b * block_size); }
+};
+
+constexpr usize max_chunks = usize{1} << 17;
+// The store cannot use malloc: the fault handler can run inside code that holds the allocator's lock.
+void* map_pages(usize n) {
+    void* p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) fatal("out of memory");
+    return p;
+}
+
+struct Pool {
+    static constexpr usize unit = 512, slab = usize{32} << 20;
+    struct Free { Free* next; };
+    SpinLock lock;
+    Free* lists[packed_max / unit + 2] = {};
+    char *cur = nullptr, *end = nullptr;
+    static usize units(usize n) { return (n + unit - 1) / unit; }
+    u8* take(usize n) {
+        SpinGuard g(lock);
+        usize k = units(n);
+        if (Free* f = lists[k]) {
+            lists[k] = f->next;
+            return reinterpret_cast<u8*>(f);
+        }
+        if (usize(end - cur) < k * unit) {
+            for (usize left = usize(end - cur) / unit; left;) {
+                usize part = min(left, packed_max / unit);
+                give_units(cur, part);
+                cur += part * unit, left -= part;
+            }
+            cur = static_cast<char*>(map_pages(slab)), end = cur + slab;
+        }
+        char* p = cur;
+        cur += k * unit;
+        return reinterpret_cast<u8*>(p);
+    }
+    void give(u8* p, usize n) {
+        SpinGuard g(lock);
+        give_units(reinterpret_cast<char*>(p), units(n));
+    }
+    void give_units(char* p, usize k) {
+        auto* f = reinterpret_cast<Free*>(p);
+        f->next = lists[k], lists[k] = f;
+    }
+};
+
+struct Store {
+    std::atomic<Chunk*>* table = nullptr;
+    Chunk** ring = nullptr;
+    std::atomic<usize> chunks{0};
+    std::atomic<i64> open_bytes{0}, stored{0}, packed{0};
+    std::atomic<u64> restores{0};
+    std::atomic<i64> budget{0};
+    i64 budget_limit = 0;
+    usize hand = 0;
+    int mem = -1;
+    bool started = false, off = false;
+    SpinLock adding, evicting;
+    Pool pool;
+    // A buffer for one block in the handler, whose stack is small.
+    struct Buffer { Buffer* next; };
+    Buffer* buffers = nullptr;
+    SpinLock buffers_lock;
+    struct sigaction before{};
+};
+Store& store() {
+    static Store s;
+    return s;
+}
+
+i64 memory_budget() {
+    if (const char* e = std::getenv("FTLC_COLD_MB"); e && *e) return i64(std::strtoll(e, nullptr, 10)) << 20;
+    i64 pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+    return max<i64>(pages > 0 && size > 0 ? pages * size / 8 : 0, i64{512} << 20);
+}
+
+usize table_slot(uptr base) { return usize((base >> 21) * 0x9E3779B97F4A7C15ull >> 46) & (2 * max_chunks - 1); }
+Chunk* find_chunk(uptr base) {
+    Store& s = store();
+    if (!s.table) return nullptr;
+    for (usize k = table_slot(base);; k = (k + 1) & (2 * max_chunks - 1)) {
+        Chunk* c = s.table[k].load(std::memory_order_acquire);
+        if (!c || c->base == base) return c;
+    }
+}
+
+u8* take_buffer() {
+    Store& s = store();
+    {
+        SpinGuard g(s.buffers_lock);
+        if (Store::Buffer* b = s.buffers) {
+            s.buffers = b->next;
+            return reinterpret_cast<u8*>(b);
+        }
+    }
+    return static_cast<u8*>(map_pages(packed_max));
+}
+void give_buffer(u8* p) {
+    Store& s = store();
+    SpinGuard g(s.buffers_lock);
+    auto* b = reinterpret_cast<Store::Buffer*>(p);
+    b->next = s.buffers, s.buffers = b;
+}
+
+bool protect(const Chunk& c, usize b, usize n, int prot) { return mprotect(c.at(b), n * block_size, prot) == 0; }
+
+void store_block(Chunk& c, usize b) {
+    Store& s = store();
+    // A reader can go on until the pages go away. A writer faults and waits for the chunk's lock.
+    if (!protect(c, b, 1, PROT_READ)) return;
+    u8* out = take_buffer();
+    usize n = pack(reinterpret_cast<const u64*>(c.at(b)), c.base + b * block_size, out);
+    u8* keep = s.pool.take(n);
+    std::memcpy(keep, out, n);
+    give_buffer(out);
+    if (!protect(c, b, 1, PROT_NONE)) {
+        s.pool.give(keep, n);
+        c.state[b] = protect(c, b, 1, PROT_READ | PROT_WRITE) ? Open : Watched;
+        return;
+    }
+    madvise(c.at(b), block_size, MADV_DONTNEED);
+    c.packed[b] = keep, c.size[b] = u32(n), c.state[b] = Stored;
+    s.open_bytes -= i64(block_size), s.stored += i64(block_size), s.packed += i64(n);
+}
+
+void visit(Chunk& c) {
+    if (!c.lock.try_lock()) return;
+    if (c.live) {
+        for (usize b = 0; b < chunk_blocks; ++b)
+            if (c.state[b] == Watched) store_block(c, b);
+            else if (c.state[b] == Open) {
+                usize e = b;
+                while (e < chunk_blocks && c.state[e] == Open) ++e;
+                if (protect(c, b, e - b, PROT_NONE)) std::fill(c.state + b, c.state + e, u8(Watched));
+                b = e - 1;
+            }
+    }
+    c.lock.unlock();
+}
+
+// The hand goes round the chunks. A block that no code used since the last visit goes to the store.
+void evict(i64 goal, usize steps) {
+    Store& s = store();
+    if (!s.evicting.try_lock()) return;
+    usize n = s.chunks.load(std::memory_order_acquire);
+    bool threads = steps > 64 && !in_parallel_job() && jobs() > 1;
+    for (steps = min(steps, 2 * n); steps && s.open_bytes > goal;) {
+        usize k = threads ? min<usize>(steps, 32) : 1, from = s.hand;
+        s.hand = (s.hand + k) % n, steps -= k;
+        if (!threads) {
+            visit(*s.ring[from % n]);
+            continue;
+        }
+        std::atomic<usize> next{0};
+        run_on_workers(usize(min(jobs(), 8)) - 1, [&] {
+            for (usize j; (j = next.fetch_add(1, std::memory_order_relaxed)) < k;) visit(*s.ring[(from + j) % n]);
+        });
+    }
+    s.evicting.unlock();
+}
+
+// The caller holds the chunk's lock.
+void restore_stored(Chunk& c, usize b) {
+    Store& s = store();
+    u8* words = take_buffer();
+    unpack(c.packed[b], c.base + b * block_size, reinterpret_cast<u64*>(words));
+    // The write goes round the page protection, so no other thread can see a part of the block.
+    for (usize done = 0; done < block_size;) {
+        long k = pwrite(s.mem, words + done, block_size - done, static_cast<off_t>(c.base + b * block_size + done));
+        if (k <= 0) fatal("internal: the cold store cannot restore a block: {}", std::strerror(errno));
+        done += usize(k);
+    }
+    give_buffer(words);
+    s.pool.give(c.packed[b], c.size[b]);
+    s.open_bytes += i64(block_size), s.stored -= i64(block_size), s.packed -= i64(c.size[b]);
+    c.packed[b] = nullptr;
+    c.state[b] = Watched;
+    ++s.restores;
+    // Code still needs what the store took: a larger budget costs less than more faults.
+    if (s.budget < s.budget_limit) s.budget += i64(block_size) / 2;
+}
+
+bool restore(uptr addr) {
+    Store& s = store();
+    Chunk* c = find_chunk(addr & ~uptr(arena_chunk_size - 1));
+    if (!c) return false;
+    usize b = (addr - c->base) / block_size;
+    bool was_stored = false;
+    {
+        SpinGuard g(c->lock);
+        if (!c->live) return false;
+        if (c->state[b] == Stored) was_stored = true, restore_stored(*c, b);
+        if (c->state[b] == Watched) {
+            if (!protect(*c, b, 1, PROT_READ | PROT_WRITE)) fatal("out of memory: too many memory areas (vm.max_map_count)");
+            c->state[b] = Open;
+        }
+    }
+    if (was_stored && s.open_bytes > s.budget) evict(s.budget, 4);
+    return true;
+}
+
+void on_fault(int sig, siginfo_t* info, void* context) {
+    int saved = errno;
+    if (restore(reinterpret_cast<uptr>(info->si_addr))) {
+        errno = saved;
+        return;
+    }
+    static_cast<void>(sig), static_cast<void>(context);
+    // Not a stored block: the access faults again, and the earlier handler gets it.
+    sigaction(SIGSEGV, &store().before, nullptr);
+}
+
+bool start() {
+    Store& s = store();
+    s.mem = ::open("/proc/self/mem", O_RDWR | O_CLOEXEC);
+    if (s.mem < 0) return false;
+    // A system can forbid a write to a protected page.
+    auto* probe = static_cast<char*>(map_pages(4096));
+    *probe = 1;
+    u64 v = 7;
+    bool ok = mprotect(probe, 4096, PROT_NONE) == 0
+        && pwrite(s.mem, &v, sizeof v, static_cast<off_t>(reinterpret_cast<uptr>(probe))) == long(sizeof v)
+        && mprotect(probe, 4096, PROT_READ) == 0 && *reinterpret_cast<u64*>(probe) == v;
+    munmap(probe, 4096);
+    if (!ok) {
+        ::close(s.mem);
+        return false;
+    }
+    struct sigaction sa{};
+    sa.sa_sigaction = on_fault;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+    return sigaction(SIGSEGV, &sa, &s.before) == 0;
+}
+}
+
+void add(void* chunk) {
+    Store& s = store();
+    auto base = reinterpret_cast<uptr>(chunk);
+    {
+        SpinGuard g(s.adding);
+        if (s.off) return;
+        if (!s.table) {
+            s.table = static_cast<std::atomic<Chunk*>*>(map_pages(2 * max_chunks * sizeof(void*)));
+            s.ring = static_cast<Chunk**>(map_pages(max_chunks * sizeof(void*)));
+            s.budget = memory_budget(), s.budget_limit = 2 * s.budget;
+        }
+        Chunk* c = find_chunk(base);
+        if (!c) {
+            usize n = s.chunks.load(std::memory_order_relaxed);
+            if (n == max_chunks) return;
+            static Chunk* spare = nullptr;
+            static usize left = 0;
+            if (!left) spare = static_cast<Chunk*>(map_pages(256 * sizeof(Chunk))), left = 256;
+            c = new (spare++) Chunk;
+            --left;
+            c->base = base;
+            usize k = table_slot(base);
+            while (s.table[k].load(std::memory_order_relaxed)) k = (k + 1) & (2 * max_chunks - 1);
+            s.table[k].store(c, std::memory_order_release);
+            s.ring[n] = c;
+            s.chunks.store(n + 1, std::memory_order_release);
+        }
+        SpinGuard h(c->lock);
+        c->live = true;
+        std::fill(c->state, c->state + chunk_blocks, u8(Open));
+        s.open_bytes += i64(arena_chunk_size);
+        if (s.open_bytes <= s.budget) return;
+        if (!s.started) {
+            s.started = true;
+            if (!start()) {
+                s.off = true;
+                return;
+            }
+        }
+    }
+    evict(s.budget - s.budget / 8, SIZE_MAX);
+}
+
+void remove(void* chunk) {
+    Store& s = store();
+    Chunk* c = find_chunk(reinterpret_cast<uptr>(chunk));
+    if (!c) return;
+    SpinGuard g(c->lock);
+    if (!c->live) return;
+    c->live = false;
+    for (usize b = 0; b < chunk_blocks; ++b) {
+        if (c->state[b] != Stored) {
+            s.open_bytes -= i64(block_size);
+            continue;
+        }
+        s.pool.give(c->packed[b], c->size[b]);
+        s.stored -= i64(block_size), s.packed -= i64(c->size[b]);
+        c->packed[b] = nullptr;
+    }
+}
+
+void add_range(const void* p, usize bytes) {
+    uptr at = reinterpret_cast<uptr>(p), end = (at + bytes) & ~uptr(arena_chunk_size - 1);
+    for (at = (at + arena_chunk_size - 1) & ~uptr(arena_chunk_size - 1); at < end; at += arena_chunk_size)
+        add(reinterpret_cast<void*>(at));
+}
+
+void remove_range(const void* p, usize bytes, bool keep) {
+    uptr at = reinterpret_cast<uptr>(p), end = (at + bytes) & ~uptr(arena_chunk_size - 1);
+    for (at = (at + arena_chunk_size - 1) & ~uptr(arena_chunk_size - 1); at < end; at += arena_chunk_size) {
+        if (Chunk* c = find_chunk(at); keep && c) {
+            SpinGuard g(c->lock);
+            for (usize b = 0; c->live && b < chunk_blocks; ++b)
+                if (c->state[b] == Stored) restore_stored(*c, b);
+        }
+        remove(reinterpret_cast<void*>(at));
+        if (store().started) mprotect(reinterpret_cast<void*>(at), arena_chunk_size, PROT_READ | PROT_WRITE);
+    }
+}
+
+Stats stats() {
+    Store& s = store();
+    return {u64(s.stored.load()), u64(s.packed.load()), s.restores.load()};
+}
+
+}
+#else
+namespace Ftl::Cold {
+void add(void*) {}
+void remove(void*) {}
+void add_range(const void*, usize) {}
+void remove_range(const void*, usize, bool) {}
+Stats stats() { return {}; }
+}
+#endif

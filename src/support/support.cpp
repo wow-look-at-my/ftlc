@@ -13,6 +13,7 @@
 
 #include <thread>
 
+#include "support/coldstore.h"
 #include "support/common.h"
 #include "support/parallel.h"
 
@@ -20,6 +21,30 @@ namespace Ftl {
 
 thread_local Arena thread_arena;
 Arena& arena() { return thread_arena; }
+static std::atomic<u32> node_round{0};
+static Mutex node_chunks_mu;
+static Vec<void*> node_chunks;
+Arena& node_arena() {
+    thread_local Arena a(Arena::Nodes);
+    thread_local u32 round = 0;
+    if (u32 now = node_round.load(std::memory_order_relaxed); round != now) [[unlikely]]
+        round = now, a.forget();
+    return a;
+}
+void release_nodes() {
+    Guard lock(node_chunks_mu);
+    ++node_round;
+    for (void* m : node_chunks) release_arena_chunk(m, arena_chunk_size);
+    node_chunks.clear();
+}
+void* Arena::new_chunk() {
+    void* m = new_arena_chunk(use_ != Plain);
+    if (use_ == Nodes) {
+        Guard lock(node_chunks_mu);
+        node_chunks.push_back(m);
+    }
+    return m;
+}
 namespace {
 char* map_aligned_chunks(usize n) {
     constexpr usize size = arena_chunk_size;
@@ -85,13 +110,19 @@ void enable_arena_chunk_prefault() { prefetching = true; }
 
 void release_arena_chunk(void* m, usize size) {
     if (size == arena_chunk_size) {
+        Cold::remove(m);
         munmap(m, size);
         return;
     }
     std::free(m);
 }
 
-void* new_arena_chunk() {
+void* new_arena_chunk(bool cold) {
+    if (cold) {
+        void* m = new_arena_chunk();
+        Cold::add(m);
+        return m;
+    }
     if (prefetching) {
         ChunkPrefetch& c = chunk_prefetch();
         void* m = nullptr;
@@ -694,6 +725,7 @@ String current_dir() {
 
 }
 
+#include "support/coldstore.cpp"
 #include "support/diag_options.cpp"
 #include "support/diag_render.cpp"
 #include "support/diag.cpp"

@@ -414,7 +414,8 @@ BodyPage* take_page(u32 cls) {
     if (l.first) p = l.first, l.first = l.first->next, l.n -= l.n != 0;
 #endif
     u32 n = page_slots[cls];
-    if (!p) p = arena().alloc(usize{n} * BodyPage::slot_size, alignof(BodyPage));
+    thread_local Arena bodies(Arena::Cold);
+    if (!p) p = bodies.alloc(usize{n} * BodyPage::slot_size, alignof(BodyPage));
     auto* g = new (p) BodyPage;
     g->slots = n;
     g->free = (n == 64 ? ~u64{0} : (u64{1} << n) - 1) & ~u64{1};
@@ -505,6 +506,9 @@ void sweep_body(Function& f) {
         for (Block* x : b->dom_children) see_block(x);
         see_block(b->idom);
     }
+    for (Block* b : f.blocks)
+        if (b->insts.capacity() > b->insts.size() + b->insts.size() / 4 + 2)
+            b->edit_insts([](Vec<Inst*>& v) { v.shrink_to_fit(); });
     usize kept = 0;
     BodyPages old = std::exchange(f.pages, BodyPages{});
     for (BodyPage *p = old.first, *next; p; p = next) {

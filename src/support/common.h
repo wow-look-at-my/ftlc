@@ -104,12 +104,15 @@ inline constexpr bool skip_teardown = true;
 #endif
 
 inline constexpr usize arena_chunk_size = usize{2} << 20;
-void* new_arena_chunk();
+// Every 'cold' chunk is known to the cold store (support/coldstore.h).
+void* new_arena_chunk(bool cold = false);
 void release_arena_chunk(void* m, usize size);
 void enable_arena_chunk_prefault();
 
 class Arena {
    public:
+    enum Use : u8 { Plain, Cold, Nodes };
+    constexpr explicit Arena(Use use = Plain) : use_(use) {}
     void* alloc(usize size, usize align = 16) {
 #ifdef FTLC_ASAN_ARENA
         void* own = nullptr;
@@ -119,7 +122,7 @@ class Arena {
         usize p = (cur_ + align - 1) & ~(align - 1);
         if (p + size > end_) {
             usize chunk = size + align > chunk_size ? size + align : chunk_size;
-            cur_ = reinterpret_cast<usize>(chunk == chunk_size ? new_arena_chunk() : std::malloc(chunk));
+            cur_ = reinterpret_cast<usize>(chunk == chunk_size ? new_chunk() : std::malloc(chunk));
             end_ = cur_ + chunk;
             p = (cur_ + align - 1) & ~(align - 1);
         }
@@ -131,12 +134,19 @@ class Arena {
         return new (alloc(sizeof(T), alignof(T))) T(std::forward<A>(args)...);
     }
 
+    void forget() { cur_ = end_ = 0; }
+
    private:
     static constexpr usize chunk_size = arena_chunk_size;
+    [[gnu::noinline]] void* new_chunk();
     usize cur_ = 0, end_ = 0;
+    Use use_;
 };
 
 Arena& arena();
+// The front end's types, variables, functions and templates. release_nodes() frees all of them.
+Arena& node_arena();
+void release_nodes();
 
 template <class C>
 Vec<C>& spare_containers() {

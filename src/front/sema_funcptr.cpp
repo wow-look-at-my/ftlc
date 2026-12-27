@@ -177,7 +177,7 @@ Expr* Parser::bind_fn_ref(Expr* e, Type* to) {
 }
 
 Expr* Parser::template_ref(Vec<TemplateDef*> tds, SrcLoc loc) {
-    Func* ph = arena().make<Func>();
+    Func* ph = node_arena().make<Func>();
     ph->name = tds[0]->name;
     ph->ty = func(void_type, {}, false);
     template_refs_[ph] = std::move(tds);
@@ -294,7 +294,7 @@ Func* Parser::dispatcher_for(Type* fty, bool wrapper, bool noproto) {
 }
 
 Type* Parser::member_ptr_type(Type* cls, Type* member, bool const_fn) {
-    Type* t = arena().make<Type>();
+    Type* t = node_arena().make<Type>();
     if (member->kind == TypeKind::Func) {
         Vec<Type*> ps{ptr(cls)};
         ps.insert(ps.end(), member->params.begin(), member->params.end());
@@ -557,7 +557,7 @@ Expr* Parser::member_pointer_at(SrcLoc loc) {
         if (g != generic_lambdas_.end() && !g->second->tmpl && toks_[g->second->param_pos + 1].kind == Tok::Ident
             && toks_[g->second->param_pos + 1].sym == S_this) {
             pos_ += 2 + w;
-            Func* ph = arena().make<Func>();
+            Func* ph = node_arena().make<Func>();
             ph->name = S_operator_call;
             ph->ty = func(void_type, {}, false);
             template_refs_[ph] = {};
@@ -751,7 +751,7 @@ Expr* Parser::apply_member_ptr(Expr* obj, bool via_ptr, Expr* pm, SrcLoc loc) {
                       Types::display(mt->mem_of));
             else fatal(loc, "pointer to {}-qualified member function called on an {}", mt->mref == 1 ? "&" : "&&", rv ? "rvalue" : "lvalue");
         }
-        Type* bt = arena().make<Type>();
+        Type* bt = node_arena().make<Type>();
         bt->kind = TypeKind::Void;
         bt->mem_of = mt->mem_of;
         bt->base = mt->base;
@@ -1080,10 +1080,10 @@ Type* Parser::function_wrapper(Type* fty, bool move_only) {
     String key = (move_only ? "M:" : "") + wrap_key(fty);
     Type*& t = fn_wrappers_[key];
     if (t) return t;
-    t = arena().make<Type>();
+    t = node_arena().make<Type>();
     t->kind = TypeKind::Struct;
     t->align = 1;
-    t->sd = arena().make<StructDef>();
+    t->sd = node_arena().make<StructDef>();
     t->sd->name = interner().intern((move_only ? "move_only_function<" : "function<") + wrap_key(fty) + ">");
     t->base = fty;
     fn_wrapper_types_.insert(t->sd);
@@ -1942,7 +1942,7 @@ bool Parser::build_fn_dispatchers() {
             if (t && (f || info.null_arm_mode == mode)) return t;
             if (!f) info.null_arm_mode = mode;
             bool convert = f && (unknown(f) || other_type(f));
-            t = arena().make<Func>();
+            t = node_arena().make<Func>();
             t->name = interner().intern(String(interner().name(f ? f->name : d->name)) + ".fnptr."
                                         + std::to_string(info.thunks.size()));
             t->ty = d->ty;

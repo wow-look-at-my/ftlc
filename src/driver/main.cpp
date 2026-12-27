@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "backend/backend.h"
+#include "support/coldstore.h"
 #include "front/libimage.h"
 #include "plugin/emit.h"
 #include "plugin/load.h"
@@ -3159,6 +3160,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Program prog = parse(lx, user_start, cxx);
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
+    Cold::remove_range(lx.tokens.data(), lx.tokens.size() * sizeof(Token), false);
     Vec<Token>().swap(lx.tokens);
     lx.user_raw_owner.reset(), lx.user_raw = nullptr, lx.user_raw_n = 0;
     if (!object && !lx.plugins_used.empty() && !diag_errors()) [[unlikely]] {
@@ -3166,6 +3168,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if (!checks.empty()) Plugin::run_checks(checks, typed_view(prog));
     }
     if (diag_errors() || diag_fix_mode() != FixMode::Off) diag_finish();
+    Cold::add_range(src.data(), src.size());
     if (hygiene && warn_on(Warn::Include)) {
         Vec<IncludeFile> h_files;
         Vec<IncludeEdge> h_edges;
@@ -3270,7 +3273,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         }
     }
     if (lo.reached) report_unused_functions(prog, reached);
-    if (undefined_uses.empty()) release_ast();
+    if (undefined_uses.empty()) {
+        release_ast();
+        bool named_later = opt.link.debug || !opt.facts.empty() || (opt.opt_level > 0 && warn_on(Warn::Perf));
+        if (!named_later) release_nodes();
+    }
     auto t3 = stamp();
     Ftl::LoopStats l3 = loops();
 
@@ -3455,6 +3462,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         }
         std::fprintf(stderr, "  %s%-18s %9.1f us          %6.0f MiB at the peak%s\n", B, "total", total,
                      f64(peak_resident_bytes()) / (1 << 20), R);
+        if (Cold::Stats cs = Cold::stats(); cs.restores)
+            std::fprintf(stderr, "  %scold store: %.0f MiB in %.0f MiB, %llu blocks restored%s\n", D, f64(cs.stored) / (1 << 20),
+                         f64(cs.packed) / (1 << 20), static_cast<unsigned long long>(cs.restores), R);
     }
     diag_summary();
     if (skip_teardown && !cache_session && !std::getenv("FTLC_PROFILE")) {
@@ -3836,6 +3846,10 @@ int compile_main(Options& opt) {
         else if (first_mention(in)) read_objects(in, units);
     }
     select_members(units);
+    for (Unit& u : units) {
+        String().swap(u.defs), String().swap(u.undefs);
+        Vec<String>().swap(u.headers);
+    }
     if (opt.level_default) {
         int objects = -1;
         for (const Unit& u : units) objects = u.fresh ? objects : max(objects, u.opt_level);

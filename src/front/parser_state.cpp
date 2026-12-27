@@ -1063,7 +1063,7 @@ const Entry* Parser::lookup_here(u32 sym) const {
 
 const Entry* Parser::injected_entry(const void* p, EntryKind k) const {
     Entry*& e = injected_[p];
-    if (!e) e = arena().make<Entry>(), *e = {k, 0, const_cast<void*>(p), 0};
+    if (!e) e = node_arena().make<Entry>(), *e = {k, 0, const_cast<void*>(p), 0};
     return e;
 }
 
