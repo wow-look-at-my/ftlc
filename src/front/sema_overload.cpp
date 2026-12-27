@@ -780,7 +780,8 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
             while ((*chain)->ns == cur_ns_) chain = &(*chain)->next_overload;
             f->next_overload = *chain, *chain = f;
         } else {
-            bool used = used_decl_funcs_.contains(static_cast<Func*>(e->p)), any = !used_decl_funcs_.empty();
+            bool fn_entry = e->kind == EntryKind::Func, any = fn_entry && !used_decl_funcs_.empty();
+            bool used = fn_entry && used_decl_funcs_.contains(static_cast<Func*>(e->p));
             while (*chain) used |= any && used_decl_funcs_.contains(*chain), chain = &(*chain)->next_overload;
             if (used) f->next_overload = static_cast<Func*>(e->p), const_cast<Entry*>(e)->p = f, forget_lookup(name);
             else *chain = f;
