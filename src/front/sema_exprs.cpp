@@ -941,7 +941,7 @@ Expr* Parser::same_class_prvalue(Type* ty, const Vec<Expr*>& args, bool braced) 
             if (m->is_ctor && m->ty->params.size() > m->hidden) {
                 Type* p = unref(m->ty->params[m->hidden]);
                 if (is_init_list(p)) {
-                    Type* et = p->sd->bindings.empty() ? nullptr : p->sd->bindings[0].second.ty;
+                    Type* et = p->sd->bindings.empty() ? nullptr : Types::unqual(p->sd->bindings[0].second.ty);
                     if (!et || !et->is_scalar() || !method_index(ty->sd)->conversions.empty()) return nullptr;
                 }
             }

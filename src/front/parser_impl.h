@@ -2903,7 +2903,7 @@ class Parser {
         return instance_of(init->ty, td);
     }
     bool instance_of(const Type* t, const TemplateDef* td) const {
-        return t->sd->tmpl == td || (t->is_string() && td->runtime && interner().name(td->name) == "basic_string")
+        return t->sd->tmpl == td || t->sd->spec_of == td || (t->is_string() && td->runtime && interner().name(td->name) == "basic_string")
             || (t->is_vector() && is_vector_template(td));
     }
     Type* ctad_from_init(Type* ty, Expr* init, SrcLoc loc) {
@@ -3799,6 +3799,7 @@ class Parser {
     bool later_arg_is_value(usize k) const;
     bool later_arg_is_cast(usize k);
     void using_declaration();
+    void use_entry(u32 sym, const Entry* e, SrcLoc sym_loc);
     bool using_enumerator(StructDef* cls);
     int qual_chain(usize k, usize* end, int ns = qual_none) const {
         if (peek(k).kind != Tok::ColonColon && peek(k + 1).kind != Tok::ColonColon) return *end = k, ns;
@@ -4549,6 +4550,8 @@ class Parser {
     Expr* string_from_list(Expr* list, SrcLoc loc, bool direct = false);
     Var* owned_temp(Type* ty, SrcLoc loc);
     Expr* steal_temp(Expr* l, Expr* r);
+    // Gives the base subobject 'b' the value category of the whole object 'e'.
+    static Expr* as_category(Expr* b, const Expr* e) { return b->xvalue |= e->xvalue, b; }
     Expr* as_xvalue(Expr* x);
     Expr* as_const_source(Expr* x);
     bool member_moves(const Expr* m) const { return m->ty->is_owning() || m->ty->is_struct(); }
@@ -4779,6 +4782,12 @@ class Parser {
             return r;
         }
         Expr* val = args[1];
+        if (cxx() && val->kind == ExprKind::InitList && et->is_scalar() && val->args().size() <= 1) {
+            // '{}' is the zero value.
+            if (val->args().empty()) return r;
+            val = val->args()[0];
+            if (et->is_arith()) brace_narrowing(val, et);
+        }
         if (et->kind == TypeKind::Double || et->kind == TypeKind::Float) {
             Expr* cv = fold(cast(rvalue(val), et));
             if (cv->kind == ExprKind::Float && cv->fval == 0 && !std::signbit(cv->fval)) return r;

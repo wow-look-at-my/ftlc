@@ -1446,7 +1446,7 @@ ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only,
                 }
             }
             if (s.to_init_list && k == ConvSeq::Standard && !t->sd->bindings.empty()) {
-                Type* e = t->sd->bindings.at(0).second.ty;
+                Type* e = Types::unqual(t->sd->bindings.at(0).second.ty);
                 if (e && (e->is_arith() || e->is_ptr()))
                     for (Expr* x : a->args()) {
                         if (x->kind == ExprKind::InitList || x->kind == ExprKind::Desig
@@ -1753,7 +1753,7 @@ classify:
     }
     if (cxx() && a->kind == ExprKind::InitList && is_init_list(unref(q))) {
         Type* il = unref(q);
-        Type* et = il->sd->bindings.empty() ? nullptr : il->sd->bindings.at(0).second.ty;
+        Type* et = il->sd->bindings.empty() ? nullptr : Types::unqual(il->sd->bindings.at(0).second.ty);
         bool user = false;
         if (et)
             for (Expr* x : a->args()) {
@@ -2260,8 +2260,20 @@ int Parser::better_candidate(const IcsCand& x, const IcsCand& y) {
 
 Func* Parser::pick_overload(const Vec<Func*>& cands, Vec<Expr*>& args, SrcLoc loc, const char* what, u32 name,
                             bool obj_first, bool copy_init) {
+    // A reference to the same class binds without the definition of the class, which may still lack one of its parts.
+    auto binds_undefined = [&](const StructDef* sd) {
+        return !in_runtime() && any_of(sd->bindings, [](const auto& b) {
+                   return b.second.ty && b.second.ty->is_class() && !b.second.ty->sd->complete && !b.second.ty->sd->lazy;
+               })
+            && none_of(cands, [&](const Func* f) {
+                   return none_of(f->ty->params, [&](const Type* p) {
+                       return p->kind == TypeKind::Ref && !p->copy_in && p->base->is_class() && p->base->sd == sd;
+                   });
+               });
+    };
     for (Expr* a : args)
-        if (a && unref(a->ty)->is_struct() && unref(a->ty)->sd && unref(a->ty)->sd->lazy) complete_lazy(unref(a->ty));
+        if (a && unref(a->ty)->is_struct() && unref(a->ty)->sd && unref(a->ty)->sd->lazy && !binds_undefined(unref(a->ty)->sd))
+            complete_lazy(unref(a->ty));
     desig_miss_ = {};
     if (cand_filters_ && cands.size() > 1) [[unlikely]] {
         if (fn_views_ && any_of(cands, [&](Func* f) { return fn_hidden(f); })) {

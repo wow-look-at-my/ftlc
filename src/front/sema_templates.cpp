@@ -1492,7 +1492,14 @@ bool Parser::member_specialization(Type* in_class) {
         skip_declaration();
         return true;
     };
-    if (toks_[name_end].kind == Tok::LParen) {
+    // `f<>(...)` leaves arguments without a default to deduction, as `f(...)` does.
+    usize list_at = name_end;
+    if (toks_[name_end].kind == Tok::Lt && toks_[name_end + 1].kind == Tok::Gt && toks_[name_end + 2].kind == Tok::LParen
+        && any_of(cands, [](const TemplateDef* m) {
+               return any_of(m->params, [](const TParamDef& p) { return !p.dflt_pos && !p.is_pack; });
+           }))
+        list_at = name_end + 2;
+    if (toks_[list_at].kind == Tok::LParen) {
         for (const Func* m : cls->sd->methods)
             if (m->method == name_sym && !m->tmpl_inst && cls->sd->tmpl) return false;
         DeclSpec ds = decl_spec();
@@ -1504,10 +1511,10 @@ bool Parser::member_specialization(Type* in_class) {
             } else break;
         }
         bool at = pos_ == cls_start || (qual_from && pos_ >= qual_from && pos_ < cls_start);
-        int want = param_count_at(name_end);
+        int want = param_count_at(list_at);
         Vec<Type*> pts;
         if (at && want > 0) {
-            pos_ = name_end + 1;
+            pos_ = list_at + 1;
             push_scope();
             for (int i = 0; i < want; ++i) {
                 DeclSpec pds = decl_spec();
@@ -1525,7 +1532,7 @@ bool Parser::member_specialization(Type* in_class) {
         Vec<TArg> args;
         int best = 0;
         auto quals_at = [&](usize lp) { return ref_qual_at(lp) * 2 + (toks_[closer(lp) + 1].kind == Tok::KwConst); };
-        int want_q = cands.size() > 1 ? quals_at(name_end) : 0;
+        int want_q = cands.size() > 1 ? quals_at(list_at) : 0;
         for (TemplateDef* m : cands) {
             if (cands.size() > 1) {
                 usize q = m->pos;
@@ -11060,7 +11067,7 @@ void Parser::partial_body(TemplateDef* td, TemplateDef* ps, const Vec<TArg>& out
 
 void Parser::declare_pack_elem(u32 sym, Type* el) {
     if (el->nt_obj) declare(sym, EntryKind::Var, el->nt_obj, el->nt_ref, {});
-    else if (el->nt_fn) declare(sym, EntryKind::Func, el->nt_fn, 0, {});
+    else if (el->nt_fn) declare(sym, EntryKind::Func, el->nt_fn, in_runtime() ? 0 : el->nt_ref ? fn_nttp_ref : fn_nttp_ptr, {});
     else if (el->ntv) declare(sym, EntryKind::EnumConst, vph_entry_p(el->vph, el->base), el->count, {});
     else if (el->kind == TypeKind::Void && el->tmpl) declare(sym, EntryKind::Template, el->tmpl, 0, {});
     else declare(sym, EntryKind::Type, el, 0, {});
