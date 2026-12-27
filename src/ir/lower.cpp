@@ -2953,7 +2953,9 @@ class Lowerer {
             }
             case ExprKind::LogAnd:
             case ExprKind::LogOr:
-            case ExprKind::Cond: return conditional_value(e);
+            case ExprKind::Cond:
+                if (i64 v; e->b->kind == ExprKind::Int && e->c->kind == ExprKind::Int && literal(e->a, &v)) return value(v ? e->b : e->c);
+                return conditional_value(e);
             case ExprKind::Assign: {
                 if (e->b->kind == ExprKind::InitList) {
                     Inst* dst = addr(e->a);
@@ -3314,6 +3316,17 @@ class Lowerer {
             if (!scalar_temporaries_only(x)) return false;
         return scalar_temporaries_only(e->a) && (e->kind == ExprKind::Call || scalar_temporaries_only(e->b))
             && scalar_temporaries_only(e->third());
+    }
+
+    // The value of a literal test: an intrinsic macro can select its immediate with one.
+    static bool literal(const Expr* e, i64* v) {
+        if (e->kind == ExprKind::Int) return *v = e->ival, true;
+        if (e->kind == ExprKind::Cast && !e->ty->is_float()) return literal(e->a, v) && (e->ty->kind != TypeKind::Bool || (*v = *v != 0, true));
+        i64 a, b;
+        if (e->kind == ExprKind::Not && literal(e->a, &a)) return *v = !a, true;
+        if ((e->kind == ExprKind::Ne || e->kind == ExprKind::Eq) && literal(e->a, &a) && literal(e->b, &b))
+            return *v = (a == b) == (e->kind == ExprKind::Eq), true;
+        return false;
     }
 
     Inst* conditional_value(Expr* e) {
