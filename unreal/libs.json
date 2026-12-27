@@ -1,0 +1,18 @@
+{
+	"libBLAKE3.a": {
+		"root": "ThirdParty/BLAKE3/1.3.1/c",
+		"sources": ["blake3.c", "blake3_dispatch.c", "blake3_portable.c", "blake3_sse2.c", "blake3_sse41.c", "blake3_avx2.c", "blake3_avx512.c"],
+		"flags": ["-std=gnu11"]
+	},
+	"libz.a": {
+		"root": "ThirdParty/zlib/1.3",
+		"sources": ["*.c"],
+		"flags": ["-std=gnu11"]
+	},
+	"liboo2corelinux64.a": {
+		"root": "Runtime/OodleDataCompression/Sdks/2.9.16/src",
+		"zip": "oodle2_src_for_unreal_data_2.9.16.zip",
+		"sources": ["oodle2/core/*.cpp", "oodle2/base/*.cpp"],
+		"flags": ["-DOODLE_BUILDING_LIB", "-I{root}/oodle2/core/public", "-I{root}/oodle2/core", "-I{root}/oodle2/base", "-I{root}/oodle2"]
+	}
+}
