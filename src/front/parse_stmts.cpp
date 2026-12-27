@@ -2915,7 +2915,7 @@ bool Parser::starts_decl() {
         return true;
     if (spec && !cxx() && (is_ident(S__BitInt) || is_ident(S__Atomic) || is_ident(S_alignas) || is_ident(S__Alignas)))
         return true;
-    if (spec && cxx() && is_ident(S_decltype) && peek(1).kind == Tok::LParen) {
+    if (spec && cxx() && (is_ident(S_decltype) || is_ident(S___underlying_type)) && peek(1).kind == Tok::LParen) {
         usize k = paren_close(1) + 1;
         for (bool named = false;;) {
             if (peek(k).kind == Tok::ColonColon && peek(k + 1).kind == Tok::Ident) {

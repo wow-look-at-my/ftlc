@@ -9,6 +9,14 @@
 		"sources": ["*.c"],
 		"flags": ["-std=gnu11"]
 	},
+	"libjemalloc_pic.a": {
+		"root": "ThirdParty/jemalloc/build",
+		"tar": "jemalloc-3.6.0.tar.bz2",
+		"top": "jemalloc-3.6.0",
+		"sources": ["src/*.c"],
+		"exclude": ["src/zone.c"],
+		"flags": ["-std=gnu11", "-D_GNU_SOURCE", "-D_REENTRANT", "-I{config}/jemalloc", "-I{root}/include"]
+	},
 	"liboo2corelinux64.a": {
 		"root": "Runtime/OodleDataCompression/Sdks/2.9.16/src",
 		"zip": "oodle2_src_for_unreal_data_2.9.16.zip",

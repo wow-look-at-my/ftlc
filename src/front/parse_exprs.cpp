@@ -428,6 +428,12 @@ bool Parser::arm_converts_to_class(Expr* x, Type* ct) {
         && arm_converts_to_class(x, ib);
 }
 
+// [expr.cond]: between a class and its base, only the conversion to the base counts.
+bool Parser::arm_matches_class(Expr* x, Type* ct) {
+    if (x->ty->is_struct() && ct->is_struct() && x->ty->sd != ct->sd && is_base_of(x->ty, ct, nullptr)) return false;
+    return arm_converts_to_class(x, ct);
+}
+
 Expr* Parser::conditional() {
     Expr* c = binary_expr(0);
     if (!is(Tok::Question)) return c;
@@ -847,12 +853,12 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
         && a->ty->kind != TypeKind::Void && b->ty->kind != TypeKind::Void) {
         if (a->ty->is_class() && b->ty->is_class())
             instantiate_conversion(a->ty, b->ty), instantiate_conversion(b->ty, a->ty);
-        if ((soft_depth > 0 || !in_runtime()) && a->ty->is_class() && b->ty->is_class() && arm_converts_to_class(a, b->ty)
-            && arm_converts_to_class(b, a->ty))
+        if ((soft_depth > 0 || !in_runtime()) && a->ty->is_class() && b->ty->is_class() && arm_matches_class(a, b->ty)
+            && arm_matches_class(b, a->ty))
             fatal(c->loc, "operands to '?:' convert to each other's types '{}' and '{}'", Types::display(a->ty),
                   Types::display(b->ty));
         for (Type* ct : {a->ty, b->ty}) {
-            if (!ct->is_class() || !arm_converts_to_class(ct == a->ty ? b : a, ct)) continue;
+            if (!ct->is_class() || !arm_matches_class(ct == a->ty ? b : a, ct)) continue;
             Var* tv = prvalue_temp(ct, c->loc);
             Vec<Expr*> aa{a}, ba{b};
             Expr* ca = a->ty->sd == ct->sd ? elide_into(var_ref(tv, c->loc), a) : nullptr;

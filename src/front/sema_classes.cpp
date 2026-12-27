@@ -2673,7 +2673,7 @@ Type* Parser::class_body(Type* st, u32 name) {
         }
         bool is_dtor = is(Tok::Tilde);
         usize ck = 1;
-        if (cxx() && peek().kind == Tok::Ident && peek().sym == ctor_name && peek(1).kind == Tok::Lt && sd->tmpl) {
+        if (cxx() && peek().kind == Tok::Ident && peek().sym == ctor_name && peek(1).kind == Tok::Lt && (sd->tmpl || sd->ctor_name)) {
             usize sv = pos_;
             next();
             skip_angles();
@@ -2687,7 +2687,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                             && peek(ck + 1).kind != Tok::AmpAmp && !is_friend))) {
             if (is_dtor) next();
             next();
-            if (is(Tok::Lt) && sd->tmpl) skip_angles();
+            if (is(Tok::Lt) && (sd->tmpl || sd->ctor_name)) skip_angles();
             Vec<Var*> params;
             SrcLoc at = peek().loc();
             Type* fty = declarator(void_type, nullptr, &params);
@@ -3310,6 +3310,21 @@ Type* Parser::class_body(Type* st, u32 name) {
                             || (ft->is_scalar() && init->kind == ExprKind::InitList && !g->is_const))
                     ? check_init(ft, init)
                     : nullptr;
+                if (init && dyn && !checked && (is_constexpr || ds.is_constexpr) && ft->is_aggregate()) {
+                    fn_ = global_init_func();
+                    checked = check_init(ft, init);
+                    fn_ = sv_fn;
+                    if (!constant_init(checked)) {
+                        Vec<u8> img;
+                        Vec<Var::Reloc> relocs;
+                        if (!const_eval_data(checked, ft, img, &relocs)) constexpr_failed(fname, dloc);
+                        g->data = std::move(img);
+                        g->relocs = std::move(relocs);
+                        g->has_init = g->const_agg = true;
+                        add_static();
+                        continue;
+                    }
+                }
                 if (checked && !constant_init(checked)) {
                     Expr* c = checked;
                     Vec<u8> img;

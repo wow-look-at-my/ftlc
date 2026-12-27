@@ -4911,6 +4911,7 @@ class Parser {
     }
     static bool lvalue_behind_comma(const Expr* e);
     bool arm_converts_to_class(Expr* x, Type* ct);
+    bool arm_matches_class(Expr* x, Type* ct);
     static bool both_xvalues(const Expr* a, const Expr* b) {
         return (a->xvalue || comma_last(a)->xvalue) && (b->xvalue || comma_last(b)->xvalue);
     }

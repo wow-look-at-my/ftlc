@@ -1725,18 +1725,20 @@ void Parser::specialization() {
 void Parser::skip_class_qualifier() {
     class_qual_ns_ = -1;
     class_qual_tmpl_ = nullptr;
-    if (!(is(Tok::KwStruct) || is(Tok::KwClass)) || peek(1).kind != Tok::Ident || peek(2).kind != Tok::ColonColon)
+    bool lead = peek(1).kind == Tok::ColonColon;
+    if (!(is(Tok::KwStruct) || is(Tok::KwClass)) || peek(1 + lead).kind != Tok::Ident
+        || (!lead && peek(2).kind != Tok::ColonColon))
         return;
     usize qe;
-    class_qual_ns_ = qual_chain(1, &qe);
-    usize k = past_qualifier_ids(pos_ + 1);
+    class_qual_ns_ = lead && peek(3).kind != Tok::ColonColon ? 0 : qual_chain(1, &qe);
+    usize k = past_qualifier_ids(pos_ + 1 + lead);
     Tok nx = toks_[k + 1].kind;
     bool body = nx == Tok::LBrace || (nx == Tok::Colon && toks_[k + 2].kind != Tok::Colon)
         || (nx == Tok::Ident && (toks_[k + 1].sym == S_final));
     if (toks_[k].kind != Tok::Ident || (nx != Tok::Lt && !body)) return;
     Type* c = nullptr;
-    for (usize j = pos_ + 1; class_qual_ns_ < 0 && j + 1 < k; j += 2) {
-        const Entry* e = j == pos_ + 1 ? lookup(toks_[j].sym) : nullptr;
+    for (usize j = pos_ + 1 + lead; class_qual_ns_ < 0 && j + 1 < k; j += 2) {
+        const Entry* e = j == pos_ + 1 + lead ? lookup(toks_[j].sym) : nullptr;
         c = c ? c->sd->nested_named(toks_[j].sym) : e && e->kind == EntryKind::Type ? static_cast<Type*>(e->p) : nullptr;
         if (!c || !c->is_struct()) break;
     }
