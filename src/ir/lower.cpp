@@ -2135,7 +2135,24 @@ class Lowerer {
         if (n.size() < 15 || n[0] != '_' || (n[14] != 'v' && n[14] != 'y' && n[14] != 'z')
             || !n.starts_with("__builtin_ftl_"))
             return nullptr;
+        // A macro of the program can select the immediate with a conditional, and the parser leaves that unfolded.
+        auto literal = [](this auto& self, const Expr* x) -> std::optional<i64> {
+            if (x->kind == ExprKind::Int) return x->ival;
+            if (x->kind != ExprKind::Cast && x->kind != ExprKind::Cond && x->kind != ExprKind::Shl && x->kind != ExprKind::BitOr)
+                return {};
+            auto a = self(x->a);
+            if (!a || !x->ty->is_integer()) return {};
+            if (x->kind == ExprKind::Cond) return self(*a ? x->b : x->c);
+            if (x->kind != ExprKind::Cast) {
+                auto b = self(x->b);
+                return !b ? b : x->kind == ExprKind::BitOr ? *a | *b : i64(u64(*a) << (*b & 63));
+            }
+            if (x->ty->kind == TypeKind::Bool) return *a != 0;
+            u32 s = 64 - 8 * u32(min<i64>(x->ty->size, 8));
+            return x->ty->is_unsigned() ? i64(u64(*a) << s >> s) : i64(u64(*a) << s) >> s;
+        };
         auto constant = [&](Expr* a) {
+            if (auto v = literal(a)) return *v;
             Inst* c = value(a);
             if (!c->is_const())
                 fatal(e->loc, "the intrinsic's immediate argument (a predicate, shift, selector or scale) must be an "
@@ -2953,9 +2970,7 @@ class Lowerer {
             }
             case ExprKind::LogAnd:
             case ExprKind::LogOr:
-            case ExprKind::Cond:
-                if (i64 v; e->b->kind == ExprKind::Int && e->c->kind == ExprKind::Int && literal(e->a, &v)) return value(v ? e->b : e->c);
-                return conditional_value(e);
+            case ExprKind::Cond: return conditional_value(e);
             case ExprKind::Assign: {
                 if (e->b->kind == ExprKind::InitList) {
                     Inst* dst = addr(e->a);
@@ -3316,16 +3331,6 @@ class Lowerer {
             if (!scalar_temporaries_only(x)) return false;
         return scalar_temporaries_only(e->a) && (e->kind == ExprKind::Call || scalar_temporaries_only(e->b))
             && scalar_temporaries_only(e->third());
-    }
-
-    // The value of a literal test: an intrinsic macro can select its immediate with one.
-    static bool literal(const Expr* e, i64* v) {
-        if (e->kind == ExprKind::Int) return *v = e->ival, true;
-        if (e->kind == ExprKind::Cast && !e->ty->is_float()) return literal(e->a, v) && (e->ty->kind != TypeKind::Bool || (*v = *v != 0, true));
-        i64 a, b;
-        if ((e->kind == ExprKind::Ne || e->kind == ExprKind::Eq) && literal(e->a, &a) && literal(e->b, &b))
-            return *v = (a == b) == (e->kind == ExprKind::Eq), true;
-        return false;
     }
 
     Inst* conditional_value(Expr* e) {
