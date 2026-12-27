@@ -733,8 +733,8 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         lib_set = cxx() && td->runtime && !in_runtime() && !cur_ns_ && !in_user_std_;
     }
     // Another entry of the name can hold the declaration: a unit that declares an overloaded template first makes its own.
-    if (cxx() && tu_main_lines_ && !decl_internal_ && !in_runtime() && depth() == 0 && name < table_.size()
-        && interner().name(name).starts_with("operator"))
+    if (cxx() && !decl_internal_ && !in_runtime() && depth() == 0 && name < table_.size() && table_[name].size() > 1
+        && (!used_decl_funcs_.empty() || (tu_main_lines_ && interner().name(name).starts_with("operator"))))
         for (const Entry& o : table_[name])
             if (&o != e && o.ns == cur_ns_ && o.depth == 0 && !o.rt)
                 for (Func* g = o.kind == EntryKind::Func ? static_cast<Func*>(o.p)
