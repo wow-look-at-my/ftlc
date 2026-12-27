@@ -259,6 +259,8 @@ struct TemplateDef : TemplateDecl {
     };
     LazyStringMap<SubstMemo> subst_memo;
     UnorderedMap<String, Vec<TArg>> dflt_memo;
+    // The number of the `explicit` reading that the memos belong to.
+    u32 memo_epoch = 0;
     struct SatMemo {
         bool ok;
         u8 why_kind;
@@ -3105,6 +3107,24 @@ class Parser {
     UnorderedMap<u64, CNode> c_nodes_;
     Vec<Pair<Var*, Type*>> c_viewed_;
     bool c_unit_ready_ = false;
+    struct ExplicitReading {
+        u32 unit, read;
+        Vec<Pair<Func*, bool>> fns;
+    };
+    UnorderedMap<StructDef*, Vec<ExplicitReading>> explicit_readings_;
+    usize explicit_at_ = SIZE_MAX;
+    u32 explicit_epoch_ = 0;
+    void set_explicit(Func* f, bool on);
+    void fresh_memos(TemplateDef* td) {
+        if (exchange(td->memo_epoch, explicit_epoch_) == explicit_epoch_) [[likely]]
+            return;
+        td->converts_memo.clear(), td->sat_memo = {}, td->subst_memo = {}, td->dflt_memo.clear();
+    }
+    bool explicit_reading(Type* c, usize at);
+    void explicit_unit_begin();
+    UnorderedMap<u32, usize> unit_classes_;
+    bool unit_classes_ready_ = false;
+    bool unit_redefines(u32 key, const StructDef* sd);
     bool c_same_text(usize a, usize b, usize n) const;
     void c_unit_begin();
     void c_unit_scan();

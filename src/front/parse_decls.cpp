@@ -1515,15 +1515,23 @@ Type* Parser::struct_spec() {
         again.kind = EntryKind::Type, again.p = slot;
         note_meaning(name, again, loc);
     }
-    if (cxx() && slot && !anon && depth() == 0 && class_body_depth_ == 0 && !nested_outer_ && is(Tok::LBrace)
+    if (cxx() && slot && !anon && depth() == 0 && class_body_depth_ == 0 && !nested_outer_
+        && (is(Tok::LBrace) || (is(Tok::Colon) && peek(1).kind != Tok::Colon))
         && slot->is_struct() && slot->sd->complete && slot->sd->def_pos >= user_start_ && slot->sd->def_unit != tu_count_
         && !(tu_main_lines_ && in_tu_main(loc))) {
         if (in_header_unnamed()) slot = nullptr;
-        else if (usize k = tu_first_difference(slot->sd->def_pos, pos_); k != SIZE_MAX) {
+        else if (usize k = tu_first_difference(slot->sd->def_pos, pos_); k == SIZE_MAX) {
+        } else if (explicit_reading(slot, pos_)) {
+            explicit_at_ = pos_;
+        } else {
             odr_differs(slot->sd->def_pos, k, name, loc);
             slot = nullptr;
         }
     }
+    if (view_filter_ && slot && cxx() && !anon && depth() == 0 && class_body_depth_ == 0 && !nested_outer_ && !in_runtime() && !is(Tok::LBrace)
+        && !is(Tok::Colon) && slot->is_struct() && slot->sd->complete && !slot->sd->tmpl && slot->sd->def_pos >= user_start_
+        && slot->sd->def_unit != tu_count_ && pos_ >= tu_start_ && unit_redefines(key, slot->sd))
+        slot = nullptr;
     if (view_filter_ && slot && cxx() && !anon && depth() == 0 && class_body_depth_ == 0 && !in_runtime())
         tu_view_decls_[slot].push_back({static_cast<u32>(tu_count_), read_of_line(loc.line)});
     CVariant* c_type = nullptr;
@@ -6700,6 +6708,7 @@ void Parser::skip_class_body() {
 bool Parser::class_redefined(Type* st, SrcLoc loc) {
     StructDef* sd = st->sd;
     if (sd->def_pos == pos_) return false;
+    if (explicit_at_ == pos_) return final_pending_ = false, skip_class_body(), true;
     if ((sd->def_unit == tu_count_ && (cxx() || c_before_c23)) || tu_first_difference(sd->def_pos, pos_) != SIZE_MAX) {
         usize at = sd->def_pos;
         for (usize k = at; k-- > 0 && k + 16 > sd->def_pos;)

@@ -4751,6 +4751,7 @@ bool Parser::ruled_out(TemplateDef* td, const Vec<Expr*>& args) {
 }
 
 bool Parser::converts_memoized(TemplateDef* td, usize i, Expr* a, Type* p) {
+    fresh_memos(td);
     Type* t = unref(a->ty);
     Type* up = unref(p);
     auto unstable = [](Type* c) { return !c->sd || c->sd->lazy || !c->sd->complete; };
@@ -4991,7 +4992,7 @@ const MethodIndex* Parser::conversion_bits(StructDef* sd) {
     };
     static const u32 conv = interner().intern("operator ");
     MethodIndex* ix = method_index(sd);
-    ix->closed = !(sd->inherit_ctors && sd->inherit_ctors->sd != sd) && sd->inherit_more.empty()
+    ix->closed = !explicit_readings_.contains(sd) && !(sd->inherit_ctors && sd->inherit_ctors->sd != sd) && sd->inherit_more.empty()
         && none_of(ts, [](const TemplateDef* td) { return td->is_ctor && !td->always_explicit; })
         && none_of(methods_named(sd, sd->name), converting);
     ix->own_conversions = !ix->conversions.empty() || (!ts.empty() && !member_templates_named(sd, conv).empty());

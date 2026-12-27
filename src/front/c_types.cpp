@@ -301,7 +301,119 @@ void Parser::c_view_type(Var* g, Type* ty) {
     g->ty = ty;
 }
 
+void Parser::set_explicit(Func* f, bool on) {
+    if (exchange(f->is_explicit, on) == on) return;
+    ++explicit_epoch_;
+    pick_memo_.clear(), probe_memo_.clear(), concept_cache_.clear(), trial_memo_.clear(), literal_mismatch_memo_.clear();
+}
+
+// Two readings of a C++ class that differ only in `explicit` give one class. Each unit has its own reading.
+bool Parser::explicit_reading(Type* c, usize at) {
+    StructDef* sd = c->sd;
+    if (!view_filter_ || sd->tmpl || !sd->def_pos || sd->def_pos < user_start_) return false;
+    Vec<Pair<usize, bool>> found;
+    auto extra = [&](usize k) {
+        return toks_[k].kind == Tok::Ident && toks_[k].sym == S_explicit && toks_[k + 1].kind != Tok::LParen;
+    };
+    usize i = sd->def_pos, j = at;
+    for (usize depth = 0;; ++i, ++j) {
+        if (toks_[i].kind == Tok::Eof || toks_[j].kind == Tok::Eof) return false;
+        if (extra(i) != extra(j)) {
+            bool first = extra(i);
+            first ? ++i : ++j;
+            found.push_back({i, first});
+        }
+        if (!c_same_text(i, j, 1)) return false;
+        if (toks_[i].kind == Tok::LBrace) ++depth;
+        if (toks_[i].kind == Tok::RBrace && --depth == 0) break;
+    }
+    if (found.empty()) return false;
+    Vec<Pair<Func*, bool>> fns;
+    for (auto [k, first] : found) {
+        Func* fn = nullptr;
+        for (usize e = k, depth = 0; !fn && e < i; ++e) {
+            for (Func* m : sd->methods)
+                if (m->loc.line == toks_[e].line && m->loc.col == toks_[e].col && (m->is_ctor || conversion_fn(m))) fn = m;
+            Tok t = toks_[e].kind;
+            if (depth == 0 && (t == Tok::Semi || t == Tok::LBrace || t == Tok::Colon)) break;
+            depth += (t == Tok::LParen) - (t == Tok::RParen);
+        }
+        if (!fn) return false;
+        fns.push_back({fn, first});
+    }
+    ExplicitReading own{u32(sd->def_unit), read_of_line(toks_[sd->def_pos].line), {}}, here{u32(tu_count_), read_of_line(toks_[at].line), {}};
+    for (auto [f, first] : fns) own.fns.push_back({f, first}), here.fns.push_back({f, !first}), set_explicit(f, !first);
+    auto& all = explicit_readings_[sd];
+    if (all.empty()) {
+        all.push_back(std::move(own));
+        sd->method_index = nullptr;
+        for (Func* f : prog_.funcs)
+            if (f->first_class && f->first_class->sd == sd) f->first_class = nullptr;
+    }
+    // The first reading lists every constructor that varies.
+    for (auto [f, first] : fns)
+        if (none_of(all[0].fns, [&](const auto& p) { return p.first == f; })) all[0].fns.push_back({f, first});
+    all.push_back(std::move(here));
+    forget_all_lookups();
+    return true;
+}
+
+void Parser::explicit_unit_begin() {
+    if (explicit_readings_.empty() || !parse_setup.exact_reads || tu_count_ >= parse_setup.exact_reads->size()) return;
+    for (auto& [sd, all] : explicit_readings_)
+        for (const ExplicitReading& r : all)
+            if (r.read && reads_have((*parse_setup.exact_reads)[tu_count_], r.read)) {
+                for (auto [f, first] : all[0].fns)
+                    if (none_of(r.fns, [&](const auto& p) { return p.first == f; })) set_explicit(f, first);
+                for (auto [f, is] : r.fns) set_explicit(f, is);
+                break;
+            }
+}
+
+// True when this unit defines the class with another text further on, so a name of it means a new class.
+bool Parser::unit_redefines(u32 key, const StructDef* sd) {
+    if (!unit_classes_ready_) {
+        unit_classes_ready_ = true, unit_classes_.clear();
+        Vec<Pair<usize, String>> spaces;
+        for (usize k = tu_start_; toks_[k].kind != Tok::Eof && !(toks_[k].kind == Tok::Ident && toks_[k].sym == sym_tu_end_); ++k) {
+            const Token& t = toks_[k];
+            while (!spaces.empty() && k >= spaces.back().first) spaces.pop_back();
+            String in = spaces.empty() ? String() : spaces.back().second;
+            if (t.kind == Tok::KwNamespace) {
+                usize n = k + 1;
+                for (; toks_[n].kind == Tok::Ident || toks_[n].kind == Tok::ColonColon; ++n)
+                    if (toks_[n].kind == Tok::Ident) in += String(interner().name(toks_[n].sym)) + "::";
+                if (toks_[n].kind == Tok::LBrace && n > k + 1) spaces.push_back({closer(n), std::move(in)}), k = n;
+            } else if (t.kind == Tok::KwExtern && toks_[k + 1].kind == Tok::StrLit && toks_[k + 2].kind == Tok::LBrace) {
+                spaces.push_back({closer(k + 2), std::move(in)}), k += 2;
+            } else if (t.kind == Tok::KwStruct || t.kind == Tok::KwClass || (t.kind == Tok::Ident && t.sym == S_union)) {
+                usize n = k + 1;
+                if (toks_[n].kind != Tok::Ident) continue;
+                u32 name = toks_[n++].sym;
+                if (toks_[n].kind == Tok::Ident && toks_[n].sym == S_final) ++n;
+                if (toks_[n].kind != Tok::LBrace && (toks_[n].kind != Tok::Colon || toks_[n + 1].kind == Tok::Colon)) continue;
+                unit_classes_[interner().intern(in + String(interner().name(name)))] = n;
+            } else if (t.kind == Tok::LBrace) {
+                k = closer(k);
+            }
+        }
+    }
+    auto it = unit_classes_.find(key);
+    if (it == unit_classes_.end() || it->second < pos_ || tu_first_difference(sd->def_pos, it->second) == SIZE_MAX) return false;
+    // `explicit` alone does not make another class.
+    usize i = sd->def_pos, j = it->second;
+    for (usize depth = 0;; ++i, ++j) {
+        while (toks_[i].kind == Tok::Ident && toks_[i].sym == S_explicit) ++i;
+        while (toks_[j].kind == Tok::Ident && toks_[j].sym == S_explicit) ++j;
+        if (toks_[i].kind == Tok::Eof || !c_same_text(i, j, 1)) return true;
+        if (toks_[i].kind == Tok::LBrace) ++depth;
+        if (toks_[i].kind == Tok::RBrace && --depth == 0) return false;
+    }
+}
+
 void Parser::c_unit_begin() {
+    unit_classes_ready_ = false;
+    explicit_unit_begin();
     for (usize k = c_viewed_.size(); k-- > 0;)
         if (auto [g, own] = c_viewed_[k]; tu_defs_.contains(g)) g->ty = own;
     c_viewed_.clear();

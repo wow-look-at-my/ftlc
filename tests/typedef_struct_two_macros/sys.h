@@ -16,6 +16,7 @@ typedef void* (*Alloc)(Mem m, long n);
 struct MemRec_ {
 	void* user;
 	Alloc alloc;
+	Alloc grow;
 };
 typedef struct StreamRec_ { Mem mem; long pos; sys_int unit; } StreamRec;
 int mem_use(Mem m);

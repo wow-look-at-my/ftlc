@@ -4784,6 +4784,7 @@ bool Parser::has_bases(const Type* c) {
 }
 
 bool Parser::default_targ_memoized(TemplateDef* td, const Vec<TArg>& given, usize i, TArg& got, char tag) {
+    fresh_memos(td);
     StringView k = subst_memo_key(td, given, i, tag);
     if (auto it = td->subst_memo.find(k); it != td->subst_memo.end()) return (got = it->second.arg), it->second.ok;
     String key(k);
@@ -5052,6 +5053,7 @@ Type* Parser::instantiate_class(TemplateDef* td, Vec<TArg> args) {
         return t;
     }
     if (args.size() < td->params.size()) {
+        fresh_memos(td);
         String dk = !ttp_lists_.empty() && targ_name_at_ && pos_ == targ_end_ ? String{} : class_dflt_key(td, args);
         if (auto dm = dk.empty() ? td->dflt_memo.end() : td->dflt_memo.find(dk); dm != td->dflt_memo.end()) {
             args = dm->second;
@@ -8207,6 +8209,7 @@ bool Parser::check_constraints_impl(TemplateDef* td, const Vec<TArg>& args, Dedu
     };
     String key;
     bool keep = sat_memo_key(args, key);
+    fresh_memos(td);
     if (keep)
         if (auto it = td->sat_memo.find(key); it != td->sat_memo.end()) {
             TemplateDef::SatMemo m = it->second;
