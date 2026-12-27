@@ -1626,6 +1626,7 @@ void Parser::specialization() {
             if (!nt || !nt->is_class())
                 fatal(peek(1).loc(), "no member class '{}'", interner().name(peek(1).sym));
             pos_ += 2;
+            nested_pending_.erase(nt);
             StructDef* old = nt->sd;
             nt->size = 0, nt->align = 1;
             nt->sd = arena().make<StructDef>();
@@ -2234,7 +2235,7 @@ void Parser::template_decl(TemplateDef* pre) {
                         for (auto& [sym, t] : nested_def_owner(inst, td)->sd->nested)
                             if (sym == td->name && t->is_struct() && t->sd && !t->sd->complete && !t->sd->lazy) {
                                 t->sd->lazy = true;
-                                nested_pending_[t] = {inst, td};
+                                nested_pending_[t] = {.inst = inst, .def = td};
                             }
                 return;
             }
@@ -5948,15 +5949,105 @@ void Parser::instance_body(TemplateDef* td, TemplateDef* ps, Type* st) {
 
 void Parser::class_instance_body(TemplateDef* td, Type* st) {
     instance_body(td, nullptr, st);
-    for (TemplateDef* def : td->nested_defs)
-        if (def->outer) define_member_class_template(st, def);
-        else for (auto& [sym, t] : nested_def_owner(st, def)->sd->nested)
+    attach_nested_defs(st);
+}
+
+// Gives the member classes of an instance (or of its member class 'only') their out-of-class definitions.
+void Parser::attach_nested_defs(Type* inst, Type* only) {
+    for (TemplateDef* def : inst->sd->tmpl->nested_defs) {
+        if (def->outer) {
+            if (!only) define_member_class_template(inst, def);
+            continue;
+        }
+        Type* owner = nested_def_owner(inst, def);
+        if (only && owner != only) continue;
+        for (auto& [sym, t] : owner->sd->nested)
             if (sym != def->name || !primary_args_written(def)) continue;
-            else if (t->is_enum) define_nested_class(st, def);
+            else if (t->is_enum) define_nested_class(inst, def);
             else if (t->is_struct() && t->sd && !t->sd->complete && !t->sd->lazy) {
                 t->sd->lazy = true;
-                nested_pending_[t] = {st, def};
+                nested_pending_[t] = {.inst = inst, .def = def};
             }
+    }
+}
+
+// Skips the body of a member class of a class template instance: complete_lazy defines the class when it is needed.
+bool Parser::defer_nested_class(Type* st, u32 packed) {
+    if (st->sd->complete || st->sd->lazy) return false;
+    usize at = pos_;
+    bool fin = final_pending_;
+    skip_to_class_body(nullptr);
+    if (!is(Tok::LBrace) || toks_[closer(pos_) + 1].kind != Tok::Semi) return pos_ = at, false;
+    skip_braces();
+    final_pending_ = false;
+    st->sd->lazy = true;
+    nested_pending_[st] = {.inst = st->sd->outer, .pos = u32(at), .packed = packed, .is_final = fin};
+    return true;
+}
+
+void Parser::define_deferred_nested(Type* t, const NestedPending& p) {
+    if (++class_inst_depth_ > max_inst_depth) inst_depth_exceeded("class", interner().name(t->sd->name));
+    class_inst_at_.resize(class_inst_depth_ - 1);
+    class_inst_at_.push_back({t, pos_, fn_});
+    t->sd->lazy = false;
+    if (soft_depth == 0) {
+        deferred_nested_body(t, p);
+    } else {
+        Type before = *t;
+        StructDef sd_before = *t->sd;
+        jmp_buf here, *saved = soft_jmp;
+        soft_jmp = &here;
+        if (setjmp(here) != 0) {
+            soft_jmp = saved;
+            Type *quals = t->quals, *pc = t->ptr_cache;
+            *t = before, *t->sd = sd_before;
+            t->quals = quals, t->ptr_cache = pc;
+            t->sd->lazy = true;
+            nested_pending_[t] = p;
+            if (t->quals) Types::sync_quals(t);
+            longjmp(*soft_jmp, 1);
+        }
+        deferred_nested_body(t, p);
+        soft_jmp = saved;
+    }
+    --class_inst_depth_;
+}
+
+void Parser::deferred_nested_body(Type* t, const NestedPending& p) {
+    Type* outer = p.inst;
+    SavedState s = enter_template(t->sd->ns);
+    cur_class_ = nullptr;
+    this_var_ = nullptr;
+    enter_class_scope(outer);
+    push_scope();
+    for (Type* o = outer; o && o->is_struct(); o = o->sd->outer) {
+        const TemplateDef* d = o->sd->partial ? o->sd->partial : o->sd->tmpl ? o->sd->tmpl->def : nullptr;
+        if (d && d->outer && o->sd->tmpl->owner) bind_params(d->outer->params, o->sd->tmpl->owner->sd->bindings);
+    }
+    pos_ = p.pos;
+    packed_body_ = p.packed, final_pending_ = p.is_final;
+    bool sv_s = exchange(sfinae_, false), sv_f = sfinae_fail_, sv_pat = exchange(in_pattern_, false);
+    class_body(t, t->sd->name);
+    sfinae_ = sv_s, sfinae_fail_ = sv_f, in_pattern_ = sv_pat;
+    pop_scope();
+    pop_scope();
+    restore(s);
+    for (Type* o = outer; o && o->is_struct(); o = o->sd->outer) {
+        TemplateDef* td = o->sd->tmpl;
+        if (!td) continue;
+        attach_nested_defs(o, t);
+        if (!td->members.empty()) define_static_members(o, nullptr, t);
+        if (td->owner && td->owner->is_struct() && td->owner->sd->tmpl
+            && (!td->owner->sd->tmpl->members.empty() || td->owner->sd->tmpl->owner))
+            define_member_template_statics(o, t);
+    }
+}
+
+void Parser::complete_member_classes(Type* cls) {
+    if (!cls->is_struct() || !cls->sd) return;
+    for (usize i = 0; i < cls->sd->nested.size(); ++i)
+        if (Type* t = cls->sd->nested[i].second; t->is_struct() && t->sd && t->sd->outer == cls)
+            complete_lazy(t), complete_member_classes(t);
 }
 
 void Parser::define_member_class_template(Type* cls, TemplateDef* def) {
@@ -6021,9 +6112,11 @@ bool Parser::complete_nested(const Type* t) {
     if (nested_pending_.empty()) return false;
     auto it = nested_pending_.find(const_cast<Type*>(t));
     if (it == nested_pending_.end()) return false;
-    auto [inst, def] = it->second;
+    Type* cls = it->first;
+    NestedPending p = it->second;
     nested_pending_.erase(it);
-    define_nested_class(inst, def);
+    if (p.def) define_nested_class(p.inst, p.def);
+    else define_deferred_nested(cls, p);
     return true;
 }
 
@@ -9043,7 +9136,7 @@ bool Parser::attach_nested_out_of_line(Func* f, Type* inst, const Vec<u32>& path
     return false;
 }
 
-void Parser::define_member_template_statics(Type* inst) {
+void Parser::define_member_template_statics(Type* inst, const Type* in_member) {
     TemplateDef* mt = inst->sd->tmpl;
     Type* owner = mt->owner;
     TemplateDef* ct = owner->sd->tmpl;
@@ -9062,6 +9155,7 @@ void Parser::define_member_template_statics(Type* inst) {
             continue;
         usize j = angle_end(k + 2) + 1;
         Type* holder = member_class_at(inst, &j);
+        if (in_member && holder != in_member) continue;
         Var* g = nullptr;
         for (auto& [sym, v] : holder ? holder->sd->statics : Vec<Pair<u32, Var*>>{})
             if (sym == m->name) g = v;
@@ -10863,7 +10957,7 @@ void Parser::partial_body(TemplateDef* td, TemplateDef* ps, const Vec<TArg>& out
             for (auto& [sym, nt] : sd->nested)
                 if (sym == def->name && nt->is_struct() && nt->sd && !nt->sd->complete && !nt->sd->lazy) {
                     nt->sd->lazy = true;
-                    nested_pending_[nt] = {t, def};
+                    nested_pending_[nt] = {.inst = t, .def = def};
                 }
 }
 

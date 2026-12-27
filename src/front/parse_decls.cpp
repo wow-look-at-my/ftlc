@@ -1393,6 +1393,7 @@ bool Parser::elaborated_template_id(usize k) const {
 }
 
 Type* Parser::struct_spec() {
+    bool defer = exchange(defer_nested_, false);
     bool is_union = is_ident(S_union);
     u32 pragma_pack = peek().suffix;
     SrcLoc loc = next().loc();
@@ -1414,6 +1415,7 @@ Type* Parser::struct_spec() {
                 Type* in = cls->is_struct() && cls->sd ? cls->sd->nested_named(peek(1).sym) : nullptr;
                 if (!in || !in->is_struct() || !in->sd) fatal(peek(1).loc(), "no member class of that name");
                 if (in->sd->complete) fatal(peek(1).loc(), "redefinition of '{}'", Types::str(in));
+                nested_pending_.erase(in), in->sd->lazy = false;
                 u32 nm = peek(1).sym;
                 pos_ += 2;
                 class_body(in, nm);
@@ -1594,6 +1596,7 @@ Type* Parser::struct_spec() {
         if (st->sd->complete && st->sd->def_pos && st->sd->def_pos >= user_start_ && !anon && class_redefined(st, name_at)) return st;
         st->sd->def_pos = u32(pos_), st->sd->def_unit = u32(tu_count_);
         if (cxx_td_key && cxx()) tags_.try_emplace(cxx_td_key, st);
+        if (defer && defer_nested_class(st, packed ? packed_attr : pragma_pack)) return st;
         packed_body_ = packed ? packed_attr : pragma_pack;
         class_body(st, name);
         for (;;) {

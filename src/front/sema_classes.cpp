@@ -1968,6 +1968,9 @@ Type* Parser::class_body(Type* st, u32 name) {
     bool in_inst = false;
     for (const Type* o = sd->outer; o && o->is_struct() && !in_inst; o = o->sd->outer)
         in_inst = o->sd->tmpl || o->sd->spec_of;
+    bool member_of_instance = false;
+    for (const Type* o = st; cxx() && !fn_ && o && o->is_struct() && !member_of_instance; o = o->sd->outer)
+        member_of_instance = implicit_instance(o->sd);
     bool implicit_nx_dtor = false;
     u32 empty_subobjects_end = 0;
     if (fn_) {
@@ -2556,8 +2559,9 @@ Type* Parser::class_body(Type* st, u32 name) {
                     && (peek(3).kind == Tok::LBrace || peek(3).kind == Tok::Colon)))) {
             u32 n = peek(1).sym;
             nested_outer_ = st;
+            defer_nested_ = member_of_instance && !in_pattern_ && !in_runtime();
             Type* t = struct_spec();
-            nested_outer_ = nullptr;
+            nested_outer_ = nullptr, defer_nested_ = false;
             for (Type* c = st; c; c = c->sd->outer)
                 if (c == t)
                     fatal(peek().loc(), "nested class '{}' names an enclosing class", Types::display(t));

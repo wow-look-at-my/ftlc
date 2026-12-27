@@ -1022,7 +1022,19 @@ class Parser {
     bool names_own_params(const TemplateDef* m, usize lt, usize end) const;
     bool heads_another_spec(const TemplateDef* m, usize q, const TemplateDef* own, const TemplateDef* ct);
     bool primary_args_written(const TemplateDef* def) const;
-    UnorderedMap<Type*, Pair<Type*, TemplateDef*>> nested_pending_;
+    struct NestedPending {
+        Type* inst = nullptr;
+        TemplateDef* def = nullptr;
+        u32 pos = 0, packed = 0;
+        bool is_final = false;
+    };
+    UnorderedMap<Type*, NestedPending> nested_pending_;
+    bool defer_nested_ = false;
+    bool defer_nested_class(Type* st, u32 packed);
+    void define_deferred_nested(Type* t, const NestedPending& p);
+    void deferred_nested_body(Type* t, const NestedPending& p);
+    void attach_nested_defs(Type* inst, Type* only = nullptr);
+    void complete_member_classes(Type* cls);
     bool lazy_member_skip(StructDef* sd);
     struct LazySkip {
         u32 name = 0;
@@ -1446,7 +1458,7 @@ class Parser {
     bool has_member_template_named(Type* cls, u32 name, int depth = 0);
     bool names_type_param(const TemplateDef* ps, usize pos) const;
     void define_member_class_template(Type* cls, TemplateDef* def);
-    void define_member_template_statics(Type* inst);
+    void define_member_template_statics(Type* inst, const Type* in_member = nullptr);
     Type* member_class_at(Type* inst, usize* j);
     bool match_partial(TemplateDef* td, TemplateDef* ps, const Vec<TArg>& args, Vec<TArg>& result);
     bool deduces_from(Type* p, Type* a);
