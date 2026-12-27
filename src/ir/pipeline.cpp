@@ -1055,6 +1055,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
         cleanup_function(m, f);
         if (level >= 2 && eliminate_tail_recursion(f)) cleanup_function(m, f);
         if (combine_sincos(f, sincos)) eliminate_dead_code(f);
+        sweep_body(f);
     });
     if (level >= 2) {
         Vec<Function*> candidates;

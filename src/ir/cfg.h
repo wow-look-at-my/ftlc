@@ -213,6 +213,8 @@ Block* split_edge(Function& f, Block* b, usize k);
 void split_critical_edges(Function& f);
 void compact_ids(Function& f);
 void release_body(Function& f);
+// Frees the instructions and blocks that nothing in 'f' refers to. No caller can hold a pointer to one of them.
+void sweep_body(Function& f);
 void compute_loop_depth(Function& f);
 
 void compute_block_freq(Function& f);

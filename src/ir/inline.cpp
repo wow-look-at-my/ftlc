@@ -1754,8 +1754,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         }
         float_leaf[k] = !calls && fops >= 4 && !has_cycle(*f);
     };
-    UnorderedSet<const Inst*> late_calls;
-    Mutex late_mu;
+    std::atomic<bool> late_calls{false};
     auto finish_function = [&](Function* f, bool leaf_flags = true) {
         number_blocks(*f);
         usize k = id(f);
@@ -2378,8 +2377,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     ok = false;
                 if (!ok) continue;
                 if (!f->is_runtime && (g->attrs & FnAttr::Const) && g->is_runtime && !vector_only) {
-                    Guard lock(late_mu);
-                    late_calls.insert(c), f->late_size += gs;
+                    c->late = true, late_calls.store(true, std::memory_order_relaxed), f->late_size += gs;
                     continue;
                 }
                 bool cold_site = !vector_only && site_cold();
@@ -2416,8 +2414,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                                 && (i->callee->attrs & FnAttr::Const)
                                 && any_of(i->ops,
                                                        [](const Inst* o) { return o && (o->is_const() || o->op == Op::FConst); })) {
-                                Guard lock(late_mu);
-                                late_calls.insert(i), f->late_size += size_of[id(i->callee)];
+                                i->late = true, late_calls.store(true, std::memory_order_relaxed);
+                                f->late_size += size_of[id(i->callee)];
                                 continue;
                             }
                             if (cold_site) cold_clones.insert(i);
@@ -2523,6 +2521,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
 
         for (DeferredTask* t : cleanups) helpers.wait(t);
         if (!scc_changed[s]) return;
+        if (!vector_only)
+            for (Function* f : scc) sweep_body(*f);
         if (vector_only && none_of(scc, [&](Function* f) { return intrinsic[id(f)] || forced(f); }))
             return;
         if (scc.size() == 1) return finish_function(scc[0]);
@@ -2686,7 +2686,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         for (usize k : kept_at) rescan(k);
         any |= !kept.empty();
     }
-    if (!late_calls.empty()) {
+    if (late_calls) {
         Vec<Function*> lates;
         for (Function* f : m.funcs)
             if (f->late_size) lates.push_back(f);
@@ -2695,7 +2695,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             auto collect = [&] {
                 cs.clear();
                 for (Inst* i : insts_of(f))
-                    if (i->op == Op::Call && late_calls.contains(i) && i->callee->is_runtime
+                    if (i->op == Op::Call && i->late && i->callee->is_runtime
                         && (i->callee->attrs & FnAttr::Const))
                         cs.push_back(i);
             };

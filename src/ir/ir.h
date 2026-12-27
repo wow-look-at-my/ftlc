@@ -179,7 +179,8 @@ struct alignas(64) Inst {
     bool crossing : 1 = false;
     bool int_addr : 1 = false;
     bool call_copy : 1 = false;
-    bool spare : 2 = false;
+    bool late : 1 = false;
+    bool mark : 1 = false;
     bool fresh = false;
     bool lifetime = false;
     u8 tbaa = 0;
@@ -243,6 +244,7 @@ struct alignas(64) Block {
     BlockList dom_children;
     i32 dom_pre = -1, dom_post = -1;
     bool in_handler = false;
+    bool mark = false;
     [[nodiscard]] bool dom_holds(const Block* b) const {
         return dom_pre >= 0 && b->dom_pre >= dom_pre && b->dom_post <= dom_post;
     }
@@ -354,11 +356,40 @@ struct alignas(64) Block {
 };
 static_assert(offsetof(Block, succs) + sizeof(Block::succs) <= 64, "Block: the walks' fields in line 0");
 
-struct BodyFreeLists {
-    Inst* insts = nullptr;
-    Block* blocks = nullptr;
+// The memory of one function body: 64-byte slots, one for an Inst and three for a Block. Slot 0 is this header.
+struct alignas(64) BodyPage {
+    static constexpr u32 slot_size = 64, block_slots = 3;
+    BodyPage* next = nullptr;
+    u64 free = 0;
+    u64 blocks = 0;
+    u32 slots = 0;
+    void* at(u32 slot) { return reinterpret_cast<char*>(this) + usize{slot} * slot_size; }
 };
-extern thread_local BodyFreeLists body_free_lists;
+static_assert(sizeof(BodyPage) == BodyPage::slot_size && sizeof(Inst) == BodyPage::slot_size
+              && sizeof(Block) <= BodyPage::block_slots * BodyPage::slot_size);
+struct BodyPages {
+    BodyPage *first = nullptr, *last = nullptr, *inst_at = nullptr, *block_at = nullptr;
+    u32 count = 0;
+    [[gnu::always_inline]] void* new_inst() {
+        BodyPage* p = inst_at;
+        if (!p || !p->free) [[unlikely]]
+            p = inst_page();
+        u32 k = u32(std::countr_zero(p->free));
+        p->free &= p->free - 1;
+        return p->at(k);
+    }
+    [[gnu::always_inline]] static u64 block_room(const BodyPage* p) { return p->free & p->free >> 1 & p->free >> 2; }
+    void* new_block() {
+        BodyPage* p = block_at;
+        if (!p || !block_room(p)) p = block_page();
+        u32 k = u32(std::countr_zero(block_room(p)));
+        p->free &= ~(u64{7} << k), p->blocks |= u64{1} << k;
+        return p->at(k);
+    }
+    [[gnu::noinline]] BodyPage* inst_page();
+    [[gnu::noinline]] BodyPage* block_page();
+    BodyPage* add_page();
+};
 
 struct DebugType {
     enum Kind : u8 { Base, Pointer, Reference, Struct, Union, Array, Opaque } kind = Base;
@@ -425,6 +456,7 @@ struct Function {
     u64 asm_impossible_at = 0;
     Vec<Ty> params;
     Vec<Block*> blocks;
+    BodyPages pages;
     Vec<SwitchTable> switches;
     Vec<SwitchCase> switch_cases;
     Vec<f32> switch_weights;
@@ -511,11 +543,7 @@ struct Function {
     Vec<DebugVar> debug_vars;
 
     Inst* new_inst(Op op, Ty ty) {
-        BodyFreeLists& fl = body_free_lists;
-        void* p = fl.insts;
-        if (p) fl.insts = *static_cast<Inst**>(p);
-        else p = arena().alloc(sizeof(Inst), alignof(Inst));
-        Inst* i = new (p) Inst;
+        Inst* i = new (pages.new_inst()) Inst;
         i->op = op;
         i->ty = ty;
         i->id = next_id++;
@@ -523,18 +551,14 @@ struct Function {
         return i;
     }
     [[gnu::always_inline]] Inst* new_lowered_inst(Op op, Ty ty) {
-        Inst* i = new (arena().alloc(sizeof(Inst), alignof(Inst))) Inst;
+        Inst* i = new (pages.new_inst()) Inst;
         i->op = op;
         i->ty = ty;
         i->id = next_id++;
         return i;
     }
     Block* new_block() {
-        BodyFreeLists& fl = body_free_lists;
-        void* p = fl.blocks;
-        if (p) fl.blocks = *static_cast<Block**>(p);
-        else p = arena().alloc(sizeof(Block), alignof(Block));
-        Block* b = new (p) Block();
+        Block* b = new (pages.new_block()) Block();
         b->fn = this;
         b->id = i32(blocks.size());
         blocks.push_back(b);

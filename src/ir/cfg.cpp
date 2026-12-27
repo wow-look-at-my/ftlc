@@ -118,7 +118,7 @@ Inst* clone_inst(Function& f, const Inst* i) {
     Inst* c = f.new_inst(i->op, i->ty);
     usize head = usize(reinterpret_cast<const char*>(&i->id) - reinterpret_cast<const char*>(i));
     std::memcpy(static_cast<void*>(c), static_cast<const void*>(i), head);
-    c->dead = false;
+    c->dead = c->late = false;
     c->imm = i->imm;
     return c;
 }
@@ -392,28 +392,146 @@ void number_dominators(Function& f) {
             fatal("internal: {}: stale dominator numbers", f.name);
 }
 
-thread_local BodyFreeLists body_free_lists;
+namespace {
+constexpr u32 page_classes = 3;
+constexpr u32 page_slots[page_classes] = {16, 32, 64};
+struct PageList {
+    BodyPage* first = nullptr;
+    u32 n = 0;
+};
+thread_local PageList spare_pages[page_classes];
+Mutex shared_pages_mu;
+Vec<BodyPage*> shared_pages[page_classes];
+
+BodyPage* take_page(u32 cls) {
+    void* p = nullptr;
+#ifndef FTLC_ASAN_ARENA
+    PageList& l = spare_pages[cls];
+    if (!l.first) {
+        Guard lock(shared_pages_mu);
+        if (!shared_pages[cls].empty()) l.first = take_back(shared_pages[cls]);
+    }
+    if (l.first) p = l.first, l.first = l.first->next, l.n -= l.n != 0;
+#endif
+    u32 n = page_slots[cls];
+    if (!p) p = arena().alloc(usize{n} * BodyPage::slot_size, alignof(BodyPage));
+    auto* g = new (p) BodyPage;
+    g->slots = n;
+    g->free = (n == 64 ? ~u64{0} : (u64{1} << n) - 1) & ~u64{1};
+    return g;
+}
+void give_page(BodyPage* p) {
+#ifdef FTLC_ASAN_ARENA
+    std::free(p);
+#else
+    // Another thread can need the pages that this one frees: a full list moves to the shared pool.
+    constexpr u32 keep = 256;
+    PageList& l = spare_pages[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
+    Vec<BodyPage*>& shared = shared_pages[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
+    p->next = l.first, l.first = p;
+    if (++l.n < keep) return;
+    Guard lock(shared_pages_mu);
+    shared.push_back(l.first);
+    l = {};
+#endif
+}
+// Ends the life of each item of the page that 'dead' accepts.
+template <class Dead>
+void free_slots(BodyPage* p, Dead dead) {
+    u64 all = p->slots == 64 ? ~u64{0} : (u64{1} << p->slots) - 1;
+    for (u64 used = all & ~p->free & ~u64{1}; used;) {
+        u32 k = u32(std::countr_zero(used));
+        bool block = p->blocks >> k & 1;
+        u64 bits = u64(block ? 7 : 1) << k;
+        used &= ~bits;
+        if (block) {
+            auto* b = static_cast<Block*>(p->at(k));
+            if (!dead(b)) continue;
+            b->~Block();
+            p->blocks &= ~bits;
+        } else {
+            auto* i = static_cast<Inst*>(p->at(k));
+            if (!dead(i)) continue;
+            i->ops.release();
+        }
+        p->free |= bits;
+    }
+}
+}
+
+BodyPage* BodyPages::add_page() {
+    BodyPage* p = take_page(count < 2 ? 0 : count < 3 ? 1 : 2);
+    (last ? last->next : first) = p;
+    last = p, ++count;
+    return p;
+}
+BodyPage* BodyPages::inst_page() {
+    BodyPage* p = inst_at ? inst_at->next : first;
+    while (p && !p->free) p = p->next;
+    return inst_at = p ? p : add_page();
+}
+BodyPage* BodyPages::block_page() {
+    BodyPage* p = block_at ? block_at->next : first;
+    while (p && !block_room(p)) p = p->next;
+    return block_at = p ? p : add_page();
+}
+
+void sweep_body(Function& f) {
+    Scratch<Vec<Inst*>> insts;
+    Scratch<Vec<Block*>> blocks;
+    insts.clear(), blocks.clear();
+    usize marked = 0;
+    auto see = [&](Inst* i) {
+        if (i && !i->mark) i->mark = true, ++marked, insts.push_back(i);
+    };
+    auto see_block = [&](Block* b) {
+        if (b && !b->mark) b->mark = true, ++marked, blocks.push_back(b);
+    };
+    for (Block* b : f.blocks) see_block(b);
+    for (Inst* i : f.cross_users) see(i);
+    for (const DebugVar& v : f.debug_vars) see(const_cast<Inst*>(v.slot));
+    for (auto [b, i] : f.global_uses.loads) see_block(b), see(i);
+    while (!insts.empty() || !blocks.empty()) {
+        while (!insts.empty()) {
+            Inst* i = take_back(insts);
+            see_block(i->block);
+            for (Inst* o : i->ops) see(o);
+        }
+        if (blocks.empty()) break;
+        Block* b = take_back(blocks);
+        for (Inst* i : b->insts) see(i);
+        for (Block* x : b->succs) see_block(x);
+        for (Block* x : b->preds) see_block(x);
+        for (Block* x : b->dom_children) see_block(x);
+        see_block(b->idom);
+    }
+    usize kept = 0;
+    BodyPages old = std::exchange(f.pages, BodyPages{});
+    for (BodyPage *p = old.first, *next; p; p = next) {
+        next = p->next, p->next = nullptr;
+        free_slots(p, [&](auto* x) {
+            bool live = x->mark;
+            x->mark = false;
+            kept += live;
+            return !live;
+        });
+        if (std::popcount(p->free) + 1 == int(p->slots)) {
+            give_page(p);
+            continue;
+        }
+        (f.pages.last ? f.pages.last->next : f.pages.first) = p;
+        f.pages.last = p, ++f.pages.count;
+    }
+    if (kept != marked) fatal("internal: {} uses an instruction of another function", f.name);
+}
 
 void release_body(Function& f) {
-    BodyFreeLists& fl = body_free_lists;
-    for (Block* b : f.blocks) {
-        for (Inst* i : b->insts) {
-            i->ops.release();
-#ifdef FTLC_ASAN_ARENA
-            std::free(i);
-#else
-            *reinterpret_cast<Inst**>(i) = fl.insts;
-            fl.insts = i;
-#endif
-        }
-        b->~Block();
-#ifdef FTLC_ASAN_ARENA
-        std::free(b);
-#else
-        *reinterpret_cast<Block**>(b) = fl.blocks;
-        fl.blocks = b;
-#endif
+    for (BodyPage *p = f.pages.first, *next; p; p = next) {
+        next = p->next;
+        free_slots(p, [](auto*) { return true; });
+        give_page(p);
     }
+    f.pages = {};
     Vec<Block*>().swap(f.blocks);
 }
 
