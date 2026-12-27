@@ -2755,10 +2755,15 @@ Type* Parser::class_body(Type* st, u32 name) {
                 u32 fname = 0;
                 for (usize j = 0; j + 1 < k && !fname; ++j) {
                     usize lt = peek(j + 1).kind == Tok::Lt ? j + 1 : 0;
-                    if (is_ident(S_operator, j) && peek(j + 2).kind == Tok::Lt) lt = j + 2;
+                    bool op = is_ident(S_operator, j);
+                    if (op) {
+                        lt = j + 2;
+                        while (lt < k && peek(lt).kind != Tok::Lt) ++lt;
+                        if (lt == k) continue;
+                    }
                     if (!lt || angle_end(pos_ + lt) != pos_ + k) continue;
-                    if (lt == j + 2) {
-                        fname = interner().intern(String("operator") + token_name(peek(j + 1).kind));
+                    if (op) {
+                        fname = operator_name_at(pos_ + j);
                     } else if (peek(j).kind == Tok::Ident) {
                         const Entry* te = lookup(peek(j).sym);
                         const Entry* ne = nullptr;
