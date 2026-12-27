@@ -3126,6 +3126,9 @@ class Parser {
         return fs;
     }
     usize unit_at_pos() const;
+    bool read_later(u32 read) const;
+    mutable Vec<Pair<u32, usize>> read_pos_;
+    mutable usize read_pos_unit_ = 0;
     bool fns_unseen(const Func* chain) const;
     bool tmpls_unseen(const TemplateDef* chain) const;
     bool decl_seen(u32 unit, u32 line) const;
@@ -3135,11 +3138,12 @@ class Parser {
     bool entry_view_hides(u32 view) const;
     bool entry_hides(const Entry& x, bool fns = false) const {
         return view_filter_ && !x.rt
-            && ((x.kind == EntryKind::Type && view_hides(x.p)) || (x.view && entry_view_hides(x.view))
+            && ((x.kind == EntryKind::Type && view_hides(x.p, false, true)) || (x.view && entry_view_hides(x.view))
                 || (fns && x.depth == 0 && x.kind == EntryKind::Func && fns_unseen(static_cast<const Func*>(x.p)))
                 || (fns && x.depth == 0 && x.kind == EntryKind::Template && tmpls_unseen(static_cast<const TemplateDef*>(x.p))));
     }
-    bool view_hides(const void* p, bool enums = false) const;
+    bool view_hides(const void* p, bool enums = false, bool class_name = false) const;
+    bool class_unseen(const void* p) const;
     bool fn_hidden(Func* f) { return f->view_kept && fn_view_hides(f); }
     bool fn_view_hides(Func* f);
     static const void* ns_view_key(u64 id) { return reinterpret_cast<const void*>(uptr(id) * 2 + 1); }

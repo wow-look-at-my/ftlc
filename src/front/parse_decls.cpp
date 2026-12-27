@@ -1503,6 +1503,11 @@ Type* Parser::struct_spec() {
         slot = nullptr;
     }
     if (td_anon && slot) slot = nullptr;
+    if (view_filter_ && slot && cxx() && !anon && depth() == 0 && class_body_depth_ == 0 && !nested_outer_) {
+        Entry again{};
+        again.kind = EntryKind::Type, again.p = slot;
+        note_meaning(name, again, loc);
+    }
     if (cxx() && slot && !anon && depth() == 0 && class_body_depth_ == 0 && !nested_outer_ && is(Tok::LBrace)
         && slot->is_struct() && slot->sd->complete && slot->sd->def_pos >= user_start_ && slot->sd->def_unit != tu_count_
         && !(tu_main_lines_ && in_tu_main(loc))) {

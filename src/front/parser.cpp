@@ -1461,6 +1461,29 @@ bool Parser::reads_have(const Vec<u32>& reads, u32 read) const {
     });
 }
 
+// True when the unit of the current token includes this shared read only after that token.
+bool Parser::read_later(u32 read) const {
+    if (!read || pos_ < tu_start_ || !parse_setup.read_at || tu_count_ >= parse_setup.read_at->size()) return false;
+    if (read_pos_unit_ != tu_count_ + 1) {
+        read_pos_unit_ = tu_count_ + 1;
+        read_pos_.clear();
+        usize at = tu_start_;
+        for (const auto& [r, loc] : (*parse_setup.read_at)[tu_count_]) {
+            auto here = [&](usize k) { return toks_[k].loc().line == loc.line && toks_[k].loc().col == loc.col; };
+            if (at == tu_start_ || !here(at - 1)) {
+                usize k = at;
+                while (toks_[k].kind != Tok::Eof && !here(k) && !(toks_[k].kind == Tok::Ident && toks_[k].sym == sym_tu_end_)) ++k;
+                if (!here(k)) continue;
+                while (here(k)) ++k;
+                at = k;
+            }
+            read_pos_.push_back({r, at});
+        }
+        std::ranges::sort(read_pos_, {}, &Pair<u32, usize>::first);
+    }
+    auto it = std::ranges::lower_bound(read_pos_, read, {}, &Pair<u32, usize>::first);
+    return it != read_pos_.end() && it->first == read && pos_ < it->second;
+}
 // The unit whose names the current token sees. An instance of a shared template sees the names of the unit that needs it.
 usize Parser::unit_at_pos() const {
     if (pos_ >= tu_start_ || !parse_setup.exact_reads || tu_count_ >= parse_setup.exact_reads->size()) return tu_count_;
@@ -1522,18 +1545,36 @@ bool Parser::fn_view_hides(Func* f) {
     v.push_back({static_cast<u32>(tu_count_), 0});
     return false;
 }
-bool Parser::view_hides(const void* p, bool enums) const {
-    if (pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth) || in_runtime() || !cxx()
+// The text of a template or of a reused header sees the classes that its unit read before it.
+bool Parser::class_unseen(const void* p) const {
+    auto it = tu_view_decls_.find(p);
+    usize at = unit_at_pos();
+    if (it == tu_view_decls_.end() || at >= parse_setup.unit_reads->size()) return false;
+    const Vec<u32>& reads = (*parse_setup.unit_reads)[at];
+    return none_of(it->second, [&](Pair<u32, u32> e) {
+        return e.first == at || (e.second && reads_have(reads, e.second) && !(at == tu_count_ && read_later(e.second)));
+    });
+}
+bool Parser::view_hides(const void* p, bool enums, bool class_name) const {
+    if (in_runtime() || !cxx()) return false;
+    if (class_name && (pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth))) return class_unseen(p);
+    if (pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth)
         || tu_count_ >= parse_setup.unit_reads->size())
         return false;
     const auto& views = enums ? tu_view_enums_ : tu_view_decls_;
     auto it = views.find(p);
     if (it == views.end()) return false;
-    const Vec<u32>& reads = (*parse_setup.unit_reads)[tu_count_];
-    for (usize i = it->second.size(); i--;)
-        if (auto [unit, read] = it->second[i]; unit == tu_count_ || (read && reads_have(reads, read)))
-            return false;
-    return true;
+    const Vec<u32> &reads = (*parse_setup.unit_reads)[tu_count_], &exact = (*parse_setup.exact_reads)[tu_count_];
+    bool file = false, later = false;
+    for (usize i = it->second.size(); i--;) {
+        auto [unit, read] = it->second[i];
+        if (unit == tu_count_) return false;
+        if (!read || !reads_have(reads, read)) continue;
+        if (!reads_have(exact, read)) file = true;
+        else if (read_later(read)) later = true;
+        else return false;
+    }
+    return later || class_name || !file;
 }
 
 void Parser::note_meaning(u32 sym, const Entry& e, SrcLoc loc) {
@@ -1555,7 +1596,7 @@ bool Parser::names_differ(usize a, usize b, usize n) const {
             : usize(std::ranges::upper_bound(past_tu_starts_, at) - past_tu_starts_.begin()) - 1;
         for (const NameMeaning& m : name_meanings_.find(sym)->second) {
             u32 r = m.unit == unit || m.at >= at ? 0 : read_of_line(m.line);
-            if (m.at < at && encloses(m.ns, cur_ns_)
+            if (m.at < at && encloses(m.ns, cur_ns_) && (!found || ns_depth(m.ns) >= ns_depth(found->ns))
                 && (m.unit == unit || (r && unit < parse_setup.exact_reads->size()
                                        && reads_have((*parse_setup.exact_reads)[unit], r))))
                 found = &m;
@@ -1585,7 +1626,7 @@ bool Parser::entry_view_hides(u32 view) const {
     usize unit = unit_at_pos();
     auto [at, read] = entry_views_[view - 1];
     return unit < parse_setup.exact_reads->size() && at != unit
-        && !(read && reads_have((*parse_setup.exact_reads)[unit], read));
+        && !(read && reads_have((*parse_setup.exact_reads)[unit], read) && !(unit == tu_count_ && read_later(read)));
 }
 
 bool Parser::lang_at(usize pos) const {

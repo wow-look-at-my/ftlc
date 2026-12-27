@@ -383,6 +383,8 @@ struct ProgramFiles {
     Vec<Pair<u32, u32>> line_reads;
     Vec<Vec<u32>> unit_read_sets;
     Vec<Vec<u32>> unit_exact_reads;
+    // Per unit, the token that each reused read comes after.
+    Vec<Vec<Pair<u32, SrcLoc>>> unit_read_at;
     i32 target(u32 line) const {
         auto it = std::lower_bound(includes.begin(), includes.end(), line,
                                    [](const Pair<u32, i32>& a, u32 l) { return a.first < l; });

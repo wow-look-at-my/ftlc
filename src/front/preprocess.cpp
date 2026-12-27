@@ -3837,6 +3837,7 @@ struct Preprocessor {
         Token end = in[i];
         end.kind = Tok::Ident, end.sym = sym_tu_end, end.line_start = true, end.space = false;
         dst->push_back(end);
+        types_from = dst->size();
         if (unit_langs && (*unit_langs)[unit] != (*unit_langs)[unit + 1]) end_sharing();
         if (unit_langs) switch_language((*unit_langs)[++unit]);
         begin_unit();
@@ -4090,6 +4091,7 @@ struct Preprocessor {
     UnorderedMap<u64, bool> same_value;
     UnorderedMap<u32, u32> unit_read_of;
     UnorderedSet<u32> unit_files, unit_reads_all;
+    Vec<Pair<u32, SrcLoc>> read_at;
     Vec<u8> pragma_once;
     Vec<u32> ns_open;
     usize ns_scanned = 0, ns_from = 0;
@@ -4349,12 +4351,223 @@ struct Preprocessor {
         }
         return true;
     }
-    void have_read(u32 n) {
+    // A header uses a type that an earlier text declares, and units can differ in the scope that declares it:
+    // `struct Set;` in the global namespace for one unit, `oo::Set` for the next. A read is good only for a unit where
+    // each such name finds the same scope. The scan looks at the expanded text.
+    struct TypeKey {
+        u32 scope, tag;
+        bool operator==(const TypeKey&) const = default;
+    };
+    struct TypeDecl {
+        u32 sym;
+        TypeKey key;
+    };
+    struct TypeUse {
+        u32 sym, scope, read, site;
+        TypeKey key;
+    };
+    struct SeenType {
+        TypeKey key;
+        u32 site;
+    };
+    static constexpr u32 no_scope = ~0u;
+    usize types_from = 0;
+    Vec<u32> scope_parent{0}, type_braces;
+    UnorderedMap<u64, u32> scope_ids;
+    UnorderedMap<u32, Vec<TypeDecl>> types_in;
+    UnorderedMap<u32, Vec<TypeKey>> type_keys;
+    UnorderedMap<u32, Vec<TypeUse>> type_uses, unsure_uses;
+    UnorderedMap<u32, Vec<SeenType>> types_seen;
+    Vec<u64> type_used_at;
+    struct TypeStatement {
+        enum Kind : u8 { Other, Tag, Typedef, Using, Namespace, Linkage };
+        Kind kind = Other;
+        bool first = true, clean = true, tmpl = false, fixed = false;
+        u32 names = 0, name = 0, fn_name = 0, scope = 0, parens = 0, tag = 0;
+        i32 angle = 0;
+    };
+    TypeStatement stmt;
+    Tok type_prev = Tok::Eof;
+    u32 type_scope() const {
+        for (usize k = type_braces.size(); k-- > 0;)
+            if (type_braces[k] != no_scope) return type_braces[k];
+        return 0;
+    }
+    const SeenType* seen_type(u32 sym, u32 scope) const {
+        auto it = types_seen.find(sym);
+        if (it == types_seen.end()) return nullptr;
+        for (u32 s = scope;; s = scope_parent[s]) {
+            const SeenType* found = nullptr;
+            for (const SeenType& t : it->second)
+                if (t.key.scope == s && (!found || found->key.tag)) found = &t;
+            if (found || !s) return found;
+        }
+    }
+    bool in_scope(u32 scope, u32 outer) const {
+        while (scope && scope != outer) scope = scope_parent[scope];
+        return scope == outer;
+    }
+    void see_type(const TypeDecl& d, u32 site) {
+        Vec<SeenType>& v = types_seen[d.sym];
+        if (none_of(v, [&](const SeenType& t) { return t.key == d.key; })) v.push_back({d.key, site});
+    }
+    void declare_type(u32 sym, u32 tag, u32 read) {
+        TypeDecl d{sym, {type_scope(), tag}};
+        if (sym >= type_used_at.size()) type_used_at.resize(sym + 1 + sym / 2, 0);
+        if (!type_used_at[sym]) type_used_at[sym] = 1;
+        Vec<TypeKey>& keys = type_keys[sym];
+        if (!std::ranges::contains(keys, d.key)) {
+            keys.push_back(d.key);
+            if (auto uses = type_uses.find(sym); keys.size() == 2 && uses != type_uses.end())
+                for (const TypeUse& u : uses->second) unsure_uses[u.read].push_back(u);
+        }
+        if (read) types_in[read].push_back(d);
+        see_type(d, read);
+    }
+    void use_type(u32 sym, u32 read) {
+        if (!read || sym >= type_used_at.size() || !type_used_at[sym]) return;
+        u32 scope = type_scope();
+        u64 here = u64{read} << 32 | (scope + 2);
+        if (type_used_at[sym] == here) return;
+        const SeenType* t = seen_type(sym, scope);
+        if (!t) return;
+        type_used_at[sym] = here;
+        TypeUse u{sym, scope, read, t->site, t->key};
+        type_uses[sym].push_back(u);
+        if (type_keys.find(sym)->second.size() > 1) unsure_uses[read].push_back(u);
+    }
+    void declare_tag(u32 read, bool body) {
+        if (stmt.names == 1 && stmt.clean) declare_type(stmt.name, body && !read ? u32(unit_at + 1) << 1 : 0, read);
+        stmt.names = 2;
+    }
+    void type_token(const Token& t, u32 read) {
+        using S = TypeStatement;
+        Tok k = t.kind, prev = exchange(type_prev, k);
+        bool named = k == Tok::Ident;
+        bool top = type_braces.empty() || type_braces.back() != no_scope;
+        S& s = stmt;
+        if (named && prev != Tok::KwClass && prev != Tok::KwStruct && prev != Tok::KwEnum && prev != Tok::ColonColon
+            && prev != Tok::Dot && prev != Tok::Arrow && prev != Tok::KwNamespace && prev != Tok::KwUsing)
+            use_type(t.sym, read);
+        if (s.kind == S::Typedef || s.kind == S::Using)
+            s.tag = s.tag * 0x9E3779B1 + u32(k) + (named ? t.sym : k == Tok::IntLit ? u32(t.ival) : 0) * 62;
+        if (k == Tok::LBrace) {
+            u32 open = no_scope;
+            if (top && s.parens == 0) {
+                if (s.kind == S::Namespace) open = s.scope;
+                else if (s.kind == S::Linkage) open = type_scope();
+                else if (s.kind == S::Tag) declare_tag(read, true);
+            }
+            type_braces.push_back(open);
+            if (open != no_scope) s = {};
+            return;
+        }
+        if (k == Tok::RBrace) {
+            u32 b = type_braces.empty() ? 0 : take_back(type_braces);
+            top = type_braces.empty() || type_braces.back() != no_scope;
+            if (top && (b != no_scope || (s.kind != S::Typedef && s.kind != S::Tag))) s = {};
+            return;
+        }
+        if (!top) return;
+        if (k == Tok::LParen || k == Tok::LBrack) return void(++s.parens);
+        if (k == Tok::RParen || k == Tok::RBrack) return void(s.parens -= s.parens != 0);
+        if (s.parens) {
+            if (named && prev == Tok::Star && s.kind == S::Typedef && !s.fn_name) s.fn_name = t.sym;
+            return;
+        }
+        if (k == Tok::Semi) {
+            u32 name = s.fn_name ? s.fn_name : s.name;
+            if (s.kind == S::Tag) declare_tag(read, false);
+            else if ((s.kind == S::Typedef || s.kind == S::Using) && name) declare_type(name, s.tag | 1, read);
+            s = {};
+            return;
+        }
+        if (k == Tok::KwTemplate) return void(s.tmpl = true);
+        if (s.tmpl) {
+            s.angle += k == Tok::Lt ? 1 : k == Tok::Gt ? -1 : k == Tok::Shr ? -2 : 0;
+            if (s.angle <= 0 && (k == Tok::Gt || k == Tok::Shr)) s.tmpl = false, s.angle = 0;
+            return;
+        }
+        if (k == Tok::KwInline) return;
+        bool first = exchange(s.first, false);
+        if (first && k == Tok::KwTypedef) return void(s.kind = S::Typedef);
+        if (first && k == Tok::KwUsing) return void(s.kind = S::Using);
+        if (first && k == Tok::KwExtern) return void(s.kind = S::Linkage);
+        if (first && k == Tok::KwNamespace) {
+            s.kind = S::Namespace, s.scope = type_scope(), s.fixed = prev == Tok::KwInline;
+            return;
+        }
+        if (s.kind == S::Linkage && k == Tok::StrLit) return;
+        if (k == Tok::KwClass || k == Tok::KwStruct || k == Tok::KwEnum || (named && t.sym == S_union)) {
+            if (first || s.kind == S::Linkage) s.kind = S::Tag;
+            return;
+        }
+        if (s.kind == S::Linkage) s.kind = S::Other;
+        if (named && (t.sym == S___attribute__ || t.sym == S_final || t.sym == S_alignas || t.sym == S___ftl_packed)) return;
+        if (s.kind == S::Namespace) {
+            if (!named || s.fixed) return;
+            auto [id, fresh] = scope_ids.try_emplace(u64{s.scope} << 32 | t.sym, u32(scope_parent.size()));
+            if (fresh) scope_parent.push_back(s.scope);
+            s.scope = id->second;
+        } else if (s.kind == S::Tag) {
+            if (named) ++s.names, s.name = t.sym;
+            else if (k == Tok::Colon) declare_tag(read, true);
+            else s.clean = false;
+        } else if (s.kind == S::Using) {
+            if (named && !s.fixed) s.name = t.sym;
+            else if (k == Tok::Assign) s.fixed = true;
+            else if (k == Tok::KwNamespace) s.kind = S::Other;
+        } else if (s.kind == S::Typedef && named) {
+            s.name = t.sym;
+        }
+    }
+    void note_types() {
+        u32 n = open_reads.empty() ? 0 : open_reads.back().n;
+        for (types_from = min(types_from, dst->size()); types_from < dst->size(); ++types_from) type_token((*dst)[types_from], n);
+    }
+    bool types_hold(u32 n) {
+        if (unsure_uses.empty()) return true;
+        Vec<u32> work{n};
+        UnorderedSet<u32> inside;
+        while (!work.empty()) {
+            u32 m = take_back(work);
+            if ((m != n && has_read(m, read_guard_sym[m])) || !inside.insert(m).second) continue;
+            if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
+        }
+        for (u32 m : inside)
+            if (auto it = unsure_uses.find(m); it != unsure_uses.end())
+                for (const TypeUse& u : it->second) {
+                    const SeenType* t = seen_type(u.sym, u.scope);
+                    if (!t && !inside.contains(u.site)) {
+                        auto own = [&](u32 r) {
+                            auto d = types_in.find(r);
+                            return d != types_in.end() && any_of(d->second, [&](const TypeDecl& e) {
+                                return e.sym == u.sym && !(e.key == u.key) && in_scope(u.scope, e.key.scope);
+                            });
+                        };
+                        if (any_of(inside, own)) return false;
+                    }
+                    if (!t || t->key == u.key) continue;
+                    bool deeper = false;
+                    for (u32 s = u.scope; !deeper && s != u.key.scope; s = scope_parent[s]) deeper = s == t->key.scope;
+                    if (deeper || !inside.contains(u.site)) return false;
+                }
+        return true;
+    }
+    void end_unit_types() {
+        types_from = dst->size(), type_prev = Tok::Eof;
+        type_braces.clear(), types_seen.clear(), stmt = {};
+    }
+    void have_read(u32 n, bool shared = false) {
+        SrcLoc after = dst->empty() ? SrcLoc{} : dst->back().loc();
         Vec<u32> work{n};
         while (!work.empty()) {
             u32 m = take_back(work);
             if (auto u = unit_read_of.find(read_file[m]); m != n && u != unit_read_of.end() && u->second != m) continue;
             if (!unit_reads_all.insert(m).second) continue;
+            if (shared) read_at.push_back({m, after});
+            if (auto it = types_in.find(m); it != types_in.end())
+                for (const TypeDecl& d : it->second) see_type(d, m);
             if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
         }
     }
@@ -4362,7 +4575,7 @@ struct Preprocessor {
         if (!read_kept[n])
             for (OpenRead& r : open_reads) r.kept = false;
         if (!open_reads.empty()) reads_inside[open_reads.back().n].push_back(n);
-        have_read(n);
+        have_read(n, true);
         if (auto d = read_deps.find(n); d != read_deps.end())
             for (const Dep& e : d->second) note_dep(e.sym, e.value, e.via ? e.via : n, true);
         bool top = cond_now() == 0;
@@ -4411,6 +4624,7 @@ struct Preprocessor {
     }
     bool shared_include(u32 file, u32 twin) {
         u32 id = program_files->id[file];
+        note_types();
         no_new_read = false;
         for (const Frame& f : frames)
             if (program_files->id[f.file] == id) {
@@ -4430,7 +4644,8 @@ struct Preprocessor {
         if (!skip && (g || po || bg))
             if (auto it = file_reads.find(id); it != file_reads.end())
                 for (const FileRead& r : it->second)
-                    if (r.ctx == include_ctx && deps_hold(r.deps, r.n) && nested_hold(r.n) && plain_hold(r.n)) {
+                    if (r.ctx == include_ctx && deps_hold(r.deps, r.n) && nested_hold(r.n) && plain_hold(r.n)
+                        && types_hold(r.n)) {
                         same = r.n;
                         break;
                     }
@@ -4468,6 +4683,7 @@ struct Preprocessor {
         bool po = has_pragma_once(file);
         usize c = cond_now();
         if (no_new_read || !(g || po || (c == 0 && bg))) return;
+        note_types();
         note_plain();
         scan_statics();
         auto n = u32(read_file.size());
@@ -4488,6 +4704,7 @@ struct Preprocessor {
         have_read(n);
     }
     void close_read() {
+        note_types();
         note_plain();
         scan_statics();
         OpenRead r = std::move(open_reads.back());
@@ -4511,6 +4728,7 @@ struct Preprocessor {
     bool sharing() const { return share && (!unit_langs || (*unit_langs)[unit]); }
     void end_sharing() {
         file_reads.clear(), read_deps.clear(), read_nested.clear(), reads_inside.clear(), read_guards.clear();
+        types_in.clear(), type_keys.clear(), type_uses.clear(), unsure_uses.clear(), type_used_at.clear();
         used_from.clear(), used_at.clear(), used_inside.clear(), same_value.clear(), plain_in.clear();
     }
     void note_unit_reads() {
@@ -4521,6 +4739,8 @@ struct Preprocessor {
             if (files.contains(read_file[r])) s.push_back(r);
         Vec<u32>& x = program_files->unit_exact_reads.emplace_back(unit_reads_all.begin(), unit_reads_all.end());
         sort(x);
+        program_files->unit_read_at.push_back(std::move(read_at));
+        read_at.clear(), end_unit_types();
         unit_reads_all.clear(), unit_files.clear(), unit_read_of.clear(), shadows.clear(), shadowed.clear();
         open_reads.clear(), unit_reads.clear();
     }
