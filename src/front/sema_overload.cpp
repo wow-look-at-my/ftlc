@@ -712,13 +712,24 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                && !(cxx() && static_cast<TemplateDef*>(e->p)->runtime && !in_runtime() && !using_std_ && !in_user_std_
                     && !static_cast<TemplateDef*>(e->p)->plain && !interner().name(name).starts_with("operator"))) {
         TemplateDef* td = static_cast<TemplateDef*>(e->p);
-        for (Func* f = td->plain; f; f = f->next_overload)
+        // A using-declaration made the template visible here: a function of this namespace is not one of its overloads there.
+        bool used_tmpl = cxx() && !in_runtime() && !td->runtime && td->ns != cur_ns_ && e->ns == cur_ns_ && depth() == 0;
+        if (used_tmpl)
+            for (const Entry& o : table_[name])
+                for (Func* f = o.kind == EntryKind::Func && o.ns == cur_ns_ && o.depth == 0 ? static_cast<Func*>(o.p) : nullptr; f;
+                     f = f->next_overload)
+                    if (f->ns == cur_ns_ && same_signature(f->ty, ty) && !cv_differs(f)) {
+                        set_defaults(f, params);
+                        if (tu_main_lines_) note_fn_view(f, name, loc);
+                        return f;
+                    }
+        for (Func* f = used_tmpl ? nullptr : td->plain; f; f = f->next_overload)
             if (same_signature(f->ty, ty) && !cv_differs(f)) {
                 set_defaults(f, params);
                 if (tu_main_lines_) note_fn_view(f, name, loc);
                 return f;
             }
-        chain = &td->plain;
+        chain = used_tmpl ? nullptr : &td->plain;
         lib_set = cxx() && td->runtime && !in_runtime() && !cur_ns_ && !in_user_std_;
     }
     // Another entry of the name can hold the declaration: a unit that declares an overloaded template first makes its own.
