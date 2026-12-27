@@ -2736,6 +2736,7 @@ bool Parser::list_is_parameter_decls(usize k) const {
                     Type* nt = nullptr;
                     if (cls && cls->has_own_nested()) {
                         nt = cls->sd->nested_named(sym);
+                        if (!nt) nt = base_member_type(cls, sym, 0);
                     } else if (known) {
                         const Entry* e = lookup(sym);
                         if (e && e->kind == EntryKind::Type) nt = static_cast<Type*>(e->p);

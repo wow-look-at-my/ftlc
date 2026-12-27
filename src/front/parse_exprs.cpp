@@ -802,7 +802,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
         auto into = [&](Expr* x) -> Expr* {
             if (Expr* m = elide_into(var_ref(tv, c->loc), x)) return m;
             Vec<Expr*> xa{x};
-            return construct(ct, var_ref(tv, c->loc), xa, c->loc);
+            return construct(ct, var_ref(tv, c->loc), xa, c->loc, in_runtime() ? InitKind::Direct : InitKind::Copy);
         };
         Expr* cb = into(a);
         Expr* cc = cb ? into(b) : nullptr;
