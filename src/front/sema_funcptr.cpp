@@ -294,6 +294,7 @@ Func* Parser::dispatcher_for(Type* fty, bool wrapper, bool noproto) {
 }
 
 Type* Parser::member_ptr_type(Type* cls, Type* member, bool const_fn) {
+    if (cls->is_struct()) cls = Types::unqual(cls);
     Type* t = arena().make<Type>();
     if (member->kind == TypeKind::Func) {
         Vec<Type*> ps{ptr(cls)};

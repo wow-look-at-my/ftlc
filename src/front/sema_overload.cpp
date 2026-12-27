@@ -1305,7 +1305,10 @@ bool Parser::list_converts(Type* b, Expr* a) {
         if (m->is_ctor) {
             if (desig) return false;
             user_ctor = true;
-            dflt |= !m->always_explicit && m->sig_required == 0;
+            if (dflt || m->always_explicit || m->sig_required) continue;
+            Vec<Expr*> none;
+            Vec<TArg> bound;
+            dflt = in_runtime() || !m->constraints() || !a->args().empty() || softly([&] { return deduce(m, none, bound); });
         }
     if (!user_ctor) return list_fits_aggregate(a, b);
     if (a->args().empty()) return dflt || il_ctor;
@@ -1500,7 +1503,7 @@ ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only,
                     if (ConvSeq q2 = conv_seq(nullptr, to, from, false, true); q2.kind == ConvSeq::Standard) {
                         s.second = q2.rank;
                         if (q2.derived_to_base && !q2.mem_ptr) s.derived_to_base = true, s.from = q2.from, s.to = q2.to;
-                        s.to_void_ptr = q2.to_void_ptr;
+                        s.to_void_ptr = q2.to_void_ptr, s.ptr_to_bool = q2.ptr_to_bool;
                         s.qual = q2.qual, s.qual_cv = q2.qual_cv;
                     }
                 }
@@ -1821,6 +1824,9 @@ class_ref:
             auto conversion_fn = [&] {
                 return at->is_class() && has_conversions(at) ? seq(ConvSeq::User, ConvSeq::Exact, ConvFn) : bad;
             };
+            // A non-const lvalue reference takes no temporary, so its class may stay incomplete.
+            if (cxx() && !in_runtime() && at->is_class() && !q->rref && !q->copy_in && !((q->pcv | b->cv) & Type::cv_const))
+                return conversion_fn();
             if (const MethodIndex* bits = conversion_bits(b->sd); bits && bits->closed && !verifying)
                 return conversion_fn();
             complete_lazy(b);
@@ -1889,10 +1895,21 @@ class_ref:
                 bound.clear();
                 if (!deduce(td, one, bound)) continue;
                 if (!fixed && fixed_param(td, 0) && !fixed_takes()) continue;
-                if (td->has_explicit) {
+                Type* p0 = td->pattern && td->pattern->kind == TypeKind::Func && !td->pattern->params.empty()
+                    ? Types::unqual(unref(td->pattern->params[0])) : nullptr;
+                bool of_class = !fixed && !in_runtime() && p0 && p0->kind == TypeKind::Dep && !(at->is_class() && at->sd->tmpl);
+                if (td->has_explicit || of_class) {
                     Func* f = nullptr;
                     softly([&] { return (f = instantiate_func(td, bound)) != nullptr; }, true);
                     if (!f || f->is_explicit) continue;
+                    // The parameter takes the argument by a standard conversion only.
+                    if (of_class && f->ty->params.size() > f->hidden) {
+                        if (conv_ctor_depth_ > 3) continue;
+                        ++conv_ctor_depth_;
+                        bool std = conv_seq(nullptr, f->ty->params[f->hidden], a, false, true).kind == ConvSeq::Standard;
+                        --conv_ctor_depth_;
+                        if (!std) continue;
+                    }
                 }
                 return seq(ConvSeq::User, ConvSeq::Exact);
             }
@@ -2074,6 +2091,7 @@ int Parser::compare_ics(const ConvSeq& x, const ConvSeq& y) {
                            : !y.user && x.to && y.to && x.to->is_struct() && (x.to == y.to || same_type(x.to, y.to));
         if (!same) return 0;
         if (x.second != y.second) return x.second < y.second ? 1 : -1;
+        if (x.user && x.ptr_to_bool != y.ptr_to_bool) return x.ptr_to_bool ? -1 : 1;
         if (x.derived_to_base && y.derived_to_base && x.to && y.to && x.to->sd != y.to->sd)
             if (int o = is_base_of(y.to, x.to, nullptr) ? 1 : is_base_of(x.to, y.to, nullptr) ? -1 : 0) return o;
         if (x.ref && y.ref && x.rref != y.rref && x.func_lvalue && y.func_lvalue) return x.rref ? -1 : 1;
@@ -3459,7 +3477,8 @@ const Parser::AdlSet& Parser::adl_set(const Vec<Expr*>& args) {
             }
         while (t->sd->outer) t = t->sd->outer;
         u32 ns = add_ns(t->sd->ns);
-        fresh.global_user |= !ns && (t->sd->user_class || t->sd->is_closure);
+        // A class that is only declared so far belongs to the program too.
+        fresh.global_user |= !ns && (t->sd->user_class || t->sd->is_closure || (!t->sd->complete && !t->sd->lazy && !lib_class));
     }
     for (usize i = 0, n = work.size(); i < n; ++i)
         if (Type* o = work[i]->sd->outer; o && o->is_class() && o->sd && !base_only[i]) push_class(o);

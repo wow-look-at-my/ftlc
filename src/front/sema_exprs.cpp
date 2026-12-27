@@ -945,6 +945,13 @@ Expr* Parser::same_class_prvalue(Type* ty, const Vec<Expr*>& args, bool braced) 
                     if (!et || !et->is_scalar() || !method_index(ty->sd)->conversions.empty()) return nullptr;
                 }
             }
+    // The cast names the type: the const of a function's return type does not survive it.
+    if (((a->ty->cv | a->b->ty->cv) & ~ty->cv) && !in_runtime()) {
+        Expr* v = arena().make<Expr>(*a->b);
+        v->ty = Types::qual(Types::unqual(v->ty), ty->cv);
+        a = arena().make<Expr>(*a);
+        a->b = v, a->ty = v->ty;
+    }
     return a;
 }
 
@@ -1613,6 +1620,22 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
             };
             return user_function_named(s) || has(l->ty) || has(r->ty);
         };
+        // A defaulted friend matches objects of its class exactly, so an operator that takes a base loses.
+        if ((op == ExprKind::Eq || op == ExprKind::Ne) && l->ty->is_struct() && l->ty->sd->default_eq && !in_runtime()
+            && same_type(Types::unqual(l->ty), Types::unqual(r->ty))) {
+            static const u32 sym_eq = interner().intern("operator==");
+            const Vec<Func*>& ms = methods_named(l->ty->sd, sym_eq);
+            if (!ms.empty() && none_of(ms, [](const Func* m) { return m->default_cmp_fn == 1; })) {
+                Expr* u = nullptr;
+                bool same = softly([&] { return (u = user_operator(op_name(op), {l, r}, loc, true)) != nullptr; })
+                    && u->kind == ExprKind::Call && u->fn && std::ranges::all_of(u->fn->ty->params, [&](Type* p) {
+                           Type* t = unref(p->kind == TypeKind::Ptr ? p->base : p);
+                           return t->is_struct() && t->sd == l->ty->sd;
+                       });
+                if (!same)
+                    if (Expr* dc = defaulted_compare(op, l, r, loc)) return dc;
+            }
+        }
         if (op >= ExprKind::Eq && op <= ExprKind::Ge
             && (!in_runtime() || (!sfinae_ && rewritable()) || dflt(l->ty) || dflt(r->ty))
             && (user(l->ty) || user(r->ty)) && !alone())
@@ -1637,6 +1660,7 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
         if ((op == ExprKind::Eq || op == ExprKind::Ne) && dflt(l->ty) && l->ty->sd->default_eq
             && same_type(Types::unqual(l->ty), Types::unqual(r->ty)) && sole_defaulted_eq(l->ty))
             if (Expr* dc = defaulted_compare(op, l, r, loc)) return dc;
+
         if (Expr* u = user_operator(op_name(op), {l, r}, loc)) {
             Expr* eq = nullptr;
             if (op == ExprKind::Ne && u->kind == ExprKind::Call && u->fn && !u->fn->runtime
@@ -2532,6 +2556,12 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
         }
         if (vec_differs_in_sign(l->ty, r->ty) || vec_mask_to(l->ty, r))
             return copy_into(l, reinterpret128(r, unqual(l->ty)), l->loc);
+        if (r->ty->is_struct() && r->ty->sd != l->ty->sd && !in_runtime() && contains(l->ty->sd->using_members, S_assign))
+            // 'using B::operator=' also brings in the implicit assignment of B.
+            for (const BaseSpec& b : l->ty->sd->bases)
+                if (b.ty->is_struct() && (b.ty->sd == r->ty->sd || is_base_of(b.ty, r->ty, nullptr))
+                    && via_using(l->ty->sd, S_assign, b.ty))
+                    return assign(deref(upcast(addr_of(l), b.ty, true), l->loc), r);
         if (!r->ty->is_struct() || (r->ty->sd != l->ty->sd && !is_base_of(l->ty, r->ty, nullptr))) {
             Vec<Expr*> a{r};
             Var* t = new_temp(l->ty, r->loc);

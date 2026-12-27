@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { buildLib } = require('../../build_lib.js');
+const { buildLib, kernelHeaders } = require('../../build_lib.js');
 
 const ftlc = process.env.FTLC || 'ftlc';
 const here = path.dirname(fs.realpathSync(__filename));
@@ -52,19 +52,6 @@ for (let i = 0; i < args.length; i++) {
 	else if (compile ? !a.startsWith('-') : /\.(o|c|cc|cpp)$/.test(a) && !a.startsWith('-')) out.push(a);
 	// ftlc has its own C and C++ runtime, so the toolchain's are not libraries to build.
 	else if (/\.a$/.test(a) && !/\/libc\+\+(abi)?\.a$/.test(a) && !libs.includes(a)) libs.push(a);
-}
-
-// The kernel's own headers, which Epic's sysroot also carries. ftlc has no copy of most of them. Only these three
-// folders are visible, so the host's C library headers never mix with ftlc's.
-function kernelHeaders() {
-	const dir = path.join(here, '..', '..', '..', 'build', 'kernel-headers');
-	const from = { linux: '/usr/include/linux', 'asm-generic': '/usr/include/asm-generic', asm: '/usr/include/x86_64-linux-gnu/asm' };
-	fs.mkdirSync(dir, { recursive: true });
-	for (const [name, target] of Object.entries(from)) {
-		if (!fs.existsSync(target)) throw new Error(`no ${target}: install the kernel headers (linux-libc-dev)`);
-		try { fs.symlinkSync(target, path.join(dir, name)); } catch (e) { if (e.code !== 'EEXIST') throw e; }
-	}
-	return dir;
 }
 
 async function main() {

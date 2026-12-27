@@ -592,14 +592,14 @@ bool Parser::converts_to_number_only(Type* cls) {
     Type* b = to->base;
     if (f->is_struct()) {
         if (is_i128(f) || is_sf(f) || is_cplx(f) || is_i128(b) || is_sf(b) || (f->is_class() && has_conversions(f))
-            || in_template_code())
+            || in_pattern_)
             return;
         diag_kind(DiagKind::FailedConversion, {{DiagEntity::Type, f}, {DiagEntity::Type, to}});
         fatal(e->loc, "invalid initialization of reference of type '{}' from expression of type '{}'",
               Types::display(to), Types::display(Types::unqual(f)));
     }
     if (to->rref || ((to->pcv | b->cv) & Type::cv_const) || !f->is_arith() || same_type(Types::unqual(f), Types::unqual(b))
-        || in_template_code())
+        || in_pattern_)
         return;
     diag_kind(DiagKind::FailedConversion, {{DiagEntity::Type, f}, {DiagEntity::Type, to}});
     fatal(e->loc, "cannot bind non-const lvalue reference of type '{}' to an rvalue of type '{}'",

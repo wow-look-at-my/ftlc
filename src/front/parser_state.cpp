@@ -1079,7 +1079,7 @@ const Entry* Parser::injected_entry(const void* p, EntryKind k) const {
 const Entry* Parser::base_class_name(u32 sym) const {
     for (Type* c : {cur_class_, body_class_})
         if (c && c->is_struct())
-            if (Type* b = named_base(c, sym)) return injected_entry(b);
+            if (Type* b = named_base(c, sym)) return injected_entry(c->sd->spec_of && c->sd->spec_of->name == sym ? c : b);
     auto lib_based = [&](Type* c) {
         if (!c || !c->is_class()) return false;
         return c->sd->lib_base || (!c->sd->bases.empty() && const_cast<Parser*>(this)->lib_base_type(c));
@@ -1100,8 +1100,13 @@ const Entry* Parser::base_class_name(u32 sym) const {
         return nullptr;
     };
     for (Type* c0 : {cur_class_, body_class_})
-        for (Type* c = c0; c && c->is_struct() && c->sd; c = c->sd->outer)
+        for (Type* c = c0; c && c->is_struct() && c->sd; c = c->sd->outer) {
+            // The class's own member hides the one of a base.
+            if (c->sd->nested_named(sym)) return nullptr;
+            for (auto& [n, td] : c->sd->nested_templates)
+                if (n == sym) return injected_entry(td, EntryKind::Template);
             if (TemplateDef* td = in_bases(in_bases, c, true, 0)) return injected_entry(td, EntryKind::Template);
+        }
     return nullptr;
 }
 

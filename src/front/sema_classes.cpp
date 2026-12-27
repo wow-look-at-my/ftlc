@@ -427,7 +427,11 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
     }
 parse_init:
     Expr* init;
-    if (toks_[pos_ - 1].kind == Tok::LBrace || is(Tok::LBrace) || no_init) {
+    if (toks_[pos_ - 1].kind == Tok::LParen && vt->is_class() && vt->sd && !is_ctad_placeholder(vt) && !in_runtime()) {
+        --pos_;
+        Vec<Expr*> args = parse_args();
+        init = finish_class_cast(Types::unqual(vt), args, nullptr, false, loc);
+    } else if (toks_[pos_ - 1].kind == Tok::LBrace || is(Tok::LBrace) || no_init) {
         if (toks_[pos_ - 1].kind == Tok::LBrace) pos_ -= 1;
         Expr* list = no_init ? mk(ExprKind::InitList, void_type, loc) : initializer();
         if (vt->is_vector()) {
@@ -931,7 +935,8 @@ void Parser::enter_class_scope(Type* cls, bool as_base) {
         Override base_enums(base_scope_, as_base);
         for (auto& [sym, v, ety] : sd->enumerators) declare(sym, EntryKind::EnumConst, ety, v, {});
     }
-    if (sd->tmpl || (sd->spec_of && as_base)) declare(sd->tmpl ? sd->tmpl->name : sd->spec_of->name, EntryKind::Type, cls, 0, {});
+    // The name of a specialization hides a base class of the same name.
+    if (sd->tmpl || (sd->spec_of && (as_base || named_base(cls, sd->spec_of->name)))) declare(sd->tmpl ? sd->tmpl->name : sd->spec_of->name, EntryKind::Type, cls, 0, {});
     else if (sd->name && sd->user_class) {
         const Entry* e = lookup(sd->name);
         if (!e || e->kind != EntryKind::Type || static_cast<Type*>(e->p)->sd != sd) declare(sd->name, EntryKind::Type, cls, 0, {});
@@ -977,6 +982,7 @@ bool Parser::class_scope_names(Type* cls, Vec<Pair<u32, Entry>>& out, bool as_ba
     for (auto& [sym, td] : sd->nested_templates) out.push_back({sym, {EntryKind::Template, 0, td, 0}});
     for (auto& [sym, v, ety] : sd->enumerators) out.push_back({sym, {EntryKind::EnumConst, 0, ety, v}});
     if (sd->tmpl) out.push_back({sd->tmpl->name, {EntryKind::Type, 0, cls, 0}});
+    else if (sd->spec_of && named_base(cls, sd->spec_of->name)) out.push_back({sd->spec_of->name, {EntryKind::Type, 0, cls, 0}});
     return true;
 }
 
@@ -1196,10 +1202,12 @@ bool Parser::declares_member(StructDef* sd, u32 name) {
 }
 
 [[gnu::noinline, gnu::cold]] bool Parser::enum_hidden_slow(const Entry* e, u32 sym) {
-    if (!cur_class_ || !cur_class_->is_struct()
-        || cur_class_->sd->bases.empty() || (cur_class_ == member_fn_class_ && e->depth > member_fn_depth_)
+    if (!cur_class_ || !cur_class_->is_struct() || (cur_class_ == member_fn_class_ && e->depth > member_fn_depth_)
         || static_slot(cur_class_->sd, sym, true) >= 0)
         return false;
+    // The enumerator then belongs to an enclosing class.
+    if (any_of(cur_class_->sd->fields, [&](const Field& f) { return f.name == sym; })) return true;
+    if (cur_class_->sd->bases.empty()) return false;
     Pair<Type*, Type*> amb{};
     Type* d = member_class(cur_class_, sym, &amb, 0, true);
     return amb.first || (d && static_slot(d->sd, sym, true) < 0);
@@ -2364,6 +2372,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             if (!(peek().kind == Tok::Ident && peek(1).kind == Tok::Assign)) {
                 for (;;) {
                     bool tn = accept(Tok::KwTypename);
+                    if (!tn && is(Tok::ColonColon) && peek(1).kind == Tok::Ident) next();
                     if (tn) {
                         usize e = pos_;
                         int d = 0;
@@ -2673,7 +2682,7 @@ Type* Parser::class_body(Type* st, u32 name) {
         }
         bool is_dtor = is(Tok::Tilde);
         usize ck = 1;
-        if (cxx() && peek().kind == Tok::Ident && peek().sym == ctor_name && peek(1).kind == Tok::Lt && sd->tmpl) {
+        if (cxx() && peek().kind == Tok::Ident && peek().sym == ctor_name && peek(1).kind == Tok::Lt && (sd->tmpl || sd->ctor_name)) {
             usize sv = pos_;
             next();
             skip_angles();
@@ -2687,7 +2696,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                             && peek(ck + 1).kind != Tok::AmpAmp && !is_friend))) {
             if (is_dtor) next();
             next();
-            if (is(Tok::Lt) && sd->tmpl) skip_angles();
+            if (is(Tok::Lt) && (sd->tmpl || sd->ctor_name)) skip_angles();
             Vec<Var*> params;
             SrcLoc at = peek().loc();
             Type* fty = declarator(void_type, nullptr, &params);
@@ -3310,6 +3319,21 @@ Type* Parser::class_body(Type* st, u32 name) {
                             || (ft->is_scalar() && init->kind == ExprKind::InitList && !g->is_const))
                     ? check_init(ft, init)
                     : nullptr;
+                if (init && dyn && !checked && (is_constexpr || ds.is_constexpr) && ft->is_aggregate()) {
+                    fn_ = global_init_func();
+                    checked = check_init(ft, init);
+                    fn_ = sv_fn;
+                    if (!constant_init(checked)) {
+                        Vec<u8> img;
+                        Vec<Var::Reloc> relocs;
+                        if (!const_eval_data(checked, ft, img, &relocs)) constexpr_failed(fname, dloc);
+                        g->data = std::move(img);
+                        g->relocs = std::move(relocs);
+                        g->has_init = g->const_agg = true;
+                        add_static();
+                        continue;
+                    }
+                }
                 if (checked && !constant_init(checked)) {
                     Expr* c = checked;
                     Vec<u8> img;
@@ -5725,6 +5749,14 @@ Expr* Parser::construct_impl(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc,
             return copy_into(obj, args[0], loc, true, InitKind::Direct, as_sub);
         }
     }
+    // The implicit copy constructor beats constructors that need a conversion of the source object.
+    if (copy && cxx() && !in_runtime() && !ctors.empty() && has_conversions(args[0]->ty) && none_of(ctors, [&](Func* m) {
+            usize first = sret_count(m) + 1;
+            if (m->ty->params.size() <= first) return false;
+            Type* p = unref(m->ty->params[first]);
+            return m->inst_of || (p->is_struct() && (p->sd == cls->sd || p->sd == args[0]->ty->sd));
+        }))
+        return copy_into(obj, args[0], loc, true, InitKind::Direct, as_sub);
     if (!ctors.empty()) {
         Vec<Expr*> full{obj};
         full.insert(full.end(), args.begin(), args.end());

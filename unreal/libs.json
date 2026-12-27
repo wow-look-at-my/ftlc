@@ -6,13 +6,648 @@
 	},
 	"libz.a": {
 		"root": "ThirdParty/zlib/1.3",
-		"sources": ["*.c"],
-		"flags": ["-std=gnu11"]
+		"sources": ["*.c", "contrib/minizip/zip.c", "contrib/minizip/unzip.c", "contrib/minizip/ioapi.c"],
+		"flags": ["-std=gnu11", "-DHAVE_UNISTD_H", "-I{root}"]
+	},
+	"libjemalloc_pic.a": {
+		"archives": ["ThirdParty/jemalloc/build/jemalloc-3.6.0.tar.bz2"],
+		"top": "jemalloc-3.6.0",
+		"sources": ["src/*.c"],
+		"exclude": ["src/zone.c"],
+		"flags": ["-std=gnu11", "-D_GNU_SOURCE", "-D_REENTRANT", "-I{config}/jemalloc", "-I{root}/include"]
 	},
 	"liboo2corelinux64.a": {
-		"root": "Runtime/OodleDataCompression/Sdks/2.9.16/src",
-		"zip": "oodle2_src_for_unreal_data_2.9.16.zip",
+		"archives": ["Runtime/OodleDataCompression/Sdks/2.9.16/src/oodle2_src_for_unreal_data_2.9.16.zip"],
 		"sources": ["oodle2/core/*.cpp", "oodle2/base/*.cpp"],
 		"flags": ["-DOODLE_BUILDING_LIB", "-I{root}/oodle2/core/public", "-I{root}/oodle2/core", "-I{root}/oodle2/base", "-I{root}/oodle2"]
+	},
+	"liboo2netlinux64.a": {
+		"archives": [
+			"../Plugins/Compression/OodleNetwork/Sdks/2.9.16/src/oodle2_src_for_unreal_network_2.9.16.zip",
+			"Runtime/OodleDataCompression/Sdks/2.9.16/src/oodle2_src_for_unreal_data_2.9.16.zip"
+		],
+		"sources": [
+			"oodle2/network/oodlestaticlzp.cpp", "oodle2/network/oonet2.cpp", "oodle2/network/rrtans.cpp", "oodle2/network/rrarithcoder.cpp",
+			"oodle2/core/rrbase.cpp", "oodle2/core/rrmath.cpp", "oodle2/core/cpux86.cpp", "oodle2/core/histogram.cpp", "oodle2/core/log2table.cpp",
+			"oodle2/core/longrangematcher.cpp", "oodle2/core/lzasserts.cpp", "oodle2/core/newlz_simd.cpp", "oodle2/core/newlz_simd_sse4.cpp",
+			"oodle2/core/oodlebase.cpp", "oodle2/core/oodlecoreplugins.cpp", "oodle2/core/oodlemalloc.cpp", "oodle2/core/oodlejob.cpp",
+			"oodle2/core/threadprofiler.cpp", "oodle2/core/rrbytepacking.cpp", "oodle2/core/rrcompressutil.cpp", "oodle2/core/rrlog.cpp",
+			"oodle2/core/rrlogutil.cpp", "oodle2/core/rrmemutil.cpp", "oodle2/core/rrrand.cpp", "oodle2/core/rrvarbits.cpp",
+			"oodle2/core/suffixtrie.cpp", "oodle2/core/suffixtriematcher.cpp"
+		],
+		"flags": [
+			"-DOODLE_BUILDING_LIB", "-DOODLE_BUILDING_NETWORK", "-I{root}/oodle2/network", "-I{root}/oodle2/core/public", "-I{root}/oodle2/core",
+			"-I{root}/oodle2/base", "-I{root}/oodle2"
+		]
+	},
+	"libicu_fPIC.a": {
+		"root": "ThirdParty/ICU/icu4c-64_1/source",
+		"sources": ["stubdata/stubdata.cpp", "common/*.cpp", "i18n/*.cpp", "io/*.cpp"],
+		"flags": [
+			"-std=c++11", "-DU_STATIC_IMPLEMENTATION", "-DU_ATTRIBUTE_DEPRECATED=", "-DUCONFIG_NO_FILE_IO", "-DU_COMMON_IMPLEMENTATION",
+			"-DU_I18N_IMPLEMENTATION", "-DU_IO_IMPLEMENTATION", "-I{root}/common", "-I{root}/i18n"
+		]
+	},
+	"libssl.a": {
+		"url": "https://www.openssl.org/source/old/1.1.1/openssl-1.1.1t.tar.gz",
+		"sha256": "8dee9b24bdb1dcbf0c3d1e9b02fb8f6bf22165e807f45adeb7c9677536859d3b",
+		"top": "openssl-1.1.1t",
+		"sources": ["ssl/*.c", "ssl/record/*.c", "ssl/statem/*.c"],
+		"flags": [
+			"-std=gnu11", "-DOPENSSL_PIC", "-DNDEBUG", "-DOPENSSL_NO_ASM", "-DOPENSSL_NO_STATIC_ENGINE", "-I{config}/openssl", "-I{root}",
+			"-I{root}/include", "-I{engine}/ThirdParty/OpenSSL/1.1.1t/include/Unix"
+		]
+	},
+	"libpng.a": {
+		"root": "ThirdParty/libPNG/libPNG-1.6.44",
+		"sources": [
+			"png.c", "pngerror.c", "pngget.c", "pngmem.c", "pngpread.c", "pngread.c", "pngrio.c", "pngrtran.c", "pngrutil.c", "pngset.c",
+			"pngtrans.c", "pngwio.c", "pngwrite.c", "pngwtran.c", "pngwutil.c", "intel/intel_init.c", "intel/filter_sse2_intrinsics.c"
+		],
+		"flags": ["-std=gnu11", "-DPNG_INTEL_SSE_OPT=1", "-I{root}", "-I{engine}/ThirdParty/zlib/1.3"]
+	},
+	"libfreetype.a": {
+		"root": "ThirdParty/FreeType2/FreeType2-2.14.1",
+		"sources": [
+			"src/autofit/autofit.c", "src/base/ftbase.c", "src/base/ftbbox.c", "src/base/ftbdf.c", "src/base/ftbitmap.c", "src/base/ftcid.c",
+			"src/base/ftfstype.c", "src/base/ftgasp.c", "src/base/ftglyph.c", "src/base/ftgxval.c", "src/base/ftinit.c", "src/base/ftmm.c",
+			"src/base/ftotval.c", "src/base/ftpatent.c", "src/base/ftpfr.c", "src/base/ftstroke.c", "src/base/ftsynth.c", "src/base/fttype1.c",
+			"src/base/ftwinfnt.c", "src/bdf/bdf.c", "src/bzip2/ftbzip2.c", "src/cache/ftcache.c", "src/cff/cff.c", "src/cid/type1cid.c",
+			"src/gzip/ftgzip.c", "src/lzw/ftlzw.c", "src/pcf/pcf.c", "src/pfr/pfr.c", "src/psaux/psaux.c", "src/pshinter/pshinter.c",
+			"src/psnames/psnames.c", "src/raster/raster.c", "src/sdf/sdf.c", "src/sfnt/sfnt.c", "src/smooth/smooth.c", "src/svg/svg.c",
+			"src/truetype/truetype.c", "src/type1/type1.c", "src/type42/type42.c", "src/winfonts/winfnt.c", "builds/unix/ftsystem.c",
+			"src/base/ftdebug.c"
+		],
+		"flags": [
+			"-std=gnu11", "-DFT2_BUILD_LIBRARY", "-DHAVE_UNISTD_H=1", "-DHAVE_FCNTL_H=1", "-DFT_CONFIG_OPTION_SYSTEM_ZLIB",
+			"-DFT_CONFIG_OPTION_USE_PNG", "-I{root}/include", "-I{engine}/ThirdParty/zlib/1.3", "-I{engine}/ThirdParty/libPNG/libPNG-1.6.44"
+		]
+	},
+	"libharfbuzz_fPIC.a": {
+		"root": "ThirdParty/HarfBuzz/harfbuzz-2.4.0",
+		"sources": ["src/*.cc"],
+		"exclude": [
+			"src/hb-coretext.cc", "src/hb-directwrite.cc", "src/hb-glib.cc", "src/hb-gobject-structs.cc", "src/hb-graphite2.cc", "src/hb-ucdn.cc",
+			"src/hb-uniscribe.cc", "src/main.cc", "src/test.cc", "src/test-buffer-serialize.cc", "src/test-iter.cc", "src/test-name-table.cc",
+			"src/test-ot-color.cc", "src/test-size-params.cc", "src/test-unicode-ranges.cc", "src/test-would-substitute.cc", "src/dump-indic-data.cc",
+			"src/dump-khmer-data.cc", "src/dump-myanmar-data.cc", "src/dump-use-data.cc"
+		],
+		"flags": [
+			"-std=c++20", "-DHAVE_CONFIG_H", "-DHAVE_ROUND", "-DHAVE_OT", "-DHAVE_FALLBACK", "-DHAVE_ICU", "-DHAVE_ICU_BUILTIN",
+			"-Dhb_malloc_impl=HarfBuzzMalloc", "-Dhb_calloc_impl=HarfBuzzCalloc", "-Dhb_realloc_impl=HarfBuzzRealloc", "-Dhb_free_impl=HarfBuzzFree",
+			"-I{root}/BuildForUE/src", "-I{engine}/ThirdParty/FreeType2/FreeType2-2.14.1/devel",
+			"-I{engine}/ThirdParty/FreeType2/FreeType2-2.14.1/include", "-I{engine}/ThirdParty/ICU/icu4c-64_1/include"
+		]
+	},
+	"libtiff.a": {
+		"url": "https://download.osgeo.org/libtiff/tiff-4.2.0.tar.gz",
+		"sha256": "eb0484e568ead8fa23b513e9b0041df7e327f4ee2d22db5a533929dfc19633cb",
+		"top": "tiff-4.2.0",
+		"sources": [
+			"libtiff/tif_aux.c", "libtiff/tif_close.c", "libtiff/tif_codec.c", "libtiff/tif_color.c", "libtiff/tif_compress.c", "libtiff/tif_dir.c",
+			"libtiff/tif_dirinfo.c", "libtiff/tif_dirread.c", "libtiff/tif_dirwrite.c", "libtiff/tif_dumpmode.c", "libtiff/tif_error.c",
+			"libtiff/tif_extension.c", "libtiff/tif_fax3.c", "libtiff/tif_fax3sm.c", "libtiff/tif_flush.c", "libtiff/tif_getimage.c",
+			"libtiff/tif_jbig.c", "libtiff/tif_jpeg.c", "libtiff/tif_jpeg_12.c", "libtiff/tif_luv.c", "libtiff/tif_lzma.c", "libtiff/tif_lzw.c",
+			"libtiff/tif_next.c", "libtiff/tif_ojpeg.c", "libtiff/tif_open.c", "libtiff/tif_packbits.c", "libtiff/tif_pixarlog.c",
+			"libtiff/tif_predict.c", "libtiff/tif_print.c", "libtiff/tif_read.c", "libtiff/tif_strip.c", "libtiff/tif_swab.c",
+			"libtiff/tif_thunder.c", "libtiff/tif_tile.c", "libtiff/tif_version.c", "libtiff/tif_warning.c", "libtiff/tif_webp.c",
+			"libtiff/tif_write.c", "libtiff/tif_zip.c", "libtiff/tif_zstd.c", "libtiff/tif_unix.c"
+		],
+		"flags": [
+			"-std=gnu11", "-I{engine}/ThirdParty/LibTiff/Source/Unix/x86_64-unknown-linux-gnu", "-I{root}/libtiff", "-I{engine}/ThirdParty/zlib/1.3",
+			"-I{config}/libjpeg-turbo", "-I{libturbojpeg.a}"
+		]
+	},
+	"uejpeg_linux.a": {
+		"archives": ["Runtime/UEJpegComp/Source/uejpeg.zip"],
+		"sources": ["uejpeg.c"],
+		"flags": ["-std=gnu11", "-I{root}", "-I{root}/ext", "-I{engine}/Runtime/UEJpegComp/Source"]
+	},
+	"libImath-3_2.a": {
+		"root": "ThirdParty/Imath/Imath-3.2.2/src/Imath",
+		"sources": ["half.cpp", "ImathColorAlgo.cpp", "ImathFun.cpp", "ImathMatrixAlgo.cpp", "ImathRandom.cpp"],
+		"flags": ["-std=c++17", "-I{root}", "-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include/Imath"]
+	},
+	"libIex-3_4.a": {
+		"root": "ThirdParty/openexr/openexr-3.4.3/src/lib/Iex",
+		"sources": ["*.cpp"],
+		"flags": ["-std=c++17", "-I{config}/openexr", "-I{root}", "-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/OpenEXR"]
+	},
+	"libIlmThread-3_4.a": {
+		"root": "ThirdParty/openexr/openexr-3.4.3/src/lib/IlmThread",
+		"sources": ["*.cpp"],
+		"flags": [
+			"-std=c++17", "-I{config}/openexr", "-I{root}", "-I{root}/../Iex", "-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/OpenEXR"
+		]
+	},
+	"libOpenEXRCore-3_4.a": {
+		"root": "ThirdParty/openexr/openexr-3.4.3/src/lib/OpenEXRCore",
+		"sources": [],
+		"flags": [
+			"-I{config}/openexr", "-I{root}", "-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/OpenEXR",
+			"-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/openjph", "-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include",
+			"-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include/Imath", "-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include"
+		],
+		"groups": [
+			{
+				"sources": ["*.c"],
+				"flags": ["-std=gnu11"]
+			},
+			{
+				"sources": ["*.cpp"],
+				"flags": ["-std=c++17"]
+			}
+		]
+	},
+	"libOpenEXR-3_4.a": {
+		"root": "ThirdParty/openexr/openexr-3.4.3/src/lib/OpenEXR",
+		"sources": ["*.cpp"],
+		"exclude": ["b44ExpLogTable.cpp", "dwaLookups.cpp"],
+		"flags": [
+			"-std=c++17", "-I{config}/openexr", "-I{root}", "-I{root}/../Iex", "-I{root}/../IlmThread", "-I{root}/../OpenEXRCore",
+			"-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/OpenEXR", "-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include/Imath",
+			"-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include"
+		]
+	},
+	"libOpenEXRUtil-3_4.a": {
+		"root": "ThirdParty/openexr/openexr-3.4.3/src/lib/OpenEXRUtil",
+		"sources": ["*.cpp"],
+		"flags": [
+			"-std=c++17", "-I{config}/openexr", "-I{root}", "-I{root}/../OpenEXR", "-I{root}/../Iex", "-I{root}/../IlmThread",
+			"-I{root}/../OpenEXRCore", "-I{engine}/ThirdParty/openexr/Deploy/openexr-3.4.3/include/OpenEXR",
+			"-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include/Imath", "-I{engine}/ThirdParty/Imath/Deploy/Imath-3.2.2/include"
+		]
+	},
+	"libopenjph.a": {
+		"url": "https://github.com/aous72/OpenJPH/archive/refs/tags/0.24.5.tar.gz",
+		"sha256": "46e33b5c61798bc0fb5aef19bcdd2aa8d207cecc0d389293ee3cf0524165c648",
+		"top": "OpenJPH-0.24.5/src/core",
+		"sources": ["codestream/*.cpp", "coding/*.cpp", "others/*.cpp", "transform/*.cpp"],
+		"exclude": [
+			"codestream/ojph_codestream_wasm.cpp", "coding/ojph_block_decoder_wasm.cpp", "transform/ojph_colour_wasm.cpp",
+			"transform/ojph_transform_wasm.cpp"
+		],
+		"flags": ["-std=c++14", "-I{root}/common", "-I{root}/openjph", "-I{root}"]
+	},
+	"libogg.a": {
+		"root": "ThirdParty/Ogg/libogg-1.2.2",
+		"sources": ["src/bitwise.c", "src/framing.c"],
+		"flags": ["-std=gnu11", "-DLINUX", "-I{root}/include"]
+	},
+	"libvorbis.a": {
+		"root": "ThirdParty/Vorbis/libvorbis-1.3.2/lib",
+		"sources": ["*.c"],
+		"exclude": ["barkmel.c", "psytune.c", "tone.c", "vorbisenc.c", "vorbisfile.c"],
+		"flags": ["-std=gnu11", "-DLINUX", "-I{root}", "-I{root}/../include", "-I{engine}/ThirdParty/Ogg/libogg-1.2.2/include"]
+	},
+	"libvorbisfile.a": {
+		"root": "ThirdParty/Vorbis/libvorbis-1.3.2/lib",
+		"sources": ["vorbisfile.c"],
+		"flags": ["-std=gnu11", "-DLINUX", "-I{root}", "-I{root}/../include", "-I{engine}/ThirdParty/Ogg/libogg-1.2.2/include"]
+	},
+	"libvorbisenc.a": {
+		"root": "ThirdParty/Vorbis/libvorbis-1.3.2/lib",
+		"sources": ["vorbisenc.c"],
+		"flags": ["-std=gnu11", "-DLINUX", "-I{root}", "-I{root}/../include", "-I{engine}/ThirdParty/Ogg/libogg-1.2.2/include"]
+	},
+	"libresampler.a": {
+		"root": "ThirdParty/libOpus/opus-1.1",
+		"sources": ["speex_resampler/resample.c"],
+		"flags": ["-std=gnu11", "-I{root}/include"]
+	},
+	"libMikkTSpace.a": {
+		"root": "ThirdParty/MikkTSpace",
+		"sources": ["src/mikktspace.c"],
+		"flags": ["-std=gnu11", "-I{root}/inc"]
+	},
+	"libradaudio_decoder_linux64.a": {
+		"root": "Runtime/RadAudioCodec/SDK/Src",
+		"sources": [
+			"RadAudio/cpux86.cpp", "RadAudio/radaudio_mdct.cpp", "RadAudio/radaudio_mdct_neon.cpp", "RadAudio/radaudio_mdct_sse2.cpp",
+			"RadAudio/radaudio_mdct_avx2.cpp", "RadA/rada_decode.cpp"
+		],
+		"flags": [
+			"-DNDEBUG", "-DUSING_EGT", "-D__RADINSTATICLIB__", "-DRADAUDIO_WRAP=UERA", "-DRADA_WRAP=UERA", "-I{root}/RadAudio", "-I{root}/RadA",
+			"-I{root}/../Include"
+		],
+		"groups": [
+			{
+				"sources": [
+					"RadAudio/radaudio_decoder.c", "RadAudio/radaudio_decoder_sse2.c", "RadAudio/radaudio_decoder_sse4.c",
+					"RadAudio/radaudio_decoder_avx2.c", "RadAudio/radaudio_decoder_neon.c"
+				],
+				"flags": ["-std=gnu11"]
+			}
+		]
+	},
+	"libbinka_ue_decode_lnx64_static.a": {
+		"root": "Runtime/BinkAudioDecoder/SDK/BinkAudio/Src",
+		"sources": ["binka_ue_decode.cpp", "binkacd.cpp", "radfft.cpp"],
+		"flags": ["-DNDEBUG", "-D__RADINSTATICLIB__", "-DWRAP_PUBLICS=UEBA", "-I{root}", "-I{root}/../Include"],
+		"groups": [
+			{
+				"sources": ["x86_cpu.c"],
+				"flags": ["-std=gnu11"]
+			}
+		]
+	},
+	"libdraco.a": {
+		"url": "https://github.com/google/draco/archive/refs/tags/1.5.6.tar.gz",
+		"sha256": "0280888e5b8e4c4fb93bf40e65e4e8a1ba316a0456f308164fb5c2b2b0c282d6",
+		"top": "draco-1.5.6/src/draco",
+		"sources": [
+			"attributes/attribute_octahedron_transform.cc", "attributes/attribute_quantization_transform.cc", "attributes/attribute_transform.cc",
+			"attributes/geometry_attribute.cc", "attributes/point_attribute.cc", "compression/attributes/attributes_decoder.cc",
+			"compression/attributes/kd_tree_attributes_decoder.cc", "compression/attributes/sequential_attribute_decoder.cc",
+			"compression/attributes/sequential_attribute_decoders_controller.cc", "compression/attributes/sequential_integer_attribute_decoder.cc",
+			"compression/attributes/sequential_normal_attribute_decoder.cc", "compression/attributes/sequential_quantization_attribute_decoder.cc",
+			"compression/attributes/attributes_encoder.cc", "compression/attributes/kd_tree_attributes_encoder.cc",
+			"compression/attributes/sequential_attribute_encoder.cc", "compression/attributes/sequential_attribute_encoders_controller.cc",
+			"compression/attributes/sequential_integer_attribute_encoder.cc", "compression/attributes/sequential_normal_attribute_encoder.cc",
+			"compression/attributes/sequential_quantization_attribute_encoder.cc",
+			"compression/attributes/prediction_schemes/prediction_scheme_encoder_factory.cc", "compression/bit_coders/adaptive_rans_bit_decoder.cc",
+			"compression/bit_coders/adaptive_rans_bit_encoder.cc", "compression/bit_coders/direct_bit_decoder.cc",
+			"compression/bit_coders/direct_bit_encoder.cc", "compression/bit_coders/rans_bit_decoder.cc",
+			"compression/bit_coders/rans_bit_encoder.cc", "compression/bit_coders/symbol_bit_decoder.cc",
+			"compression/bit_coders/symbol_bit_encoder.cc", "compression/decode.cc", "compression/encode.cc", "compression/expert_encode.cc",
+			"compression/entropy/shannon_entropy.cc", "compression/entropy/symbol_decoding.cc", "compression/entropy/symbol_encoding.cc",
+			"compression/mesh/mesh_decoder.cc", "compression/mesh/mesh_edgebreaker_decoder.cc", "compression/mesh/mesh_edgebreaker_decoder_impl.cc",
+			"compression/mesh/mesh_sequential_decoder.cc", "compression/mesh/mesh_edgebreaker_encoder.cc",
+			"compression/mesh/mesh_edgebreaker_encoder_impl.cc", "compression/mesh/mesh_encoder.cc", "compression/mesh/mesh_sequential_encoder.cc",
+			"compression/draco_compression_options.cc", "compression/point_cloud/point_cloud_decoder.cc",
+			"compression/point_cloud/point_cloud_kd_tree_decoder.cc", "compression/point_cloud/point_cloud_sequential_decoder.cc",
+			"compression/point_cloud/point_cloud_encoder.cc", "compression/point_cloud/point_cloud_kd_tree_encoder.cc",
+			"compression/point_cloud/point_cloud_sequential_encoder.cc", "core/bit_utils.cc", "core/bounding_box.cc", "core/cycle_timer.cc",
+			"core/data_buffer.cc", "core/decoder_buffer.cc", "core/divide.cc", "core/draco_types.cc", "core/encoder_buffer.cc", "core/hash_utils.cc",
+			"core/options.cc", "core/quantization_utils.cc", "io/file_reader_factory.cc", "io/file_utils.cc", "io/file_writer_factory.cc",
+			"io/file_writer_utils.cc", "io/mesh_io.cc", "io/obj_decoder.cc", "io/obj_encoder.cc", "io/parser_utils.cc", "io/ply_decoder.cc",
+			"io/ply_encoder.cc", "io/ply_reader.cc", "io/stl_decoder.cc", "io/stl_encoder.cc", "io/point_cloud_io.cc", "io/stdio_file_reader.cc",
+			"io/stdio_file_writer.cc", "mesh/corner_table.cc", "mesh/mesh.cc", "mesh/mesh_are_equivalent.cc", "mesh/mesh_attribute_corner_table.cc",
+			"mesh/mesh_cleanup.cc", "mesh/mesh_features.cc", "mesh/mesh_misc_functions.cc", "mesh/mesh_stripifier.cc",
+			"mesh/triangle_soup_mesh_builder.cc", "metadata/geometry_metadata.cc", "metadata/metadata.cc", "metadata/property_table.cc",
+			"metadata/structural_metadata.cc", "metadata/metadata_decoder.cc", "metadata/metadata_encoder.cc", "animation/keyframe_animation.cc",
+			"animation/keyframe_animation_decoder.cc", "animation/keyframe_animation_encoder.cc", "point_cloud/point_cloud.cc",
+			"point_cloud/point_cloud_builder.cc", "compression/point_cloud/algorithms/dynamic_integer_points_kd_tree_decoder.cc",
+			"compression/point_cloud/algorithms/float_points_tree_decoder.cc",
+			"compression/point_cloud/algorithms/dynamic_integer_points_kd_tree_encoder.cc",
+			"compression/point_cloud/algorithms/float_points_tree_encoder.cc"
+		],
+		"flags": ["-std=c++17", "-I{root}/..", "-I{engine}/../Plugins/Interchange/Runtime/Source/ThirdParty/Draco/include"]
+	},
+	"libwebm.a": {
+		"root": "../Plugins/Media/WebMMedia/Source/ThirdParty/webm/1.0.0.27",
+		"sources": ["mkvmuxer.cpp", "mkvmuxerutil.cpp", "mkvparser.cpp", "mkvreader.cpp", "mkvwriter.cpp"],
+		"flags": ["-std=c++11", "-I{root}"]
+	},
+	"libvpx.a": {
+		"archives": ["ThirdParty/libvpx/build/libvpx-1.14.1.tar.gz"],
+		"top": "libvpx-1.14.1",
+		"sources": [
+			"vpx/src/vpx_decoder.c", "vpx/src/vpx_encoder.c", "vpx/src/vpx_codec.c", "vpx/src/vpx_image.c", "vpx/src/vpx_tpl.c", "vpx_mem/vpx_mem.c",
+			"vpx_scale/generic/vpx_scale.c", "vpx_scale/generic/yv12config.c", "vpx_scale/generic/yv12extend.c", "vpx_scale/generic/gen_scalers.c",
+			"vpx_scale/vpx_scale_rtcd.c", "vpx_dsp/prob.c", "vpx_dsp/bitwriter.c", "vpx_dsp/bitwriter_buffer.c", "vpx_dsp/psnr.c", "vpx_dsp/sse.c",
+			"vpx_dsp/bitreader.c", "vpx_dsp/bitreader_buffer.c", "vpx_dsp/intrapred.c", "vpx_dsp/add_noise.c", "vpx_dsp/deblock.c",
+			"vpx_dsp/vpx_convolve.c", "vpx_dsp/loopfilter.c", "vpx_dsp/fwd_txfm.c", "vpx_dsp/inv_txfm.c", "vpx_dsp/quantize.c", "vpx_dsp/avg.c",
+			"vpx_dsp/skin_detection.c", "vpx_dsp/sad.c", "vpx_dsp/subtract.c", "vpx_dsp/sum_squares.c", "vpx_dsp/variance.c",
+			"vpx_dsp/vpx_dsp_rtcd.c", "vpx_util/vpx_thread.c", "vpx_util/vpx_write_yuv_frame.c", "vp8/common/alloccommon.c", "vp8/common/blockd.c",
+			"vp8/common/dequantize.c", "vp8/common/entropy.c", "vp8/common/entropymode.c", "vp8/common/entropymv.c", "vp8/common/extend.c",
+			"vp8/common/filter.c", "vp8/common/findnearmv.c", "vp8/common/generic/systemdependent.c", "vp8/common/idct_blk.c", "vp8/common/idctllm.c",
+			"vp8/common/rtcd.c", "vp8/common/vp8_loopfilter.c", "vp8/common/loopfilter_filters.c", "vp8/common/mbpitch.c", "vp8/common/modecont.c",
+			"vp8/common/quant_common.c", "vp8/common/reconinter.c", "vp8/common/reconintra.c", "vp8/common/reconintra4x4.c",
+			"vp8/common/setupintrarecon.c", "vp8/common/swapyv12buffer.c", "vp8/common/treecoder.c", "vp8/common/mfqe.c", "vp8/common/postproc.c",
+			"vp8/vp8_cx_iface.c", "vp8/encoder/bitstream.c", "vp8/encoder/boolhuff.c", "vp8/encoder/copy_c.c", "vp8/encoder/dct.c",
+			"vp8/encoder/encodeframe.c", "vp8/encoder/encodeintra.c", "vp8/encoder/encodemb.c", "vp8/encoder/encodemv.c", "vp8/encoder/ethreading.c",
+			"vp8/encoder/denoising.c", "vp8/encoder/lookahead.c", "vp8/encoder/mcomp.c", "vp8/encoder/modecosts.c", "vp8/encoder/onyx_if.c",
+			"vp8/encoder/pickinter.c", "vp8/encoder/picklpf.c", "vp8/encoder/vp8_quantize.c", "vp8/encoder/ratectrl.c", "vp8/encoder/rdopt.c",
+			"vp8/encoder/segmentation.c", "vp8/common/vp8_skin_detection.c", "vp8/encoder/tokenize.c", "vp8/encoder/treewriter.c",
+			"vp8/encoder/mr_dissim.c", "vp8/vp8_dx_iface.c", "vp8/decoder/dboolhuff.c", "vp8/decoder/decodemv.c", "vp8/decoder/decodeframe.c",
+			"vp8/decoder/detokenize.c", "vp8/decoder/onyxd_if.c", "vp8/decoder/threading.c", "vp9/vp9_iface_common.c", "vp9/common/vp9_alloccommon.c",
+			"vp9/common/vp9_blockd.c", "vp9/common/vp9_entropy.c", "vp9/common/vp9_entropymode.c", "vp9/common/vp9_entropymv.c",
+			"vp9/common/vp9_frame_buffers.c", "vp9/common/vp9_idct.c", "vp9/common/vp9_filter.c", "vp9/common/vp9_pred_common.c",
+			"vp9/common/vp9_rtcd.c", "vp9/common/vp9_scale.c", "vp9/common/vp9_seg_common.c", "vp9/common/vp9_tile_common.c",
+			"vp9/common/vp9_loopfilter.c", "vp9/common/vp9_thread_common.c", "vp9/common/vp9_mvref_common.c", "vp9/common/vp9_quant_common.c",
+			"vp9/common/vp9_reconinter.c", "vp9/common/vp9_reconintra.c", "vp9/common/vp9_common_data.c", "vp9/common/vp9_scan.c",
+			"vp9/common/vp9_postproc.c", "vp9/common/vp9_mfqe.c", "vp9/vp9_cx_iface.c", "vp9/encoder/vp9_bitstream.c",
+			"vp9/encoder/vp9_context_tree.c", "vp9/encoder/vp9_cost.c", "vp9/encoder/vp9_dct.c", "vp9/encoder/vp9_denoiser.c",
+			"vp9/encoder/vp9_encodeframe.c", "vp9/encoder/vp9_encodemb.c", "vp9/encoder/vp9_encodemv.c", "vp9/encoder/vp9_ethread.c",
+			"vp9/encoder/vp9_extend.c", "vp9/encoder/vp9_frame_scale.c", "vp9/encoder/vp9_lookahead.c", "vp9/encoder/vp9_multi_thread.c",
+			"vp9/encoder/vp9_mcomp.c", "vp9/encoder/vp9_encoder.c", "vp9/encoder/vp9_picklpf.c", "vp9/encoder/vp9_quantize.c",
+			"vp9/encoder/vp9_ratectrl.c", "vp9/encoder/vp9_rd.c", "vp9/encoder/vp9_rdopt.c", "vp9/encoder/vp9_pickmode.c",
+			"vp9/encoder/vp9_segmentation.c", "vp9/encoder/vp9_speed_features.c", "vp9/encoder/vp9_subexp.c", "vp9/encoder/vp9_svc_layercontext.c",
+			"vp9/encoder/vp9_resize.c", "vp9/encoder/vp9_tokenize.c", "vp9/encoder/vp9_treewriter.c", "vp9/encoder/vp9_aq_cyclicrefresh.c",
+			"vp9/encoder/vp9_skin_detection.c", "vp9/encoder/vp9_noise_estimate.c", "vp9/encoder/vp9_ext_ratectrl.c", "vp9/encoder/vp9_tpl_model.c",
+			"vp9/vp9_dx_iface.c", "vp9/decoder/vp9_decodemv.c", "vp9/decoder/vp9_decodeframe.c", "vp9/decoder/vp9_detokenize.c",
+			"vp9/decoder/vp9_decoder.c", "vp9/decoder/vp9_dsubexp.c", "vp9/decoder/vp9_job_queue.c"
+		],
+		"flags": ["-std=gnu11", "-I{config}/libvpx", "-I{root}"]
+	},
+	"libcrypto.a": {
+		"url": "https://www.openssl.org/source/old/1.1.1/openssl-1.1.1t.tar.gz",
+		"sha256": "8dee9b24bdb1dcbf0c3d1e9b02fb8f6bf22165e807f45adeb7c9677536859d3b",
+		"top": "openssl-1.1.1t",
+		"sources": [
+			"crypto/aes/aes_cbc.c", "crypto/aes/aes_cfb.c", "crypto/aes/aes_core.c", "crypto/aes/aes_ecb.c", "crypto/aes/aes_ige.c",
+			"crypto/aes/aes_misc.c", "crypto/aes/aes_ofb.c", "crypto/aes/aes_wrap.c", "crypto/aria/aria.c", "crypto/asn1/a_bitstr.c",
+			"crypto/asn1/a_d2i_fp.c", "crypto/asn1/a_digest.c", "crypto/asn1/a_dup.c", "crypto/asn1/a_gentm.c", "crypto/asn1/a_i2d_fp.c",
+			"crypto/asn1/a_int.c", "crypto/asn1/a_mbstr.c", "crypto/asn1/a_object.c", "crypto/asn1/a_octet.c", "crypto/asn1/a_print.c",
+			"crypto/asn1/a_sign.c", "crypto/asn1/a_strex.c", "crypto/asn1/a_strnid.c", "crypto/asn1/a_time.c", "crypto/asn1/a_type.c",
+			"crypto/asn1/a_utctm.c", "crypto/asn1/a_utf8.c", "crypto/asn1/a_verify.c", "crypto/asn1/ameth_lib.c", "crypto/asn1/asn1_err.c",
+			"crypto/asn1/asn1_gen.c", "crypto/asn1/asn1_item_list.c", "crypto/asn1/asn1_lib.c", "crypto/asn1/asn1_par.c", "crypto/asn1/asn_mime.c",
+			"crypto/asn1/asn_moid.c", "crypto/asn1/asn_mstbl.c", "crypto/asn1/asn_pack.c", "crypto/asn1/bio_asn1.c", "crypto/asn1/bio_ndef.c",
+			"crypto/asn1/d2i_pr.c", "crypto/asn1/d2i_pu.c", "crypto/asn1/evp_asn1.c", "crypto/asn1/f_int.c", "crypto/asn1/f_string.c",
+			"crypto/asn1/i2d_pr.c", "crypto/asn1/i2d_pu.c", "crypto/asn1/n_pkey.c", "crypto/asn1/nsseq.c", "crypto/asn1/p5_pbe.c",
+			"crypto/asn1/p5_pbev2.c", "crypto/asn1/p5_scrypt.c", "crypto/asn1/p8_pkey.c", "crypto/asn1/t_bitst.c", "crypto/asn1/t_pkey.c",
+			"crypto/asn1/t_spki.c", "crypto/asn1/tasn_dec.c", "crypto/asn1/tasn_enc.c", "crypto/asn1/tasn_fre.c", "crypto/asn1/tasn_new.c",
+			"crypto/asn1/tasn_prn.c", "crypto/asn1/tasn_scn.c", "crypto/asn1/tasn_typ.c", "crypto/asn1/tasn_utl.c", "crypto/asn1/x_algor.c",
+			"crypto/asn1/x_bignum.c", "crypto/asn1/x_info.c", "crypto/asn1/x_int64.c", "crypto/asn1/x_long.c", "crypto/asn1/x_pkey.c",
+			"crypto/asn1/x_sig.c", "crypto/asn1/x_spki.c", "crypto/asn1/x_val.c", "crypto/async/arch/async_null.c", "crypto/async/arch/async_posix.c",
+			"crypto/async/arch/async_win.c", "crypto/async/async.c", "crypto/async/async_err.c", "crypto/async/async_wait.c", "crypto/bf/bf_cfb64.c",
+			"crypto/bf/bf_ecb.c", "crypto/bf/bf_enc.c", "crypto/bf/bf_ofb64.c", "crypto/bf/bf_skey.c", "crypto/bio/b_addr.c", "crypto/bio/b_dump.c",
+			"crypto/bio/b_print.c", "crypto/bio/b_sock.c", "crypto/bio/b_sock2.c", "crypto/bio/bf_buff.c", "crypto/bio/bf_lbuf.c",
+			"crypto/bio/bf_nbio.c", "crypto/bio/bf_null.c", "crypto/bio/bio_cb.c", "crypto/bio/bio_err.c", "crypto/bio/bio_lib.c",
+			"crypto/bio/bio_meth.c", "crypto/bio/bss_acpt.c", "crypto/bio/bss_bio.c", "crypto/bio/bss_conn.c", "crypto/bio/bss_dgram.c",
+			"crypto/bio/bss_fd.c", "crypto/bio/bss_file.c", "crypto/bio/bss_log.c", "crypto/bio/bss_mem.c", "crypto/bio/bss_null.c",
+			"crypto/bio/bss_sock.c", "crypto/blake2/blake2b.c", "crypto/blake2/blake2s.c", "crypto/blake2/m_blake2b.c", "crypto/blake2/m_blake2s.c",
+			"crypto/bn/bn_add.c", "crypto/bn/bn_asm.c", "crypto/bn/bn_blind.c", "crypto/bn/bn_const.c", "crypto/bn/bn_ctx.c", "crypto/bn/bn_depr.c",
+			"crypto/bn/bn_dh.c", "crypto/bn/bn_div.c", "crypto/bn/bn_err.c", "crypto/bn/bn_exp.c", "crypto/bn/bn_exp2.c", "crypto/bn/bn_gcd.c",
+			"crypto/bn/bn_gf2m.c", "crypto/bn/bn_intern.c", "crypto/bn/bn_kron.c", "crypto/bn/bn_lib.c", "crypto/bn/bn_mod.c", "crypto/bn/bn_mont.c",
+			"crypto/bn/bn_mpi.c", "crypto/bn/bn_mul.c", "crypto/bn/bn_nist.c", "crypto/bn/bn_prime.c", "crypto/bn/bn_print.c", "crypto/bn/bn_rand.c",
+			"crypto/bn/bn_recp.c", "crypto/bn/bn_shift.c", "crypto/bn/bn_sqr.c", "crypto/bn/bn_sqrt.c", "crypto/bn/bn_srp.c", "crypto/bn/bn_word.c",
+			"crypto/bn/bn_x931p.c", "crypto/bn/rsa_sup_mul.c", "crypto/buffer/buf_err.c", "crypto/buffer/buffer.c", "crypto/camellia/camellia.c",
+			"crypto/camellia/cmll_cbc.c", "crypto/camellia/cmll_cfb.c", "crypto/camellia/cmll_ctr.c", "crypto/camellia/cmll_ecb.c",
+			"crypto/camellia/cmll_misc.c", "crypto/camellia/cmll_ofb.c", "crypto/cast/c_cfb64.c", "crypto/cast/c_ecb.c", "crypto/cast/c_enc.c",
+			"crypto/cast/c_ofb64.c", "crypto/cast/c_skey.c", "crypto/chacha/chacha_enc.c", "crypto/cmac/cm_ameth.c", "crypto/cmac/cm_pmeth.c",
+			"crypto/cmac/cmac.c", "crypto/cms/cms_asn1.c", "crypto/cms/cms_att.c", "crypto/cms/cms_cd.c", "crypto/cms/cms_dd.c",
+			"crypto/cms/cms_enc.c", "crypto/cms/cms_env.c", "crypto/cms/cms_err.c", "crypto/cms/cms_ess.c", "crypto/cms/cms_io.c",
+			"crypto/cms/cms_kari.c", "crypto/cms/cms_lib.c", "crypto/cms/cms_pwri.c", "crypto/cms/cms_sd.c", "crypto/cms/cms_smime.c",
+			"crypto/comp/c_zlib.c", "crypto/comp/comp_err.c", "crypto/comp/comp_lib.c", "crypto/conf/conf_api.c", "crypto/conf/conf_def.c",
+			"crypto/conf/conf_err.c", "crypto/conf/conf_lib.c", "crypto/conf/conf_mall.c", "crypto/conf/conf_mod.c", "crypto/conf/conf_sap.c",
+			"crypto/conf/conf_ssl.c", "crypto/cpt_err.c", "crypto/cryptlib.c", "crypto/ct/ct_b64.c", "crypto/ct/ct_err.c", "crypto/ct/ct_log.c",
+			"crypto/ct/ct_oct.c", "crypto/ct/ct_policy.c", "crypto/ct/ct_prn.c", "crypto/ct/ct_sct.c", "crypto/ct/ct_sct_ctx.c", "crypto/ct/ct_vfy.c",
+			"crypto/ct/ct_x509v3.c", "crypto/ctype.c", "crypto/cversion.c", "crypto/des/cbc_cksm.c", "crypto/des/cbc_enc.c", "crypto/des/cfb64ede.c",
+			"crypto/des/cfb64enc.c", "crypto/des/cfb_enc.c", "crypto/des/des_enc.c", "crypto/des/ecb3_enc.c", "crypto/des/ecb_enc.c",
+			"crypto/des/fcrypt.c", "crypto/des/fcrypt_b.c", "crypto/des/ofb64ede.c", "crypto/des/ofb64enc.c", "crypto/des/ofb_enc.c",
+			"crypto/des/pcbc_enc.c", "crypto/des/qud_cksm.c", "crypto/des/rand_key.c", "crypto/des/set_key.c", "crypto/des/str2key.c",
+			"crypto/des/xcbc_enc.c", "crypto/dh/dh_ameth.c", "crypto/dh/dh_asn1.c", "crypto/dh/dh_check.c", "crypto/dh/dh_depr.c",
+			"crypto/dh/dh_err.c", "crypto/dh/dh_gen.c", "crypto/dh/dh_kdf.c", "crypto/dh/dh_key.c", "crypto/dh/dh_lib.c", "crypto/dh/dh_meth.c",
+			"crypto/dh/dh_pmeth.c", "crypto/dh/dh_prn.c", "crypto/dh/dh_rfc5114.c", "crypto/dh/dh_rfc7919.c", "crypto/dsa/dsa_ameth.c",
+			"crypto/dsa/dsa_asn1.c", "crypto/dsa/dsa_depr.c", "crypto/dsa/dsa_err.c", "crypto/dsa/dsa_gen.c", "crypto/dsa/dsa_key.c",
+			"crypto/dsa/dsa_lib.c", "crypto/dsa/dsa_meth.c", "crypto/dsa/dsa_ossl.c", "crypto/dsa/dsa_pmeth.c", "crypto/dsa/dsa_prn.c",
+			"crypto/dsa/dsa_sign.c", "crypto/dsa/dsa_vrf.c", "crypto/dso/dso_dl.c", "crypto/dso/dso_dlfcn.c", "crypto/dso/dso_err.c",
+			"crypto/dso/dso_lib.c", "crypto/dso/dso_openssl.c", "crypto/dso/dso_vms.c", "crypto/dso/dso_win32.c", "crypto/ebcdic.c",
+			"crypto/ec/curve25519.c", "crypto/ec/curve448/arch_32/f_impl.c", "crypto/ec/curve448/curve448.c", "crypto/ec/curve448/curve448_tables.c",
+			"crypto/ec/curve448/eddsa.c", "crypto/ec/curve448/f_generic.c", "crypto/ec/curve448/scalar.c", "crypto/ec/ec2_oct.c",
+			"crypto/ec/ec2_smpl.c", "crypto/ec/ec_ameth.c", "crypto/ec/ec_asn1.c", "crypto/ec/ec_check.c", "crypto/ec/ec_curve.c",
+			"crypto/ec/ec_cvt.c", "crypto/ec/ec_err.c", "crypto/ec/ec_key.c", "crypto/ec/ec_kmeth.c", "crypto/ec/ec_lib.c", "crypto/ec/ec_mult.c",
+			"crypto/ec/ec_oct.c", "crypto/ec/ec_pmeth.c", "crypto/ec/ec_print.c", "crypto/ec/ecdh_kdf.c", "crypto/ec/ecdh_ossl.c",
+			"crypto/ec/ecdsa_ossl.c", "crypto/ec/ecdsa_sign.c", "crypto/ec/ecdsa_vrf.c", "crypto/ec/eck_prn.c", "crypto/ec/ecp_mont.c",
+			"crypto/ec/ecp_nist.c", "crypto/ec/ecp_nistp224.c", "crypto/ec/ecp_nistp256.c", "crypto/ec/ecp_nistp521.c", "crypto/ec/ecp_nistputil.c",
+			"crypto/ec/ecp_oct.c", "crypto/ec/ecp_smpl.c", "crypto/ec/ecx_meth.c", "crypto/engine/eng_all.c", "crypto/engine/eng_cnf.c",
+			"crypto/engine/eng_ctrl.c", "crypto/engine/eng_dyn.c", "crypto/engine/eng_err.c", "crypto/engine/eng_fat.c", "crypto/engine/eng_init.c",
+			"crypto/engine/eng_lib.c", "crypto/engine/eng_list.c", "crypto/engine/eng_openssl.c", "crypto/engine/eng_pkey.c",
+			"crypto/engine/eng_rdrand.c", "crypto/engine/eng_table.c", "crypto/engine/tb_asnmth.c", "crypto/engine/tb_cipher.c",
+			"crypto/engine/tb_dh.c", "crypto/engine/tb_digest.c", "crypto/engine/tb_dsa.c", "crypto/engine/tb_eckey.c", "crypto/engine/tb_pkmeth.c",
+			"crypto/engine/tb_rand.c", "crypto/engine/tb_rsa.c", "crypto/err/err.c", "crypto/err/err_all.c", "crypto/err/err_prn.c",
+			"crypto/evp/bio_b64.c", "crypto/evp/bio_enc.c", "crypto/evp/bio_md.c", "crypto/evp/bio_ok.c", "crypto/evp/c_allc.c",
+			"crypto/evp/c_alld.c", "crypto/evp/cmeth_lib.c", "crypto/evp/digest.c", "crypto/evp/e_aes.c", "crypto/evp/e_aes_cbc_hmac_sha1.c",
+			"crypto/evp/e_aes_cbc_hmac_sha256.c", "crypto/evp/e_aria.c", "crypto/evp/e_bf.c", "crypto/evp/e_camellia.c", "crypto/evp/e_cast.c",
+			"crypto/evp/e_chacha20_poly1305.c", "crypto/evp/e_des.c", "crypto/evp/e_des3.c", "crypto/evp/e_idea.c", "crypto/evp/e_null.c",
+			"crypto/evp/e_old.c", "crypto/evp/e_rc2.c", "crypto/evp/e_rc4.c", "crypto/evp/e_rc4_hmac_md5.c", "crypto/evp/e_rc5.c",
+			"crypto/evp/e_seed.c", "crypto/evp/e_sm4.c", "crypto/evp/e_xcbc_d.c", "crypto/evp/encode.c", "crypto/evp/evp_cnf.c",
+			"crypto/evp/evp_enc.c", "crypto/evp/evp_err.c", "crypto/evp/evp_key.c", "crypto/evp/evp_lib.c", "crypto/evp/evp_pbe.c",
+			"crypto/evp/evp_pkey.c", "crypto/evp/m_md2.c", "crypto/evp/m_md4.c", "crypto/evp/m_md5.c", "crypto/evp/m_md5_sha1.c",
+			"crypto/evp/m_mdc2.c", "crypto/evp/m_null.c", "crypto/evp/m_ripemd.c", "crypto/evp/m_sha1.c", "crypto/evp/m_sha3.c",
+			"crypto/evp/m_sigver.c", "crypto/evp/m_wp.c", "crypto/evp/names.c", "crypto/evp/p5_crpt.c", "crypto/evp/p5_crpt2.c", "crypto/evp/p_dec.c",
+			"crypto/evp/p_enc.c", "crypto/evp/p_lib.c", "crypto/evp/p_open.c", "crypto/evp/p_seal.c", "crypto/evp/p_sign.c", "crypto/evp/p_verify.c",
+			"crypto/evp/pbe_scrypt.c", "crypto/evp/pmeth_fn.c", "crypto/evp/pmeth_gn.c", "crypto/evp/pmeth_lib.c", "crypto/ex_data.c",
+			"crypto/getenv.c", "crypto/hmac/hm_ameth.c", "crypto/hmac/hm_pmeth.c", "crypto/hmac/hmac.c", "crypto/idea/i_cbc.c",
+			"crypto/idea/i_cfb64.c", "crypto/idea/i_ecb.c", "crypto/idea/i_ofb64.c", "crypto/idea/i_skey.c", "crypto/init.c", "crypto/kdf/hkdf.c",
+			"crypto/kdf/kdf_err.c", "crypto/kdf/scrypt.c", "crypto/kdf/tls1_prf.c", "crypto/lhash/lh_stats.c", "crypto/lhash/lhash.c",
+			"crypto/md4/md4_dgst.c", "crypto/md4/md4_one.c", "crypto/md5/md5_dgst.c", "crypto/md5/md5_one.c", "crypto/mdc2/mdc2_one.c",
+			"crypto/mdc2/mdc2dgst.c", "crypto/mem.c", "crypto/mem_clr.c", "crypto/mem_dbg.c", "crypto/mem_sec.c", "crypto/modes/cbc128.c",
+			"crypto/modes/ccm128.c", "crypto/modes/cfb128.c", "crypto/modes/ctr128.c", "crypto/modes/cts128.c", "crypto/modes/gcm128.c",
+			"crypto/modes/ocb128.c", "crypto/modes/ofb128.c", "crypto/modes/wrap128.c", "crypto/modes/xts128.c", "crypto/o_dir.c", "crypto/o_fips.c",
+			"crypto/o_fopen.c", "crypto/o_init.c", "crypto/o_str.c", "crypto/o_time.c", "crypto/objects/o_names.c", "crypto/objects/obj_dat.c",
+			"crypto/objects/obj_err.c", "crypto/objects/obj_lib.c", "crypto/objects/obj_xref.c", "crypto/ocsp/ocsp_asn.c", "crypto/ocsp/ocsp_cl.c",
+			"crypto/ocsp/ocsp_err.c", "crypto/ocsp/ocsp_ext.c", "crypto/ocsp/ocsp_ht.c", "crypto/ocsp/ocsp_lib.c", "crypto/ocsp/ocsp_prn.c",
+			"crypto/ocsp/ocsp_srv.c", "crypto/ocsp/ocsp_vfy.c", "crypto/ocsp/v3_ocsp.c", "crypto/pem/pem_all.c", "crypto/pem/pem_err.c",
+			"crypto/pem/pem_info.c", "crypto/pem/pem_lib.c", "crypto/pem/pem_oth.c", "crypto/pem/pem_pk8.c", "crypto/pem/pem_pkey.c",
+			"crypto/pem/pem_sign.c", "crypto/pem/pem_x509.c", "crypto/pem/pem_xaux.c", "crypto/pem/pvkfmt.c", "crypto/pkcs12/p12_add.c",
+			"crypto/pkcs12/p12_asn.c", "crypto/pkcs12/p12_attr.c", "crypto/pkcs12/p12_crpt.c", "crypto/pkcs12/p12_crt.c", "crypto/pkcs12/p12_decr.c",
+			"crypto/pkcs12/p12_init.c", "crypto/pkcs12/p12_key.c", "crypto/pkcs12/p12_kiss.c", "crypto/pkcs12/p12_mutl.c", "crypto/pkcs12/p12_npas.c",
+			"crypto/pkcs12/p12_p8d.c", "crypto/pkcs12/p12_p8e.c", "crypto/pkcs12/p12_sbag.c", "crypto/pkcs12/p12_utl.c", "crypto/pkcs12/pk12err.c",
+			"crypto/pkcs7/bio_pk7.c", "crypto/pkcs7/pk7_asn1.c", "crypto/pkcs7/pk7_attr.c", "crypto/pkcs7/pk7_doit.c", "crypto/pkcs7/pk7_lib.c",
+			"crypto/pkcs7/pk7_mime.c", "crypto/pkcs7/pk7_smime.c", "crypto/pkcs7/pkcs7err.c", "crypto/poly1305/poly1305.c",
+			"crypto/poly1305/poly1305_ameth.c", "crypto/poly1305/poly1305_pmeth.c", "crypto/rand/drbg_ctr.c", "crypto/rand/drbg_lib.c",
+			"crypto/rand/rand_egd.c", "crypto/rand/rand_err.c", "crypto/rand/rand_lib.c", "crypto/rand/rand_unix.c", "crypto/rand/rand_vms.c",
+			"crypto/rand/rand_win.c", "crypto/rand/randfile.c", "crypto/rc2/rc2_cbc.c", "crypto/rc2/rc2_ecb.c", "crypto/rc2/rc2_skey.c",
+			"crypto/rc2/rc2cfb64.c", "crypto/rc2/rc2ofb64.c", "crypto/rc4/rc4_enc.c", "crypto/rc4/rc4_skey.c", "crypto/ripemd/rmd_dgst.c",
+			"crypto/ripemd/rmd_one.c", "crypto/rsa/rsa_ameth.c", "crypto/rsa/rsa_asn1.c", "crypto/rsa/rsa_chk.c", "crypto/rsa/rsa_crpt.c",
+			"crypto/rsa/rsa_depr.c", "crypto/rsa/rsa_err.c", "crypto/rsa/rsa_gen.c", "crypto/rsa/rsa_lib.c", "crypto/rsa/rsa_meth.c",
+			"crypto/rsa/rsa_mp.c", "crypto/rsa/rsa_none.c", "crypto/rsa/rsa_oaep.c", "crypto/rsa/rsa_ossl.c", "crypto/rsa/rsa_pk1.c",
+			"crypto/rsa/rsa_pmeth.c", "crypto/rsa/rsa_prn.c", "crypto/rsa/rsa_pss.c", "crypto/rsa/rsa_saos.c", "crypto/rsa/rsa_sign.c",
+			"crypto/rsa/rsa_ssl.c", "crypto/rsa/rsa_x931.c", "crypto/rsa/rsa_x931g.c", "crypto/seed/seed.c", "crypto/seed/seed_cbc.c",
+			"crypto/seed/seed_cfb.c", "crypto/seed/seed_ecb.c", "crypto/seed/seed_ofb.c", "crypto/sha/keccak1600.c", "crypto/sha/sha1_one.c",
+			"crypto/sha/sha1dgst.c", "crypto/sha/sha256.c", "crypto/sha/sha512.c", "crypto/siphash/siphash.c", "crypto/siphash/siphash_ameth.c",
+			"crypto/siphash/siphash_pmeth.c", "crypto/sm2/sm2_crypt.c", "crypto/sm2/sm2_err.c", "crypto/sm2/sm2_pmeth.c", "crypto/sm2/sm2_sign.c",
+			"crypto/sm3/m_sm3.c", "crypto/sm3/sm3.c", "crypto/sm4/sm4.c", "crypto/srp/srp_lib.c", "crypto/srp/srp_vfy.c", "crypto/stack/stack.c",
+			"crypto/store/loader_file.c", "crypto/store/store_err.c", "crypto/store/store_init.c", "crypto/store/store_lib.c",
+			"crypto/store/store_register.c", "crypto/store/store_strings.c", "crypto/threads_none.c", "crypto/threads_pthread.c",
+			"crypto/threads_win.c", "crypto/ts/ts_asn1.c", "crypto/ts/ts_conf.c", "crypto/ts/ts_err.c", "crypto/ts/ts_lib.c",
+			"crypto/ts/ts_req_print.c", "crypto/ts/ts_req_utils.c", "crypto/ts/ts_rsp_print.c", "crypto/ts/ts_rsp_sign.c", "crypto/ts/ts_rsp_utils.c",
+			"crypto/ts/ts_rsp_verify.c", "crypto/ts/ts_verify_ctx.c", "crypto/txt_db/txt_db.c", "crypto/ui/ui_err.c", "crypto/ui/ui_lib.c",
+			"crypto/ui/ui_null.c", "crypto/ui/ui_openssl.c", "crypto/ui/ui_util.c", "crypto/uid.c", "crypto/whrlpool/wp_block.c",
+			"crypto/whrlpool/wp_dgst.c", "crypto/x509/by_dir.c", "crypto/x509/by_file.c", "crypto/x509/t_crl.c", "crypto/x509/t_req.c",
+			"crypto/x509/t_x509.c", "crypto/x509/x509_att.c", "crypto/x509/x509_cmp.c", "crypto/x509/x509_d2.c", "crypto/x509/x509_def.c",
+			"crypto/x509/x509_err.c", "crypto/x509/x509_ext.c", "crypto/x509/x509_lu.c", "crypto/x509/x509_meth.c", "crypto/x509/x509_obj.c",
+			"crypto/x509/x509_r2x.c", "crypto/x509/x509_req.c", "crypto/x509/x509_set.c", "crypto/x509/x509_trs.c", "crypto/x509/x509_txt.c",
+			"crypto/x509/x509_v3.c", "crypto/x509/x509_vfy.c", "crypto/x509/x509_vpm.c", "crypto/x509/x509cset.c", "crypto/x509/x509name.c",
+			"crypto/x509/x509rset.c", "crypto/x509/x509spki.c", "crypto/x509/x509type.c", "crypto/x509/x_all.c", "crypto/x509/x_attrib.c",
+			"crypto/x509/x_crl.c", "crypto/x509/x_exten.c", "crypto/x509/x_name.c", "crypto/x509/x_pubkey.c", "crypto/x509/x_req.c",
+			"crypto/x509/x_x509.c", "crypto/x509/x_x509a.c", "crypto/x509v3/pcy_cache.c", "crypto/x509v3/pcy_data.c", "crypto/x509v3/pcy_lib.c",
+			"crypto/x509v3/pcy_map.c", "crypto/x509v3/pcy_node.c", "crypto/x509v3/pcy_tree.c", "crypto/x509v3/v3_addr.c", "crypto/x509v3/v3_admis.c",
+			"crypto/x509v3/v3_akey.c", "crypto/x509v3/v3_akeya.c", "crypto/x509v3/v3_alt.c", "crypto/x509v3/v3_asid.c", "crypto/x509v3/v3_bcons.c",
+			"crypto/x509v3/v3_bitst.c", "crypto/x509v3/v3_conf.c", "crypto/x509v3/v3_cpols.c", "crypto/x509v3/v3_crld.c", "crypto/x509v3/v3_enum.c",
+			"crypto/x509v3/v3_extku.c", "crypto/x509v3/v3_genn.c", "crypto/x509v3/v3_ia5.c", "crypto/x509v3/v3_info.c", "crypto/x509v3/v3_int.c",
+			"crypto/x509v3/v3_lib.c", "crypto/x509v3/v3_ncons.c", "crypto/x509v3/v3_pci.c", "crypto/x509v3/v3_pcia.c", "crypto/x509v3/v3_pcons.c",
+			"crypto/x509v3/v3_pku.c", "crypto/x509v3/v3_pmaps.c", "crypto/x509v3/v3_prn.c", "crypto/x509v3/v3_purp.c", "crypto/x509v3/v3_skey.c",
+			"crypto/x509v3/v3_sxnet.c", "crypto/x509v3/v3_tlsf.c", "crypto/x509v3/v3_utl.c", "crypto/x509v3/v3err.c", "engines/e_afalg.c",
+			"engines/e_capi.c", "engines/e_padlock.c"
+		],
+		"flags": [
+			"-std=gnu11", "-DOPENSSL_PIC", "-DNDEBUG", "-DOPENSSL_NO_ASM", "-DOPENSSLDIR=\"/usr/local/ssl\"",
+			"-DENGINESDIR=\"/usr/local/lib/engines-1.1\"", "-I{config}/openssl", "-I{root}", "-I{root}/include", "-I{root}/crypto/modes",
+			"-I{root}/crypto/ec/curve448", "-I{root}/crypto/ec/curve448/arch_32", "-I{engine}/ThirdParty/OpenSSL/1.1.1t/include/Unix"
+		]
+	},
+	"libnghttp2.a": {
+		"archives": ["ThirdParty/nghttp2/1.64.0/nghttp2-1.64.0.tar.gz"],
+		"top": "nghttp2-1.64.0",
+		"sources": ["lib/*.c"],
+		"flags": [
+			"-std=gnu11", "-DHAVE_CONFIG_H", "-DNGHTTP2_STATICLIB", "-I{config}/nghttp2", "-I{root}/lib",
+			"-I{engine}/ThirdParty/nghttp2/1.64.0/include"
+		]
+	},
+	"libcurl.a": {
+		"archives": ["ThirdParty/libcurl/8.15.0/curl-8.15.0.zip"],
+		"top": "curl-8.15.0",
+		"sources": ["lib/*.c", "lib/vauth/*.c", "lib/vtls/*.c", "lib/vquic/*.c", "lib/vssh/*.c", "lib/curlx/*.c"],
+		"flags": [
+			"-std=gnu11", "-D_GNU_SOURCE", "-DHAVE_CONFIG_H", "-DBUILDING_LIBCURL", "-DCURL_STATICLIB", "-DCURL_HIDDEN_SYMBOLS",
+			"-DNGHTTP2_STATICLIB=1", "-I{config}/libcurl", "-I{root}/lib", "-I{root}/include", "-I{engine}/ThirdParty/OpenSSL/1.1.1t/include/Unix",
+			"-I{engine}/ThirdParty/zlib/1.3", "-I{engine}/ThirdParty/nghttp2/1.64.0/include"
+		],
+		"patches": [
+			"ThirdParty/libcurl/patches/curl-8.15.0/disallowmultithreadedlock.patch",
+			"ThirdParty/libcurl/patches/curl-8.15.0/debug_assert_to_log.patch"
+		]
+	},
+	"libopus.a": {
+		"root": "ThirdParty/libOpus/opus-1.1",
+		"sources": [
+			"celt/bands.c", "celt/celt.c", "celt/celt_encoder.c", "celt/celt_decoder.c", "celt/cwrs.c", "celt/entcode.c", "celt/entdec.c",
+			"celt/entenc.c", "celt/kiss_fft.c", "celt/laplace.c", "celt/mathops.c", "celt/mdct.c", "celt/modes.c", "celt/pitch.c", "celt/celt_lpc.c",
+			"celt/quant_bands.c", "celt/rate.c", "celt/vq.c", "silk/CNG.c", "silk/code_signs.c", "silk/init_decoder.c", "silk/decode_core.c",
+			"silk/decode_frame.c", "silk/decode_parameters.c", "silk/decode_indices.c", "silk/decode_pulses.c", "silk/decoder_set_fs.c",
+			"silk/dec_API.c", "silk/enc_API.c", "silk/encode_indices.c", "silk/encode_pulses.c", "silk/gain_quant.c", "silk/interpolate.c",
+			"silk/LP_variable_cutoff.c", "silk/NLSF_decode.c", "silk/NSQ.c", "silk/NSQ_del_dec.c", "silk/PLC.c", "silk/shell_coder.c",
+			"silk/tables_gain.c", "silk/tables_LTP.c", "silk/tables_NLSF_CB_NB_MB.c", "silk/tables_NLSF_CB_WB.c", "silk/tables_other.c",
+			"silk/tables_pitch_lag.c", "silk/tables_pulses_per_block.c", "silk/VAD.c", "silk/control_audio_bandwidth.c", "silk/quant_LTP_gains.c",
+			"silk/VQ_WMat_EC.c", "silk/HP_variable_cutoff.c", "silk/NLSF_encode.c", "silk/NLSF_VQ.c", "silk/NLSF_unpack.c",
+			"silk/NLSF_del_dec_quant.c", "silk/process_NLSFs.c", "silk/stereo_LR_to_MS.c", "silk/stereo_MS_to_LR.c", "silk/check_control_input.c",
+			"silk/control_SNR.c", "silk/init_encoder.c", "silk/control_codec.c", "silk/A2NLSF.c", "silk/ana_filt_bank_1.c", "silk/biquad_alt.c",
+			"silk/bwexpander_32.c", "silk/bwexpander.c", "silk/debug.c", "silk/decode_pitch.c", "silk/inner_prod_aligned.c", "silk/lin2log.c",
+			"silk/log2lin.c", "silk/LPC_analysis_filter.c", "silk/LPC_inv_pred_gain.c", "silk/table_LSF_cos.c", "silk/NLSF2A.c",
+			"silk/NLSF_stabilize.c", "silk/NLSF_VQ_weights_laroia.c", "silk/pitch_est_tables.c", "silk/resampler.c", "silk/resampler_down2_3.c",
+			"silk/resampler_down2.c", "silk/resampler_private_AR2.c", "silk/resampler_private_down_FIR.c", "silk/resampler_private_IIR_FIR.c",
+			"silk/resampler_private_up2_HQ.c", "silk/resampler_rom.c", "silk/sigm_Q15.c", "silk/sort.c", "silk/sum_sqr_shift.c",
+			"silk/stereo_decode_pred.c", "silk/stereo_encode_pred.c", "silk/stereo_find_predictor.c", "silk/stereo_quant_pred.c",
+			"silk/float/apply_sine_window_FLP.c", "silk/float/corrMatrix_FLP.c", "silk/float/encode_frame_FLP.c", "silk/float/find_LPC_FLP.c",
+			"silk/float/find_LTP_FLP.c", "silk/float/find_pitch_lags_FLP.c", "silk/float/find_pred_coefs_FLP.c",
+			"silk/float/LPC_analysis_filter_FLP.c", "silk/float/LTP_analysis_filter_FLP.c", "silk/float/LTP_scale_ctrl_FLP.c",
+			"silk/float/noise_shape_analysis_FLP.c", "silk/float/prefilter_FLP.c", "silk/float/process_gains_FLP.c",
+			"silk/float/regularize_correlations_FLP.c", "silk/float/residual_energy_FLP.c", "silk/float/solve_LS_FLP.c",
+			"silk/float/warped_autocorrelation_FLP.c", "silk/float/wrappers_FLP.c", "silk/float/autocorrelation_FLP.c",
+			"silk/float/burg_modified_FLP.c", "silk/float/bwexpander_FLP.c", "silk/float/energy_FLP.c", "silk/float/inner_product_FLP.c",
+			"silk/float/k2a_FLP.c", "silk/float/levinsondurbin_FLP.c", "silk/float/LPC_inv_pred_gain_FLP.c", "silk/float/pitch_analysis_core_FLP.c",
+			"silk/float/scale_copy_vector_FLP.c", "silk/float/scale_vector_FLP.c", "silk/float/schur_FLP.c", "silk/float/sort_FLP.c", "src/opus.c",
+			"src/opus_decoder.c", "src/opus_encoder.c", "src/opus_multistream.c", "src/opus_multistream_encoder.c", "src/opus_multistream_decoder.c",
+			"src/repacketizer.c", "src/analysis.c", "src/mlp.c", "src/mlp_data.c"
+		],
+		"flags": [
+			"-std=gnu11", "-DOPUS_BUILD", "-DUSE_ALLOCA", "-DPACKAGE_VERSION=\"1.1\"", "-DHAVE_LRINTF", "-I{root}/include", "-I{root}/celt",
+			"-I{root}/silk", "-I{root}/src", "-I{root}/silk/float"
+		]
+	},
+	"libturbojpeg.a": {
+		"url": "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.0.0/libjpeg-turbo-3.0.0.tar.gz",
+		"sha256": "c77c65fcce3d33417b2e90432e7a0eb05f59a7fff884022a9d931775d583bfaa",
+		"top": "libjpeg-turbo-3.0.0",
+		"sources": [
+			"jcapimin.c", "jchuff.c", "jcicc.c", "jcinit.c", "jclhuff.c", "jcmarker.c", "jcmaster.c", "jcomapi.c", "jcparam.c", "jcphuff.c",
+			"jctrans.c", "jdapimin.c", "jdatadst.c", "jdatasrc.c", "jdhuff.c", "jdicc.c", "jdinput.c", "jdlhuff.c", "jdmarker.c", "jdmaster.c",
+			"jdphuff.c", "jdtrans.c", "jerror.c", "jfdctflt.c", "jmemmgr.c", "jmemnobs.c", "jccoefct.c", "jcdctmgr.c", "jdcoefct.c", "jddctmgr.c",
+			"jdmerge.c", "jfdctfst.c", "jfdctint.c", "jidctflt.c", "jidctfst.c", "jidctint.c", "jidctred.c", "jquant1.c", "jquant2.c", "jcapistd.c",
+			"jccolor.c", "jcdiffct.c", "jclossls.c", "jcmainct.c", "jcprepct.c", "jcsample.c", "jdapistd.c", "jdcolor.c", "jddiffct.c", "jdlossls.c",
+			"jdmainct.c", "jdpostct.c", "jdsample.c", "jutils.c", "jaricom.c", "jcarith.c", "jdarith.c", "turbojpeg.c", "transupp.c", "jdatadst-tj.c",
+			"jdatasrc-tj.c", "rdbmp.c", "rdppm.c", "wrbmp.c", "wrppm.c"
+		],
+		"flags": ["-std=gnu11", "-DNDEBUG", "-DBMP_SUPPORTED", "-DPPM_SUPPORTED", "-I{config}/libjpeg-turbo", "-I{root}"],
+		"groups": [
+			{
+				"sources": [
+					"jcapistd.c", "jccolor.c", "jcdiffct.c", "jclossls.c", "jcmainct.c", "jcprepct.c", "jcsample.c", "jdapistd.c", "jdcolor.c",
+					"jddiffct.c", "jdlossls.c", "jdmainct.c", "jdpostct.c", "jdsample.c", "jutils.c", "rdppm.c", "wrppm.c"
+				],
+				"flags": ["-DBITS_IN_JSAMPLE=16"]
+			},
+			{
+				"sources": [
+					"jccoefct.c", "jcdctmgr.c", "jdcoefct.c", "jddctmgr.c", "jdmerge.c", "jfdctfst.c", "jfdctint.c", "jidctflt.c", "jidctfst.c",
+					"jidctint.c", "jidctred.c", "jquant1.c", "jquant2.c", "jcapistd.c", "jccolor.c", "jcdiffct.c", "jclossls.c", "jcmainct.c",
+					"jcprepct.c", "jcsample.c", "jdapistd.c", "jdcolor.c", "jddiffct.c", "jdlossls.c", "jdmainct.c", "jdpostct.c", "jdsample.c",
+					"jutils.c", "rdppm.c", "wrppm.c"
+				],
+				"flags": ["-DBITS_IN_JSAMPLE=12"]
+			}
+		]
+	},
+	"libSDL3_fPIC.a": {
+		"root": "ThirdParty/SDL3/SDL-gui-backend",
+		"sources": [
+			"src/SDL.c", "src/SDL_assert.c", "src/SDL_error.c", "src/SDL_guid.c", "src/SDL_hashtable.c", "src/SDL_hints.c", "src/SDL_list.c",
+			"src/SDL_log.c", "src/SDL_properties.c", "src/SDL_utils.c", "src/atomic/SDL_atomic.c", "src/atomic/SDL_spinlock.c",
+			"src/audio/SDL_audio.c", "src/audio/SDL_audiocvt.c", "src/audio/SDL_audiodev.c", "src/audio/SDL_audioqueue.c",
+			"src/audio/SDL_audioresample.c", "src/audio/SDL_audiotypecvt.c", "src/audio/SDL_mixer.c", "src/audio/SDL_wave.c",
+			"src/camera/SDL_camera.c", "src/core/SDL_core_unsupported.c", "src/cpuinfo/SDL_cpuinfo.c", "src/dynapi/SDL_dynapi.c",
+			"src/events/SDL_categories.c", "src/events/SDL_clipboardevents.c", "src/events/SDL_displayevents.c", "src/events/SDL_dropevents.c",
+			"src/events/SDL_events.c", "src/events/SDL_eventwatch.c", "src/events/SDL_keyboard.c", "src/events/SDL_keymap.c",
+			"src/events/SDL_keysym_to_keycode.c", "src/events/SDL_keysym_to_scancode.c", "src/events/SDL_mouse.c", "src/events/SDL_pen.c",
+			"src/events/SDL_quit.c", "src/events/SDL_scancode_tables.c", "src/events/SDL_touch.c", "src/events/SDL_windowevents.c",
+			"src/events/imKStoUCS.c", "src/filesystem/SDL_filesystem.c", "src/gpu/SDL_gpu.c", "src/haptic/SDL_haptic.c", "src/hidapi/SDL_hidapi.c",
+			"src/io/SDL_asyncio.c", "src/io/SDL_iostream.c", "src/io/generic/SDL_asyncio_generic.c", "src/joystick/SDL_gamepad.c",
+			"src/joystick/SDL_joystick.c", "src/joystick/SDL_steam_virtual_gamepad.c", "src/joystick/controller_type.c", "src/locale/SDL_locale.c",
+			"src/main/SDL_main_callbacks.c", "src/main/SDL_runapp.c", "src/misc/SDL_libusb.c", "src/misc/SDL_url.c", "src/power/SDL_power.c",
+			"src/render/SDL_render.c", "src/render/SDL_render_unsupported.c", "src/render/SDL_yuv_sw.c", "src/render/direct3d/SDL_render_d3d.c",
+			"src/render/direct3d/SDL_shaders_d3d.c", "src/render/direct3d11/SDL_render_d3d11.c", "src/render/direct3d11/SDL_shaders_d3d11.c",
+			"src/render/direct3d12/SDL_render_d3d12.c", "src/render/direct3d12/SDL_shaders_d3d12.c", "src/render/gpu/SDL_pipeline_gpu.c",
+			"src/render/gpu/SDL_render_gpu.c", "src/render/gpu/SDL_shaders_gpu.c", "src/render/ngage/SDL_render_ngage.c",
+			"src/render/opengl/SDL_render_gl.c", "src/render/opengl/SDL_shaders_gl.c", "src/render/opengles2/SDL_render_gles2.c",
+			"src/render/opengles2/SDL_shaders_gles2.c", "src/render/ps2/SDL_render_ps2.c", "src/render/psp/SDL_render_psp.c",
+			"src/render/software/SDL_blendfillrect.c", "src/render/software/SDL_blendline.c", "src/render/software/SDL_blendpoint.c",
+			"src/render/software/SDL_drawline.c", "src/render/software/SDL_drawpoint.c", "src/render/software/SDL_render_sw.c",
+			"src/render/software/SDL_triangle.c", "src/render/vitagxm/SDL_render_vita_gxm.c", "src/render/vitagxm/SDL_render_vita_gxm_memory.c",
+			"src/render/vitagxm/SDL_render_vita_gxm_tools.c", "src/render/vulkan/SDL_render_vulkan.c", "src/render/vulkan/SDL_shaders_vulkan.c",
+			"src/sensor/SDL_sensor.c", "src/stdlib/SDL_crc16.c", "src/stdlib/SDL_crc32.c", "src/stdlib/SDL_getenv.c", "src/stdlib/SDL_iconv.c",
+			"src/stdlib/SDL_malloc.c", "src/stdlib/SDL_memcpy.c", "src/stdlib/SDL_memmove.c", "src/stdlib/SDL_memset.c", "src/stdlib/SDL_mslibc.c",
+			"src/stdlib/SDL_murmur3.c", "src/stdlib/SDL_qsort.c", "src/stdlib/SDL_random.c", "src/stdlib/SDL_stdlib.c", "src/stdlib/SDL_string.c",
+			"src/stdlib/SDL_strtokr.c", "src/storage/SDL_storage.c", "src/thread/SDL_thread.c", "src/time/SDL_time.c", "src/timer/SDL_timer.c",
+			"src/video/SDL_RLEaccel.c", "src/video/SDL_blit.c", "src/video/SDL_blit_0.c", "src/video/SDL_blit_1.c", "src/video/SDL_blit_A.c",
+			"src/video/SDL_blit_N.c", "src/video/SDL_blit_auto.c", "src/video/SDL_blit_copy.c", "src/video/SDL_blit_slow.c", "src/video/SDL_bmp.c",
+			"src/video/SDL_clipboard.c", "src/video/SDL_egl.c", "src/video/SDL_fillrect.c", "src/video/SDL_pixels.c", "src/video/SDL_rect.c",
+			"src/video/SDL_rotate.c", "src/video/SDL_stb.c", "src/video/SDL_stretch.c", "src/video/SDL_surface.c", "src/video/SDL_video.c",
+			"src/video/SDL_video_unsupported.c", "src/video/SDL_vulkan_utils.c", "src/video/SDL_yuv.c", "src/video/yuv2rgb/yuv_rgb_lsx.c",
+			"src/video/yuv2rgb/yuv_rgb_sse.c", "src/video/yuv2rgb/yuv_rgb_std.c", "src/libm/e_atan2.c", "src/libm/e_exp.c", "src/libm/e_fmod.c",
+			"src/libm/e_log.c", "src/libm/e_log10.c", "src/libm/e_pow.c", "src/libm/e_rem_pio2.c", "src/libm/e_sqrt.c", "src/libm/k_cos.c",
+			"src/libm/k_rem_pio2.c", "src/libm/k_sin.c", "src/libm/k_tan.c", "src/libm/s_atan.c", "src/libm/s_copysign.c", "src/libm/s_cos.c",
+			"src/libm/s_fabs.c", "src/libm/s_floor.c", "src/libm/s_isinf.c", "src/libm/s_isinff.c", "src/libm/s_isnan.c", "src/libm/s_isnanf.c",
+			"src/libm/s_modf.c", "src/libm/s_scalbn.c", "src/libm/s_sin.c", "src/libm/s_tan.c", "src/audio/dummy/SDL_dummyaudio.c",
+			"src/audio/disk/SDL_diskaudio.c", "src/camera/dummy/SDL_camera_dummy.c", "src/loadso/dlopen/SDL_sysloadso.c",
+			"src/joystick/virtual/SDL_virtualjoystick.c", "src/video/dummy/SDL_nullevents.c", "src/video/dummy/SDL_nullframebuffer.c",
+			"src/video/dummy/SDL_nullvideo.c", "src/tray/unix/SDL_tray.c", "src/core/unix/SDL_appid.c", "src/core/unix/SDL_fribidi.c",
+			"src/core/unix/SDL_gtk.c", "src/core/unix/SDL_libthai.c", "src/core/unix/SDL_poll.c", "src/camera/v4l2/SDL_camera_v4l2.c",
+			"src/haptic/linux/SDL_syshaptic.c", "src/core/linux/SDL_evdev.c", "src/core/linux/SDL_evdev_kbd.c",
+			"src/core/linux/SDL_evdev_capabilities.c", "src/core/linux/SDL_threadprio.c", "src/joystick/hidapi/SDL_hidapi_8bitdo.c",
+			"src/joystick/hidapi/SDL_hidapi_combined.c", "src/joystick/hidapi/SDL_hidapi_flydigi.c", "src/joystick/hidapi/SDL_hidapi_gamecube.c",
+			"src/joystick/hidapi/SDL_hidapi_gip.c", "src/joystick/hidapi/SDL_hidapi_lg4ff.c", "src/joystick/hidapi/SDL_hidapi_luna.c",
+			"src/joystick/hidapi/SDL_hidapi_ps3.c", "src/joystick/hidapi/SDL_hidapi_ps4.c", "src/joystick/hidapi/SDL_hidapi_ps5.c",
+			"src/joystick/hidapi/SDL_hidapi_rumble.c", "src/joystick/hidapi/SDL_hidapi_shield.c", "src/joystick/hidapi/SDL_hidapi_sinput.c",
+			"src/joystick/hidapi/SDL_hidapi_stadia.c", "src/joystick/hidapi/SDL_hidapi_steam.c", "src/joystick/hidapi/SDL_hidapi_steam_hori.c",
+			"src/joystick/hidapi/SDL_hidapi_steam_triton.c", "src/joystick/hidapi/SDL_hidapi_steamdeck.c", "src/joystick/hidapi/SDL_hidapi_switch.c",
+			"src/joystick/hidapi/SDL_hidapi_switch2.c", "src/joystick/hidapi/SDL_hidapi_wii.c", "src/joystick/hidapi/SDL_hidapi_xbox360.c",
+			"src/joystick/hidapi/SDL_hidapi_xbox360w.c", "src/joystick/hidapi/SDL_hidapi_xboxone.c", "src/joystick/hidapi/SDL_hidapi_zuiki.c",
+			"src/joystick/hidapi/SDL_hidapijoystick.c", "src/joystick/hidapi/SDL_report_descriptor.c", "src/haptic/hidapi/SDL_hidapihaptic.c",
+			"src/haptic/hidapi/SDL_hidapihaptic_lg4ff.c", "src/joystick/linux/SDL_sysjoystick.c", "src/thread/pthread/SDL_systhread.c",
+			"src/thread/pthread/SDL_sysmutex.c", "src/thread/pthread/SDL_syscond.c", "src/thread/pthread/SDL_sysrwlock.c",
+			"src/thread/pthread/SDL_systls.c", "src/thread/pthread/SDL_syssem.c", "src/misc/unix/SDL_sysurl.c", "src/power/linux/SDL_syspower.c",
+			"src/locale/unix/SDL_syslocale.c", "src/filesystem/unix/SDL_sysfilesystem.c", "src/storage/generic/SDL_genericstorage.c",
+			"src/storage/steam/SDL_steamstorage.c", "src/filesystem/posix/SDL_sysfsops.c", "src/time/unix/SDL_systime.c",
+			"src/timer/unix/SDL_systimer.c", "src/dialog/SDL_dialog.c", "src/dialog/SDL_dialog_utils.c", "src/dialog/unix/SDL_unixdialog.c",
+			"src/dialog/unix/SDL_portaldialog.c", "src/dialog/unix/SDL_zenitydialog.c", "src/dialog/unix/SDL_zenitymessagebox.c",
+			"src/process/SDL_process.c", "src/process/posix/SDL_posixprocess.c", "src/video/offscreen/SDL_offscreenevents.c",
+			"src/video/offscreen/SDL_offscreenframebuffer.c", "src/video/offscreen/SDL_offscreenopengles.c",
+			"src/video/offscreen/SDL_offscreenvideo.c", "src/video/offscreen/SDL_offscreenvulkan.c", "src/video/offscreen/SDL_offscreenwindow.c",
+			"src/tray/SDL_tray_utils.c", "src/gpu/vulkan/SDL_gpu_vulkan.c", "src/sensor/dummy/SDL_dummysensor.c",
+			"src/main/generic/SDL_sysmain_callbacks.c", "src/test/SDL_test_assert.c", "src/test/SDL_test_common.c", "src/test/SDL_test_compare.c",
+			"src/test/SDL_test_crc32.c", "src/test/SDL_test_font.c", "src/test/SDL_test_fuzzer.c", "src/test/SDL_test_harness.c",
+			"src/test/SDL_test_log.c", "src/test/SDL_test_md5.c", "src/test/SDL_test_memory.c"
+		],
+		"flags": [
+			"-std=gnu11", "-DSDL_BUILD_MAJOR_VERSION=3", "-DSDL_BUILD_MINOR_VERSION=4", "-DSDL_BUILD_MICRO_VERSION=4", "-DEGL_NO_X11",
+			"-DMESA_EGL_NO_X11_HEADERS", "-DUSING_GENERATED_CONFIG_H", "-DSDL_STATIC_LIB", "-D_REENTRANT", "-D_GNU_SOURCE=1",
+			"-I{config}/SDL3/build_config", "-I{config}/SDL3", "-I{root}/include", "-I{root}/src", "-idirafter", "{root}/src/video/khronos",
+			"-idirafter", "{kernel}"
+		]
 	}
 }

@@ -454,6 +454,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"LOG_LOCAL3", 152}, {"LOG_LOCAL4", 160}, {"LOG_LOCAL5", 168}, {"LOG_LOCAL6", 176}, {"LOG_LOCAL7", 184},
         {"LOG_PID", 1}, {"LOG_CONS", 2}, {"LOG_ODELAY", 4}, {"LOG_NDELAY", 8}, {"LOG_NOWAIT", 16}, {"LOG_PERROR", 32},
         {"LOCK_SH", 1}, {"LOCK_EX", 2}, {"LOCK_NB", 4}, {"LOCK_UN", 8}, {"RTLD_LAZY", 1}, {"RTLD_NOW", 2},
+        {"RTLD_DI_LMID", 1}, {"RTLD_DI_LINKMAP", 2}, {"RTLD_DI_SERINFO", 4}, {"RTLD_DI_SERINFOSIZE", 5}, {"RTLD_DI_ORIGIN", 6},
         {"RTLD_NOLOAD", 4}, {"RTLD_GLOBAL", 256}, {"RTLD_LOCAL", 0}, {"RTLD_NODELETE", 4096}, {"SI_USER", 0},
         {"SI_KERNEL", 128}, {"SI_QUEUE", -1}, {"SIGTTIN", 21}, {"SIGTTOU", 22}, {"NSIG", 65}, {"S_ISUID", 04000},
         {"S_ISGID", 02000}, {"S_ISVTX", 01000}, {"NI_NUMERICHOST", 1}, {"NI_NUMERICSERV", 2}, {"NI_NOFQDN", 4},
@@ -473,7 +474,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"ENOSR", 63}, {"EMULTIHOP", 72}, {"ENOLINK", 67}, {"EPROTO", 71}, {"EBADMSG", 74}, {"ENOTSOCK", 88}, {"EDESTADDRREQ", 89},
         {"EMSGSIZE", 90}, {"EPROTOTYPE", 91}, {"ENOPROTOOPT", 92}, {"EPROTONOSUPPORT", 93}, {"EOPNOTSUPP", 95},
         {"EAFNOSUPPORT", 97}, {"EADDRINUSE", 98}, {"EADDRNOTAVAIL", 99}, {"ENETDOWN", 100}, {"ENETUNREACH", 101},
-        {"ENETRESET", 102}, {"ECONNABORTED", 103}, {"ECONNRESET", 104}, {"ENOBUFS", 105}, {"EISCONN", 106},
+        {"ETOOMANYREFS", 109}, {"EUSERS", 87}, {"EREMOTE", 66}, {"ENETRESET", 102}, {"ECONNABORTED", 103}, {"ECONNRESET", 104}, {"ENOBUFS", 105}, {"EISCONN", 106},
         {"ENOTCONN", 107}, {"ESHUTDOWN", 108}, {"ECONNREFUSED", 111}, {"EHOSTDOWN", 112}, {"EHOSTUNREACH", 113},
         {"EALREADY", 114}, {"EINPROGRESS", 115}, {"ECANCELED", 125}, {"EOWNERDEAD", 130}, {"ENOTRECOVERABLE", 131},
         {"FP_NAN", 0}, {"FP_INFINITE", 1}, {"FP_ZERO", 2}, {"FP_SUBNORMAL", 3}, {"FP_NORMAL", 4},
@@ -595,7 +596,8 @@ const HeaderInt* find_header_int(StringView name) {
         {"SO_ERROR", 4}, {"SO_DONTROUTE", 5}, {"SO_BROADCAST", 6}, {"SO_SNDBUF", 7}, {"SO_RCVBUF", 8},
         {"SO_KEEPALIVE", 9}, {"SO_OOBINLINE", 10}, {"SO_LINGER", 13}, {"SO_REUSEPORT", 15}, {"SO_PEERCRED", 17},
         {"SO_RCVLOWAT", 18}, {"SO_SNDLOWAT", 19}, {"SO_RCVTIMEO", 20}, {"SO_SNDTIMEO", 21}, {"SO_BUSY_POLL", 46},
-        {"SO_INCOMING_CPU", 49}, {"SO_ZEROCOPY", 60}, {"SOMAXCONN", 4096}, {"IPPROTO_IP", 0}, {"IPPROTO_ICMP", 1},
+        {"SO_TIMESTAMP", 29}, {"SCM_TIMESTAMP", 29}, {"SO_TIMESTAMPNS", 35}, {"SCM_TIMESTAMPNS", 35}, {"SO_TIMESTAMPING", 37},
+        {"SCM_TIMESTAMPING", 37}, {"SO_INCOMING_CPU", 49}, {"SO_ZEROCOPY", 60}, {"SOMAXCONN", 4096}, {"IPPROTO_IP", 0}, {"IPPROTO_ICMP", 1},
         {"IPPROTO_TCP", 6}, {"IPPROTO_UDP", 17}, {"IPPROTO_IPV6", 41}, {"IPPROTO_RAW", 255}, {"IPV6_V6ONLY", 26},
         {"IPV6_UNICAST_HOPS", 16}, {"IPV6_MULTICAST_IF", 17}, {"IPV6_MULTICAST_HOPS", 18}, {"IPV6_MULTICAST_LOOP", 19},
         {"IPV6_ADD_MEMBERSHIP", 20}, {"IPV6_DROP_MEMBERSHIP", 21}, {"IPV6_JOIN_GROUP", 20}, {"IPV6_LEAVE_GROUP", 21},
@@ -611,7 +613,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"AI_NUMERICHOST", 4}, {"AI_V4MAPPED", 8}, {"AI_ALL", 16}, {"AI_ADDRCONFIG", 32}, {"AI_NUMERICSERV", 1024},
         {"HOST_NOT_FOUND", 1}, {"TRY_AGAIN", 2}, {"NO_RECOVERY", 3}, {"NO_DATA", 4}, {"NO_ADDRESS", 4},
         {"EAI_BADFLAGS", -1}, {"MSG_EOR", 128}, {"EAI_NONAME", -2}, {"EAI_AGAIN", -3}, {"EAI_FAIL", -4}, {"EAI_FAMILY", -6}, {"EAI_SOCKTYPE", -7},
-        {"EAI_SERVICE", -8}, {"EAI_MEMORY", -10}, {"EPOLLIN", 1}, {"EPOLLPRI", 2}, {"EPOLLOUT", 4}, {"EPOLLERR", 8},
+        {"EAI_SERVICE", -8}, {"EAI_MEMORY", -10}, {"EAI_NODATA", -5}, {"EAI_ADDRFAMILY", -9}, {"EAI_SYSTEM", -11}, {"EPOLLIN", 1}, {"EPOLLPRI", 2}, {"EPOLLOUT", 4}, {"EPOLLERR", 8},
         {"EPOLLHUP", 16}, {"EPOLLRDNORM", 64}, {"EPOLLRDBAND", 128}, {"EPOLLWRNORM", 256}, {"EPOLLWRBAND", 512},
         {"EPOLLMSG", 1024}, {"EPOLLRDHUP", 8192}, {"EPOLLEXCLUSIVE", 268435456}, {"EPOLLWAKEUP", 536870912},
         {"EPOLLONESHOT", 1073741824}, {"EPOLL_CTL_ADD", 1}, {"EPOLL_CTL_DEL", 2}, {"EPOLL_CTL_MOD", 3},
@@ -1663,7 +1665,20 @@ struct Preprocessor {
             fn_macros("_Atomic(__x)std::atomic<__x>\n");
         if (included("netdb.h")) text_macros("h_addr h_addr_list[0]\n");
         if (included("netinet/in.h") || included("arpa/inet.h") || included("netdb.h"))
-            text_macros("IN6ADDR_ANY_INIT { { 0 } }\nIN6ADDR_LOOPBACK_INIT { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } }\n");
+            text_macros("IN6ADDR_ANY_INIT { { { 0 } } }\nIN6ADDR_LOOPBACK_INIT { { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } } }\n");
+        if (included("netinet/ip.h"))
+            text_macros("IPVERSION 4\nIP_MAXPACKET 65535\nIP_RF 0x8000\nIP_DF 0x4000\nIP_MF 0x2000\nIP_OFFMASK 0x1fff\n"
+                        "MAXTTL 255\nIPDEFTTL 64\n");
+        if (included("netinet/ip_icmp.h"))
+            text_macros("ICMP_ECHOREPLY 0\nICMP_DEST_UNREACH 3\nICMP_SOURCE_QUENCH 4\nICMP_REDIRECT 5\nICMP_ECHO 8\n"
+                        "ICMP_TIME_EXCEEDED 11\nICMP_PARAMETERPROB 12\nICMP_TIMESTAMP 13\nICMP_TIMESTAMPREPLY 14\n"
+                        "ICMP_INFO_REQUEST 15\nICMP_INFO_REPLY 16\nICMP_ADDRESS 17\nICMP_ADDRESSREPLY 18\n"
+                        "ICMP_NET_UNREACH 0\nICMP_HOST_UNREACH 1\nICMP_PROT_UNREACH 2\nICMP_PORT_UNREACH 3\n"
+                        "ICMP_FRAG_NEEDED 4\nICMP_SR_FAILED 5\nICMP_EXC_TTL 0\nICMP_EXC_FRAGTIME 1\n"
+                        "ICMP_MINLEN 8\nICMP_UNREACH 3\nICMP_SOURCEQUENCH 4\nICMP_TIMXCEED 11\nICMP_PARAMPROB 12\n"
+                        "ICMP_TSTAMP 13\nICMP_TSTAMPREPLY 14\nICMP_IREQ 15\nICMP_IREQREPLY 16\nICMP_MASKREQ 17\n"
+                        "ICMP_MASKREPLY 18\nICMP_UNREACH_NET 0\nICMP_UNREACH_HOST 1\nICMP_UNREACH_PROTOCOL 2\n"
+                        "ICMP_UNREACH_PORT 3\nICMP_UNREACH_NEEDFRAG 4\nICMP_UNREACH_SRCFAIL 5\n");
         header_gated_macros(included, [&](const char* t) { text_macros(t); }, [&](StringView t) { fn_macros(t); },
                             [&](const char* n, i64 v) { int_macro(n, v); });
     }
@@ -3584,6 +3599,10 @@ struct Preprocessor {
                 }
             if (kind == Tok::LParen) ++depth;
             if (kind == Tok::RParen && depth-- == 0) {
+                // Clang counts __LINE__ from the closing parenthesis, GCC from the macro name.
+                static const u32 sym_clang = interner().intern("__clang__");
+                if constexpr (std::is_same_v<Seq, TokenSpan>)
+                    if (seq[k].line > expansion_line && macros.contains(sym_clang)) expansion_line = seq[k].line;
                 ++k;
                 args_closed = true;
                 break;

@@ -419,13 +419,25 @@ bool Parser::arm_converts_to_class(Expr* x, Type* ct) {
         if (m->is_ctor) ctors.push_back(m);
     Vec<Expr*> one{x};
     if (!ct->sd->member_templates.empty()) add_member_templates(ct, ct->sd->name, one, ctors, false);
-    erase_if(ctors, [](Func* f) { return f->is_explicit; });
+    // [over.best.ics]: the argument of a converting constructor takes standard conversions only.
+    erase_if(ctors, [&](Func* f) {
+        if (f->is_explicit) return true;
+        usize h = f->hidden;
+        return x->ty->is_struct() && !in_runtime() && f->ty->params.size() > h
+            && !conv_seq(nullptr, f->ty->params[h], x, false, true).viable();
+    });
     Vec<Expr*> full{pointee_obj(ct, int_lit(0, ptr(ct), x->loc)), x};
     if (!ctors.empty() && pick_overload(ctors, full, x->loc, nullptr, ct->sd->name)) return true;
     Type* ib = ct->sd->inherit_ctors;
     return ib && ib->is_struct() && ib->sd != ct->sd
         && !(x->ty->is_class() && (x->ty->sd == ib->sd || is_base_of(ib, x->ty, nullptr)))
         && arm_converts_to_class(x, ib);
+}
+
+// [expr.cond]: between a class and its base, only the conversion to the base counts.
+bool Parser::arm_matches_class(Expr* x, Type* ct) {
+    if (x->ty->is_struct() && ct->is_struct() && x->ty->sd != ct->sd && is_base_of(x->ty, ct, nullptr)) return false;
+    return arm_converts_to_class(x, ct);
 }
 
 Expr* Parser::conditional() {
@@ -811,6 +823,15 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
             bool exact = m;
             if (!m && !to_ptr && !(Types::unqual(to)->is_enum && arm_converts_to_class(y, cls)))
                 m = operand_conversion(x, [&](Type* r) { return unref(r)->is_arith() || is_sf(unref(r)); });
+            if (!m && to_ptr && !in_runtime() && !arm_converts_to_class(y, cls)) {
+                auto object_ptr = [&](Type* r) { return unref(r)->is_ptr() && !unref(r)->mem_of; };
+                if (Types::unqual(to) == nullptr_type) {
+                    m = operand_conversion(x, object_ptr);
+                } else if (!to->mem_of && operand_conversion(x, object_ptr) && probe_convertible(x->ty, Types::unqual(to))) {
+                    x = cast_init(x, Types::unqual(to));
+                    return true;
+                }
+            }
             if (!m) return false;
             if (!exact && m->inst_of && arm_converts_to_class(y, cls)) return false;
             if (!exact && m->inst_of && (soft_depth > 0 || !in_runtime())) {
@@ -847,18 +868,23 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
         && a->ty->kind != TypeKind::Void && b->ty->kind != TypeKind::Void) {
         if (a->ty->is_class() && b->ty->is_class())
             instantiate_conversion(a->ty, b->ty), instantiate_conversion(b->ty, a->ty);
-        if ((soft_depth > 0 || !in_runtime()) && a->ty->is_class() && b->ty->is_class() && arm_converts_to_class(a, b->ty)
-            && arm_converts_to_class(b, a->ty))
+        if ((soft_depth > 0 || !in_runtime()) && a->ty->is_class() && b->ty->is_class() && arm_matches_class(a, b->ty)
+            && arm_matches_class(b, a->ty))
             fatal(c->loc, "operands to '?:' convert to each other's types '{}' and '{}'", Types::display(a->ty),
                   Types::display(b->ty));
         for (Type* ct : {a->ty, b->ty}) {
-            if (!ct->is_class() || !arm_converts_to_class(ct == a->ty ? b : a, ct)) continue;
+            if (!ct->is_class() || !arm_matches_class(ct == a->ty ? b : a, ct)) continue;
             Var* tv = prvalue_temp(ct, c->loc);
             Vec<Expr*> aa{a}, ba{b};
             Expr* ca = a->ty->sd == ct->sd ? elide_into(var_ref(tv, c->loc), a) : nullptr;
             Expr* cb = b->ty->sd == ct->sd ? elide_into(var_ref(tv, c->loc), b) : nullptr;
-            if (!ca) ca = construct(ct, var_ref(tv, c->loc), aa, c->loc);
-            if (ca && !cb) cb = construct(ct, var_ref(tv, c->loc), ba, c->loc);
+            // The other arm converts implicitly: explicit constructors do not take part.
+            auto kind = [&](const Expr* x) {
+                return in_runtime() || (x->ty->is_class() && (x->ty->sd == ct->sd || is_base_of(ct, x->ty, nullptr))) ? InitKind::Direct : InitKind::Copy;
+            };
+            InitKind ka = kind(a), kb = kind(b);
+            if (!ca) ca = construct(ct, var_ref(tv, c->loc), aa, c->loc, ka);
+            if (ca && !cb) cb = construct(ct, var_ref(tv, c->loc), ba, c->loc, kb);
             if (!ca || !cb) continue;
             temp_dtor(tv);
             return arms_into(tv, ca, cb);
@@ -2652,6 +2678,30 @@ TemplateDef* Parser::member_templates_of(Expr*& obj, u32 name, Vec<TemplateDef*>
         for (const BaseSpec& b : obj->ty->sd->bases)
             if (!via && b.ty->is_class() && declares(b.ty) && via_using(obj->ty->sd, name, b.ty)) via = &b;
         if (!via) break;
+        // using-declarations that name several bases merge their templates: the call converts the object to the chosen one.
+        if (!in_runtime()) {
+            Vec<TemplateDef*> all;
+            usize from = 0;
+            auto collect = [&](auto& self, Type* c) -> void {
+                if (own(c)) {
+                    for (TemplateDef* m : c->sd->member_templates)
+                        if (m->name == name && !contains(all, m)) all.push_back(m);
+                    return;
+                }
+                for (const BaseSpec& b : c->sd->bases)
+                    if (b.ty->is_class() && declares(b.ty) && via_using(c->sd, name, b.ty)) self(self, b.ty);
+            };
+            for (const BaseSpec& b : obj->ty->sd->bases)
+                if (b.ty->is_class() && declares(b.ty) && via_using(obj->ty->sd, name, b.ty)) {
+                    usize before = all.size();
+                    collect(collect, b.ty);
+                    from += all.size() > before;
+                }
+            if (from > 1) {
+                tds.insert(tds.end(), all.begin(), all.end());
+                return all.back();
+            }
+        }
         bool rv = false;
         if (cxx() && !in_runtime()) ref_qual_viable({}, obj, &rv);
         obj = via->is_virtual ? un(ExprKind::Deref, obj_const(obj) ? Types::qual(via->ty, Type::cv_const) : via->ty,
@@ -3858,30 +3908,62 @@ Expr* Parser::adl_call(u32 name, Vec<Expr*>& args, Vec<TArg>* targs, SrcLoc loc)
     return call_func(f, std::move(args), loc);
 }
 
+// True when the arguments leave a parameter that only a call or a target type can give.
+bool Parser::template_id_open(const TemplateDef* t, const Vec<TArg>& targs) {
+    if (t->is_class || t->is_var) return false;
+    usize n = targs.size();
+    for (usize k = 0; k < t->params.size() && k < n; ++k)
+        if (t->params[k].is_pack) n = k + 1;
+    return any_of(t->params.begin() + min(n, t->params.size()), t->params.end(),
+                  [](const TParamDef& p) { return !p.dflt_pos && !p.is_pack; });
+}
+
+// [over.over]: the one specialization that a template-id names when its other templates stay undeduced.
+Func* Parser::sole_specialization(Func* ph) {
+    auto given = template_ref_args_.find(ph);
+    if (given == template_ref_args_.end()) return nullptr;
+    Vec<TArg> targs = given->second;
+    Vec<TemplateDef*> tds = template_refs_[ph];
+    Func* only = nullptr;
+    for (TemplateDef* o : tds) {
+        if (template_id_open(o, targs) || (targs.size() > o->params.size() && !(!o->params.empty() && o->params.back().is_pack)))
+            continue;
+        Func* f = nullptr;
+        softly([&] {
+            Vec<TArg> oa = template_args(o, targs);
+            return (!o->constraints() || check_constraints(o, oa)) && (f = instantiate_func(o, oa)) != nullptr;
+        });
+        if (f && only && f != only) return nullptr;
+        if (f) only = f;
+    }
+    return only;
+}
+
 Expr* Parser::fn_template_value(TemplateDef* td, Vec<TArg>& targs, bool has_explicit, SrcLoc loc) {
     if (has_explicit) {
-        // True when the arguments leave a parameter that only the target type can give.
-        auto open = [&](const TemplateDef* t) {
-            if (t->is_class || t->is_var) return false;
-            usize n = targs.size();
-            for (usize k = 0; k < t->params.size() && k < n; ++k)
-                if (t->params[k].is_pack) n = k + 1;
-            return any_of(t->params.begin() + min(n, t->params.size()), t->params.end(),
-                          [](const TParamDef& p) { return !p.dflt_pos && !p.is_pack; });
+        // A type argument for a value parameter, or the reverse, rules a template out.
+        auto kinds_fit = [&](const TemplateDef* t) {
+            for (usize k = 0; k < t->params.size() && k < targs.size() && !t->params[k].is_pack; ++k) {
+                const TParamDef& p = t->params[k];
+                const TArg& a = targs[k];
+                if (!p.is_template && !a.tt && !a.vph && !is_arg_pack(a.ty) && p.is_type != (a.ty != nullptr)) return false;
+            }
+            return true;
         };
-        bool any_open = false;
-        for (TemplateDef* o = td; o; o = o->next) any_open |= open(o);
-        if (any_open) {
-            Vec<TemplateDef*> tds;
-            for (TemplateDef* o = td; o; o = o->next)
-                if (!o->is_class && !o->is_var) tds.push_back(o);
-            Expr* r = template_ref(std::move(tds), loc);
+        Vec<TemplateDef*> all;
+        for (TemplateDef* o = td; o; o = o->next)
+            if (!o->is_class && !o->is_var && kinds_fit(o)) all.push_back(o);
+        if (all.empty()) all.push_back(td);
+        td = all[0];
+        if (any_of(all, [&](const TemplateDef* o) { return template_id_open(o, targs); })) {
+            Expr* r = template_ref(std::move(all), loc);
             template_ref_args_[r->fn] = targs;
             return r;
         }
         Vec<Func*> alts;
-        for (TemplateDef* o = td->next; o; o = o->next) {
-            if (o->is_class || o->is_var || targs.size() > o->params.size()) continue;
+        for (usize i = 1; i < all.size(); ++i) {
+            TemplateDef* o = all[i];
+            if (targs.size() > o->params.size()) continue;
             Func* of = nullptr;
             softly([&] {
                 Vec<TArg> oa = targs.size() < o->params.size() || (!o->params.empty() && o->params.back().is_pack)

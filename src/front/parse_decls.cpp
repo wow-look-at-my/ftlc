@@ -1073,6 +1073,10 @@ DeclSpec Parser::decl_spec_impl(Type* base) {
                     if (ref_param) ref_copy = *ref_param, ref_param = &ref_copy;
                     i64 ref_nttp = ref_param && ref_param->kind == EntryKind::Var ? ref_param->value
                         : ref_param && ref_param->kind == EntryKind::Func && (ref_param->value & ~fn_nttp_throws) == fn_nttp_ref ? ref_nttp_mark : 0;
+                    // The type of a template parameter that holds a function's address is a pointer.
+                    const Entry* fn_param = is(Tok::Ident) && peek(1).kind == Tok::RParen ? lookup(peek().sym)
+                        : parens && peek(1).kind == Tok::Ident && peek(2).kind == Tok::RParen ? lookup(peek(1).sym) : nullptr;
+                    bool fn_address = fn_param && fn_param->kind == EntryKind::Func && (fn_param->value & ~fn_nttp_throws) == fn_nttp_ptr;
                     bool deref_op = !parens && is(Tok::Star);
                     bool cast_op = !parens && is(Tok::Ident)
                         && ((peek().sym == S_static_cast) || (peek().sym == S_const_cast)
@@ -1203,6 +1207,7 @@ Expr* e = expression();
                             declared(declared, e->a->ty->sd, 0);
                         }
                     }
+                    if (fn_address && unref(base)->kind == TypeKind::Func) base = ptr(unref(base));
                     if (!parens && e == vtmpl_ref_.first) base = vtmpl_ref_.second;
                     if (ref_nttp && e->ty->kind != TypeKind::Ref) {
                         base = ref(e->ty);
@@ -1445,7 +1450,9 @@ Type* Parser::struct_spec() {
         else nest = false;
     }
     bool fwd_decl = is(Tok::Semi) && !(name_pos >= 2 && toks_[name_pos - 2].kind == Tok::Assign)
-        && !(cxx() && name_pos >= 2 && toks_[name_pos - 2].kind == Tok::Ident && toks_[name_pos - 2].sym == S_new);
+        && !(cxx() && name_pos >= 2 && toks_[name_pos - 2].kind == Tok::Ident && toks_[name_pos - 2].sym == S_new)
+        && !(cxx() && name_pos >= 2 && toks_[name_pos - 2].kind == Tok::RParen && opener(name_pos - 2) > 0
+             && toks_[opener(name_pos - 2) - 1].kind == Tok::Ident && toks_[opener(name_pos - 2) - 1].sym == S_new);
     if (cxx() && !anon && !nest && cur_class_ && !is(Tok::LBrace) && !is(Tok::Colon) && !fwd_decl
         && none_of(block_tags_, [&](const BlockTag& b) { return b.key == key; }))
         for (Type* o = cur_class_; o && o->is_struct() && o->sd; o = o->sd->outer)
@@ -1571,11 +1578,19 @@ Type* Parser::struct_spec() {
         sd->shadows_lib = own_class
             || (cxx() && !anon && !in_runtime() && !cur_ns_ && !sd->outer && depth() == 0 && interner().name(name) == "string");
         sd->str_view = cxx() && in_runtime() && !cur_ns_ && !sd->outer && interner().name(name) == "string_view";
+        // 'class X *p' in a class declares X in the namespace around the class.
+        bool outward = cxx() && !nest && !fn_ && !in_runtime() && depth() > 0 && (class_body_depth_ > 0 || cur_class_)
+            && !is(Tok::LBrace) && !is(Tok::Colon) && !fwd_decl;
+        Override to_ns(force_global_, force_global_ || outward);
         if (cxx() && !anon) declare(name, EntryKind::Type, slot, 0, loc);
         else if (anon_td_ >> 32 == pos_) sd->linkage_name = u32(anon_td_);
         if (cxx() && !anon && sd->outer && depth() == 0 && class_body_depth_ > 0)
             member_shadows_.push_back({name, slot});
         if ((!anon || td_anon) && depth() == 0 && in_tu_main(loc)) tu_tag(key, slot, loc);
+    } else if (cxx() && !anon && !nest && !in_runtime() && depth() == 0 && class_body_depth_ == 0
+               && (fwd_decl || is(Tok::LBrace) || is(Tok::Colon)) && !lookup_in(cur_ns_, name, false)) {
+        // An instantiation named the class first, inside a scope that is gone.
+        declare(name, EntryKind::Type, slot, 0, loc);
     }
     Type* st = slot;
     if (view_filter_ && cxx() && !anon && class_body_depth_ > 0 && !st->sd->outer && !fn_ && !in_runtime())
@@ -2625,8 +2640,9 @@ bool Parser::later_arg_is_value(usize k) const {
         else if (t == Tok::Comma && d == 0 && lt == 0) {
             dflt = false;
             Tok n = peek(j + 1).kind, after = peek(j + 2).kind;
+            if (n == Tok::Ident && after == Tok::Lt && const_cast<Parser*>(this)->first_arg_is_member_value(j + 1)) return true;
             if (n != Tok::Ellipsis && n != Tok::LBrack && !is_type_start(j + 1)) {
-                if (n == Tok::LParen || peek(j + 1).sym == S_new) return true;
+                if (n == Tok::Amp || n == Tok::Star || n == Tok::LParen || peek(j + 1).sym == S_new) return true;
                 if (n == Tok::Ident) {
                     if (named_cast(peek(j + 1).sym)) return true;
                     const Entry* e = lookup(peek(j + 1).sym);
@@ -2792,6 +2808,7 @@ bool Parser::list_is_parameter_decls(usize k) const {
             if (StringView n = peek(j).kind == Tok::Ident ? interner().name(peek(j).sym) : StringView();
                 !n.empty() && pp_header_name(n) && n != "INFINITY" && !n.starts_with("HUGE_VAL") && !lookup(peek(j).sym))
                 return false;
+            if (is_ident(S_this, j)) return false;
             if (peek(j).kind == Tok::Ident) ++j;
             else if (peek(j).kind == Tok::LParen && peek(j + 1).kind != Tok::RParen && !self(self)) return false;
             if (!suffixes(false) || peek(j).kind != Tok::RParen) return false;
@@ -6938,6 +6955,7 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
     Override saved_fn(fn_, global_init_func());
     Vec<Expr*> args;
     bool paren = false;
+    complete_lazy(g->ty->elem());
     if (g->ty->kind == TypeKind::Array && g->ty->size == 0 && g->ty->count > 0 && g->ty->base->is_class()
         && g->ty->base->size)
         g->ty = array(g->ty->base, g->ty->count);

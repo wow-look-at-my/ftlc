@@ -2915,7 +2915,7 @@ bool Parser::starts_decl() {
         return true;
     if (spec && !cxx() && (is_ident(S__BitInt) || is_ident(S__Atomic) || is_ident(S_alignas) || is_ident(S__Alignas)))
         return true;
-    if (spec && cxx() && is_ident(S_decltype) && peek(1).kind == Tok::LParen) {
+    if (spec && cxx() && (is_ident(S_decltype) || is_ident(S___underlying_type)) && peek(1).kind == Tok::LParen) {
         usize k = paren_close(1) + 1;
         for (bool named = false;;) {
             if (peek(k).kind == Tok::ColonColon && peek(k + 1).kind == Tok::Ident) {
@@ -3106,7 +3106,7 @@ bool Parser::starts_decl() {
     if (peek(k).kind == Tok::LParen && cxx()) {
         usize j = paren_close(k);
         for (usize i = pos_ + k + 1; i < pos_ + j; i = top_next(i))
-            if (toks_[i].kind == Tok::Comma) return false;
+            if (toks_[i].kind == Tok::Comma || toks_[i].kind == Tok::Dot || toks_[i].kind == Tok::Arrow) return false;
         Tok after = peek(j + 1).kind;
         if (after == Tok::Dot || after == Tok::Arrow) return false;
         if (peek(in).kind == Tok::Star || peek(in).kind == Tok::Amp) {
