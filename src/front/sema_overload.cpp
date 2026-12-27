@@ -1822,6 +1822,9 @@ class_ref:
             auto conversion_fn = [&] {
                 return at->is_class() && has_conversions(at) ? seq(ConvSeq::User, ConvSeq::Exact, ConvFn) : bad;
             };
+            // A non-const lvalue reference takes no temporary, so its class may stay incomplete.
+            if (cxx() && !in_runtime() && at->is_class() && !q->rref && !q->copy_in && !((q->pcv | b->cv) & Type::cv_const))
+                return conversion_fn();
             if (const MethodIndex* bits = conversion_bits(b->sd); bits && bits->closed && !verifying)
                 return conversion_fn();
             complete_lazy(b);
