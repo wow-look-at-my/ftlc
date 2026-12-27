@@ -1,5 +1,5 @@
-#pragma once
 // std::iter_swap calls a swap template of the proxy that operator* returns.
+// This header has no guard on purpose.
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>

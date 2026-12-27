@@ -1520,10 +1520,9 @@ Type* Parser::struct_spec() {
         && slot->is_struct() && slot->sd->complete && slot->sd->def_pos >= user_start_ && slot->sd->def_unit != tu_count_
         && !(tu_main_lines_ && in_tu_main(loc))) {
         if (in_header_unnamed()) slot = nullptr;
-        else if (usize k = tu_first_difference(slot->sd->def_pos, pos_); k == SIZE_MAX) {
-        } else if (explicit_reading(slot, pos_)) {
+        else if (usize k = tu_first_difference(slot->sd->def_pos, pos_); explicit_reading(slot, pos_)) {
             explicit_at_ = pos_;
-        } else {
+        } else if (k != SIZE_MAX) {
             odr_differs(slot->sd->def_pos, k, name, loc);
             slot = nullptr;
         }

@@ -327,7 +327,7 @@ bool Parser::explicit_reading(Type* c, usize at) {
         if (toks_[i].kind == Tok::LBrace) ++depth;
         if (toks_[i].kind == Tok::RBrace && --depth == 0) break;
     }
-    if (found.empty()) return false;
+    if (found.empty() && !explicit_readings_.contains(sd)) return false;
     Vec<Pair<Func*, bool>> fns;
     for (auto [k, first] : found) {
         Func* fn = nullptr;
@@ -353,6 +353,9 @@ bool Parser::explicit_reading(Type* c, usize at) {
     // The first reading lists every constructor that varies.
     for (auto [f, first] : fns)
         if (none_of(all[0].fns, [&](const auto& p) { return p.first == f; })) all[0].fns.push_back({f, first});
+    // The text is that of the first reading at every other place.
+    for (auto [f, first] : all[0].fns)
+        if (none_of(here.fns, [&](const auto& p) { return p.first == f; })) set_explicit(f, first);
     all.push_back(std::move(here));
     forget_all_lookups();
     return true;
