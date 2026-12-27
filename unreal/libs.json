@@ -115,7 +115,7 @@
 		],
 		"flags": [
 			"-std=gnu11", "-I{engine}/ThirdParty/LibTiff/Source/Unix/x86_64-unknown-linux-gnu", "-I{root}/libtiff", "-I{engine}/ThirdParty/zlib/1.3",
-			"-I{config}/libjpeg-turbo"
+			"-I{config}/libjpeg-turbo", "-I{libturbojpeg.a}"
 		]
 	},
 	"uejpeg_linux.a": {

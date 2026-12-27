@@ -817,6 +817,15 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
             bool exact = m;
             if (!m && !to_ptr && !(Types::unqual(to)->is_enum && arm_converts_to_class(y, cls)))
                 m = operand_conversion(x, [&](Type* r) { return unref(r)->is_arith() || is_sf(unref(r)); });
+            if (!m && to_ptr && !in_runtime() && !arm_converts_to_class(y, cls)) {
+                auto object_ptr = [&](Type* r) { return unref(r)->is_ptr() && !unref(r)->mem_of; };
+                if (Types::unqual(to) == nullptr_type) {
+                    m = operand_conversion(x, object_ptr);
+                } else if (!to->mem_of && operand_conversion(x, object_ptr) && probe_convertible(x->ty, Types::unqual(to))) {
+                    x = cast_init(x, Types::unqual(to));
+                    return true;
+                }
+            }
             if (!m) return false;
             if (!exact && m->inst_of && arm_converts_to_class(y, cls)) return false;
             if (!exact && m->inst_of && (soft_depth > 0 || !in_runtime())) {

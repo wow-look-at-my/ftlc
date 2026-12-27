@@ -84,7 +84,9 @@ function planLib(ftlc, lib, engineSource) {
 	const dir = path.join(cache, name.replace(/\.a$/, ''));
 	const groups = [{ sources: r.sources, exclude: r.exclude }, ...(r.groups || [])];
 	const root = groups.some(g => g.sources.length) ? sourceRoot(name, r, engineSource) : '';
-	const expand = f => f.replace('{root}', root).replace('{engine}', engineSource).replace('{config}', config);
+	// "{libfoo.a}" is the source folder of another recipe.
+	const expand = f => f.replace('{root}', root).replace('{engine}', engineSource).replace('{config}', config)
+		.replace(/\{(\w+\.a)\}/, (_, other) => sourceRoot(other, recipes[other], engineSource));
 	const units = groups.flatMap((g, k) => {
 		const flags = [...(r.flags || []), ...(g.flags || [])].map(expand);
 		return sourcesOf(root, g.sources, g.exclude).map(s => ({
