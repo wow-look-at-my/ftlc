@@ -3472,7 +3472,8 @@ const Parser::AdlSet& Parser::adl_set(const Vec<Expr*>& args) {
             }
         while (t->sd->outer) t = t->sd->outer;
         u32 ns = add_ns(t->sd->ns);
-        fresh.global_user |= !ns && (t->sd->user_class || t->sd->is_closure);
+        // A class that is only declared so far belongs to the program too.
+        fresh.global_user |= !ns && (t->sd->user_class || t->sd->is_closure || (!t->sd->complete && !t->sd->lazy && !lib_class));
     }
     for (usize i = 0, n = work.size(); i < n; ++i)
         if (Type* o = work[i]->sd->outer; o && o->is_class() && o->sd && !base_only[i]) push_class(o);

@@ -2556,6 +2556,12 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
         }
         if (vec_differs_in_sign(l->ty, r->ty) || vec_mask_to(l->ty, r))
             return copy_into(l, reinterpret128(r, unqual(l->ty)), l->loc);
+        if (r->ty->is_struct() && r->ty->sd != l->ty->sd && !in_runtime() && contains(l->ty->sd->using_members, S_assign))
+            // 'using B::operator=' also brings in the implicit assignment of B.
+            for (const BaseSpec& b : l->ty->sd->bases)
+                if (b.ty->is_struct() && (b.ty->sd == r->ty->sd || is_base_of(b.ty, r->ty, nullptr))
+                    && via_using(l->ty->sd, S_assign, b.ty))
+                    return assign(deref(upcast(addr_of(l), b.ty, true), l->loc), r);
         if (!r->ty->is_struct() || (r->ty->sd != l->ty->sd && !is_base_of(l->ty, r->ty, nullptr))) {
             Vec<Expr*> a{r};
             Var* t = new_temp(l->ty, r->loc);

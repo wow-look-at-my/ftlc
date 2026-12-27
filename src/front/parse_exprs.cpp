@@ -878,8 +878,13 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
             Vec<Expr*> aa{a}, ba{b};
             Expr* ca = a->ty->sd == ct->sd ? elide_into(var_ref(tv, c->loc), a) : nullptr;
             Expr* cb = b->ty->sd == ct->sd ? elide_into(var_ref(tv, c->loc), b) : nullptr;
-            if (!ca) ca = construct(ct, var_ref(tv, c->loc), aa, c->loc);
-            if (ca && !cb) cb = construct(ct, var_ref(tv, c->loc), ba, c->loc);
+            // The other arm converts implicitly: explicit constructors do not take part.
+            auto kind = [&](const Expr* x) {
+                return in_runtime() || (x->ty->is_class() && (x->ty->sd == ct->sd || is_base_of(ct, x->ty, nullptr))) ? InitKind::Direct : InitKind::Copy;
+            };
+            InitKind ka = kind(a), kb = kind(b);
+            if (!ca) ca = construct(ct, var_ref(tv, c->loc), aa, c->loc, ka);
+            if (ca && !cb) cb = construct(ct, var_ref(tv, c->loc), ba, c->loc, kb);
             if (!ca || !cb) continue;
             temp_dtor(tv);
             return arms_into(tv, ca, cb);

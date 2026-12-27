@@ -427,7 +427,11 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
     }
 parse_init:
     Expr* init;
-    if (toks_[pos_ - 1].kind == Tok::LBrace || is(Tok::LBrace) || no_init) {
+    if (toks_[pos_ - 1].kind == Tok::LParen && vt->is_class() && vt->sd && !is_ctad_placeholder(vt) && !in_runtime()) {
+        --pos_;
+        Vec<Expr*> args = parse_args();
+        init = finish_class_cast(Types::unqual(vt), args, nullptr, false, loc);
+    } else if (toks_[pos_ - 1].kind == Tok::LBrace || is(Tok::LBrace) || no_init) {
         if (toks_[pos_ - 1].kind == Tok::LBrace) pos_ -= 1;
         Expr* list = no_init ? mk(ExprKind::InitList, void_type, loc) : initializer();
         if (vt->is_vector()) {

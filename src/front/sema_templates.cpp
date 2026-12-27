@@ -1913,6 +1913,8 @@ usize Parser::append_abbreviated(TemplateDef* td) {
 bool Parser::direct_init_parens(usize k) {
     usize e = closer(k);
     if (toks_[e].kind != Tok::RParen || toks_[e + 1].kind != Tok::Semi) return false;
+    // No parameter starts with '&'.
+    if (toks_[k + 1].kind == Tok::Amp) return true;
     for (usize j = k + 1; j < e; ++j) {
         if (toks_[j].kind == Tok::Comma) return false;
         if (toks_[j].kind == Tok::LParen || toks_[j].kind == Tok::LBrack || toks_[j].kind == Tok::LBrace)
