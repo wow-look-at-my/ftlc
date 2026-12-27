@@ -18,7 +18,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build every target from source and compare with checksums.txt
-        run: tools/bootstrap.sh --check-checksums
+        run: tools/bootstrap.sh --fetch-seed --check-checksums
       - uses: wow-look-at-my/dats@lkgb
         with:
           tests: dats/

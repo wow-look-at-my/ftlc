@@ -3,10 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-seed= fast= targets= check= update=
+seed= fetch= fast= targets= check= update=
+seed_version=0.4.28
+seed_sha256=aa745a5c199ed656c109e4dc41fb6d251168a2a8b29cbc4eab0aae382271665c
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--seed) seed=$2; shift ;;
+		--fetch-seed) fetch=1 ;;
 		--fast) fast=1 ;;
 		--targets) targets=1 ;;
 		--check-checksums) targets=1 check=1 ;;
@@ -15,6 +18,7 @@ while [ $# -gt 0 ]; do
 			echo "usage: tools/bootstrap.sh [--seed <ftlc>] [--fast] [--targets] [--check-checksums] [--update-checksums]"
 			echo "  (no option)          build/stage2; stage 3 must be the same bytes"
 			echo "  --seed <ftlc>        build stage 1 with an installed ftlc (default: g++-14, or \$CXX)"
+			echo "  --fetch-seed         download the upstream $seed_version x64-linux release, check its SHA-256, use it as the seed"
 			echo "  --fast               stop at build/stage1: no runtime memo, no stage 3"
 			echo "  --targets            also build dist/ for every target in checksums.txt"
 			echo "  --check-checksums    --targets, then fail if dist/ differs from checksums.txt"
@@ -28,6 +32,19 @@ done
 flags="-std=c++23 -O3 -Wall -Wextra -Wno-unused-parameter"
 gxx=${CXX:-g++-14}
 mkdir -p build/gen
+
+if [ -n "$fetch" ]; then
+	seed=$PWD/build/seed-$seed_version
+	if ! echo "$seed_sha256  $seed" | sha256sum -c --status 2> /dev/null; then
+		curl -fsSL --proto =https --max-time 300 -o "$seed" \
+			"https://github.com/rysana-os/ftlc/releases/download/$seed_version/ftlc-x64-linux"
+		echo "$seed_sha256  $seed" | sha256sum -c --status || {
+			echo "bootstrap: the downloaded seed does not have SHA-256 $seed_sha256" >&2
+			exit 1
+		}
+	fi
+	chmod +x "$seed"
+fi
 
 if [ -n "$seed" ]; then
 	"$seed" -std=c++23 -O3 src/tools/mkembed.cpp -o build/mkembed
