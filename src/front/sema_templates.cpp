@@ -893,7 +893,8 @@ void Parser::define_forward_template(TemplateDef* old, Vec<TParamDef> params, us
     old->params = std::move(params);
     old->class_fwd = false;
     Vec<Type*> pending = std::move(old->pending);
-    bool waits = false;
+    // An instance named before the definition is made when something needs it complete.
+    bool waits = cxx() && !old->runtime;
     for (usize q = pos; old->runtime && !pending.empty() && q < toks_.size() && toks_[q].kind != Tok::LBrace; ++q)
         if (const Entry* e = toks_[q].kind == Tok::Ident && toks_[q].sym != old->name ? lookup(toks_[q].sym) : nullptr)
             waits |= e->kind == EntryKind::Template && static_cast<TemplateDef*>(e->p)->class_fwd;
