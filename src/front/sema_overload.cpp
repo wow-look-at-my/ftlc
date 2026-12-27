@@ -420,7 +420,8 @@ Func* Parser::declare_func(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params) {
 void Parser::note_fn_view(Func* f, u32 sym, SrcLoc loc, bool first) {
     note_fn_place(sym, loc);
     if (!view_filter_ || !cxx() || f->cls || in_runtime() || f->runtime || ((f->extern_c || f->c_linkage) && !decl_internal_)) return;
-    if (first && (depth() != 0 || class_body_depth_ || cur_class_)) return;
+    // A friend or a block declares the function first: no view says which units see it, so no lookup may hide it.
+    if (first && (depth() != 0 || class_body_depth_ || cur_class_)) return void(f->placed = false);
     if (FnPlace& p = fn_places_[sym]; p.unit != ~0u) {
         if (first) fn_pending_.push_back({f, p.pending}), p.pending = u32(fn_pending_.size());
         return;
@@ -428,6 +429,7 @@ void Parser::note_fn_view(Func* f, u32 sym, SrcLoc loc, bool first) {
     auto it = first ? tu_view_decls_.try_emplace(f).first : tu_view_decls_.find(f);
     if (it != tu_view_decls_.end())
         it->second.push_back({static_cast<u32>(tu_count_), read_of_line(loc.line)}), f->view_kept = fn_views_ = cand_filters_ = true;
+    else f->placed = false;
 }
 
 void Parser::note_fn_place(u32 sym, SrcLoc loc) {
