@@ -11,6 +11,15 @@ while [ $# -gt 0 ]; do
 		--targets) targets=1 ;;
 		--check-checksums) targets=1 check=1 ;;
 		--update-checksums) targets=1 update=1 ;;
+		--help)
+			echo "usage: tools/bootstrap.sh [--seed <ftlc>] [--fast] [--targets] [--check-checksums] [--update-checksums]"
+			echo "  (no option)          build/stage2; stage 3 must be the same bytes"
+			echo "  --seed <ftlc>        build stage 1 with an installed ftlc (default: g++-14, or \$CXX)"
+			echo "  --fast               stop at build/stage1: no runtime memo, no stage 3"
+			echo "  --targets            also build dist/ for every target in checksums.txt"
+			echo "  --check-checksums    --targets, then fail if dist/ differs from checksums.txt"
+			echo "  --update-checksums   --targets, then rewrite checksums.txt from dist/"
+			exit 0 ;;
 		*) echo "bootstrap: unknown option $1" >&2; exit 2 ;;
 	esac
 	shift
