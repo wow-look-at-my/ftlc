@@ -6185,6 +6185,8 @@ void Parser::top_level() {
         Special special = cls && cls->is_class() ? special_member_at(off + 2, peek(off).sym) : NotSpecial;
         if (!special && cls && cls->is_class() && cls->sd && !cls->sd->tmpl && cls->sd->name != peek(off).sym)
             special = special_member_at(off + 2, cls->sd->name);
+        if (!special && cls && cls->is_class() && cls->sd && cls->sd->tmpl && !in_runtime() && cls->sd->tmpl->name != peek(off).sym)
+            special = special_member_at(off + 2, cls->sd->tmpl->name);
         if (special) {
             if (q >= 0 && off) cur_ns_ = u32(q);
             if (special == ConversionAt) {

@@ -7691,6 +7691,8 @@ void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params
     }
     for (Type* c = cls; (is(Tok::Semi) || (is(Tok::Assign) && is_ident(S_delete, 1))) && c && c->is_struct(); c = c->sd->outer)
         if (c->sd->tmpl && is(Tok::Semi)) {
+            // The body in the template is not the body of the specialization.
+            if (!in_runtime() && !target->body && !target->def_loc.line) target->lazy = nullptr;
             target->spec_declared = !in_runtime();
             return void(next());
         } else if (c->sd->tmpl) {
