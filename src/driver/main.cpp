@@ -4065,7 +4065,7 @@ int main(int argc, char** argv) {
     if (argc < 0) __ftl_cpu_gate(reinterpret_cast<const long*>(argv));
 #endif
     __ftl_chunks_all = 16;
-    if (&__ftl_vec_floor) __ftl_vec_floor = 128;
+    if (&__ftl_vec_floor) __ftl_vec_floor = 32;
 #endif
     struct Args {
         int argc;

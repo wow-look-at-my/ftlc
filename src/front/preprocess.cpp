@@ -3702,7 +3702,7 @@ struct Preprocessor {
                 }
                 for (const Token& x : v)
                     if (x.kind == Tok::Ident) lx.pasted_syms.push_back(x.sym);
-                if (!sym_file.empty()) note_sym_files(TokenSpan(v), program_files->id[f]);
+                if (!name_files.empty()) note_name_files(TokenSpan(v), program_files->id[f]);
                 late[f - n] = std::move(v);
             }
             return TokenSpan(late[f - n]);
@@ -4287,14 +4287,14 @@ struct Preprocessor {
     u32 static_prototype_count = 0;
     // The one file whose text has a name, plus 1, or many_files.
     static constexpr u32 many_files = ~0u;
-    Vec<u32> sym_file;
+    Vec<u32> name_files;
     UnorderedSet<u32> lone_prototypes;
-    void note_sym_files(TokenSpan s, u32 id) {
+    void note_name_files(TokenSpan s, u32 id) {
         for (usize k = 0; k < s.size(); ++k) {
             if (s[k].kind != Tok::Ident) continue;
             u32 sym = s[k].sym;
-            if (sym >= sym_file.size()) sym_file.resize(sym + 1 + sym / 2, 0);
-            u32& at = sym_file[sym];
+            if (sym >= name_files.size()) name_files.resize(sym + 1 + sym / 2, 0);
+            u32& at = name_files[sym];
             if (!at || at == id + 1) at = id + 1;
             else if (at != many_files) {
                 at = many_files;
@@ -4304,13 +4304,13 @@ struct Preprocessor {
     }
     // No unit can define a static prototype when one file alone has its name, so units can share the read.
     bool lone_prototype(u32 sym) {
-        if (sym_file.empty()) {
-            sym_file.resize(1024, 0);
-            for (u32 f = 0; f + 1 < program_files->tok_begin.size(); ++f) note_sym_files(file_span(f), program_files->id[f]);
+        if (name_files.empty()) {
+            name_files.resize(1024, 0);
+            for (u32 f = 0; f + 1 < program_files->tok_begin.size(); ++f) note_name_files(file_span(f), program_files->id[f]);
             for (usize k = 0; k < late.size(); ++k)
-                note_sym_files(TokenSpan(late[k]), program_files->id[program_files->tok_begin.size() - 1 + k]);
+                note_name_files(TokenSpan(late[k]), program_files->id[program_files->tok_begin.size() - 1 + k]);
         }
-        bool lone = sym && sym < sym_file.size() && sym_file[sym] && sym_file[sym] != many_files;
+        bool lone = sym && sym < name_files.size() && name_files[sym] && name_files[sym] != many_files;
         if (lone) lone_prototypes.insert(sym);
         return lone;
     }
