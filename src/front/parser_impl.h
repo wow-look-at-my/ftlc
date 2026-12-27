@@ -5135,6 +5135,10 @@ class Parser {
         erase_if(cands, [&](Func* m) { return !m->is_static || hidden_friend(m); });
     }
     static Type* enclosing_class(Type* c) { return c->sd->outer ? c->sd->outer : c->sd->local_in; }
+    static bool local_to_member_fn(Type* c) {
+        while (c->sd->outer) c = c->sd->outer;
+        return c->sd->local_in != nullptr;
+    }
     static bool members_settled(Type* c) {
         if (!c || !c->is_struct() || c->sd->settled) return true;
         StructDef* sd = c->sd;

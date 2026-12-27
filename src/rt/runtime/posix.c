@@ -577,6 +577,7 @@ int IN6_IS_ADDR_SITELOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0x
 int IN6_IS_ADDR_MULTICAST(const struct in6_addr* a) { return a->s6_addr[0] == 0xff; }
 int IN6_IS_ADDR_MC_NODELOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 0xf) == 1; }
 int IN6_IS_ADDR_MC_LINKLOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 0xf) == 2; }
+int IN_MULTICAST(unsigned a) { return (a & 0xf0000000u) == 0xe0000000u; }
 int IN6_IS_ADDR_MC_SITELOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 0xf) == 5; }
 int IN6_IS_ADDR_MC_ORGLOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 0xf) == 8; }
 int IN6_IS_ADDR_MC_GLOBAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 0xf) == 0xe; }

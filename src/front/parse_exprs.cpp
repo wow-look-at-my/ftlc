@@ -3542,6 +3542,11 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
         }
         pos_ = at;
     }
+    // The body of a local class of a member function: the local class comes before the class of the function.
+    if (body_class_ && cur_class_ && body_class_ != cur_class_ && !qualified && outer_name && !in_runtime() && peek(1).kind != Tok::LParen
+        && peek(1).kind != Tok::Lt && local_to_member_fn(body_class_))
+        for (Type* c = body_class_; c && c != cur_class_; c = c->sd->outer)
+            if (Expr* sm = static_here(c)) return sm;
     bool dep_base_only = e
         && (e->kind == EntryKind::Template
             || (!e->rt && (e->kind == EntryKind::Var || e->kind == EntryKind::Func || e->kind == EntryKind::EnumConst)))
