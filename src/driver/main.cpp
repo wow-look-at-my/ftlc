@@ -2771,6 +2771,19 @@ struct CacheSession {
 };
 CacheSession* cache_session = nullptr;
 
+u64 resident_bytes() {
+    String s;
+    if (!Ftl::read_regular_file("/proc/self/statm", s, 0, true)) return 0;
+    usize at = s.find(' ');
+    return at == String::npos ? 0 : u64(std::strtoull(s.c_str() + at, nullptr, 10)) * u64(sysconf(_SC_PAGESIZE));
+}
+u64 peak_resident_bytes() {
+    String s;
+    if (!Ftl::read_regular_file("/proc/self/status", s, 0, true)) return 0;
+    usize at = s.find("VmHWM:");
+    return at == String::npos ? 0 : u64(std::strtoull(s.c_str() + at + 6, nullptr, 10)) * 1024;
+}
+
 void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& undefined) {
     if (dropped_members.empty()) return;
     UnorderedMap<StringView, usize> member_of;
@@ -2813,7 +2826,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Vec<Unit>* front_units = object && units && units->size() == 1 ? nullptr : units;
     using namespace Ftl;
     Ftl::loop_stats_on = opt.time_phases;
-    auto stamp = [timed = opt.time_phases || opt.time_json] { return timed ? Clock::now() : Clock::time_point{}; };
+    Vec<u64> resident;
+    auto stamp = [&resident, phases = opt.time_phases, timed = opt.time_phases || opt.time_json] {
+        if (phases) resident.push_back(resident_bytes());
+        return timed ? Clock::now() : Clock::time_point{};
+    };
     auto loops = [&opt] { return opt.time_phases ? Ftl::loop_stats() : Ftl::LoopStats{}; };
     Ftl::LoopStats l0 = loops();
     auto t0 = stamp();
@@ -3410,12 +3427,13 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             const char* name;
             f64 t;
             Ftl::LoopStats a, b;
+            u64 memory;
         } phases[] = {
-            {"lex + preprocess", us(t0, t1), l0, l1},
-            {"parse + sema", us(t1, t2), l1, l2},
-            {"lower to IR", us(t2, t3), l2, l3},
-            {"optimize + codegen", us(t3, t4), l3, l4},
-            {"write object", us(t4, t5), l4, l5}
+            {"lex + preprocess", us(t0, t1), l0, l1, resident[1]},
+            {"parse + sema", us(t1, t2), l1, l2, resident[2]},
+            {"lower to IR", us(t2, t3), l2, l3, resident[3]},
+            {"optimize + codegen", us(t3, t4), l3, l4, resident[4]},
+            {"write object", us(t4, t5), l4, l5, resident[5]}
         };
         std::fprintf(
             stderr, "%sftlc --time%s  %s%s, -O%s, library from %s%s\n", B, R, D, opt.input, opt.opt_level == 2 ? "s" : opt.opt_level ? "3" : "0", lib_from, R
@@ -3426,7 +3444,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             String bars;
             for (int k = 0; k < bar; ++k) bars += "\xe2\x96\x88";
             std::fprintf(
-                stderr, "  %-18s %9.1f us  %s%5.1f%%%s  %s%s%s\n", p.name, p.t, D, frac * 100, R, G, bars.c_str(), R
+                stderr, "  %-18s %9.1f us  %s%5.1f%%%s  %s%6.0f MiB%s  %s%s%s\n", p.name, p.t, D, frac * 100, R, D,
+                f64(p.memory) / (1 << 20), R, G, bars.c_str(), R
             );
             if (u64 loops = p.b.loops - p.a.loops)
                 std::fprintf(stderr, "  %s  %llu parallel loops, %llu threaded: work %.1f us, took %.1f us%s\n", D,
@@ -3434,7 +3453,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                              static_cast<unsigned long long>(p.b.threaded - p.a.threaded),
                              f64(p.b.work - p.a.work) / 1000, f64(p.b.took - p.a.took) / 1000, R);
         }
-        std::fprintf(stderr, "  %s%-18s %9.1f us%s\n", B, "total", total, R);
+        std::fprintf(stderr, "  %s%-18s %9.1f us          %6.0f MiB at the peak%s\n", B, "total", total,
+                     f64(peak_resident_bytes()) / (1 << 20), R);
     }
     diag_summary();
     if (skip_teardown && !cache_session && !std::getenv("FTLC_PROFILE")) {
