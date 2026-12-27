@@ -1309,6 +1309,9 @@ bool Parser::list_converts(Type* b, Expr* a) {
             dflt = in_runtime() || !m->constraints() || !a->args().empty() || softly([&] { return deduce(m, none, bound); });
         }
     if (!user_ctor) return list_fits_aggregate(a, b);
+    // 'using B::B' also brings in the default constructor of B.
+    if (Type* ib = b->sd->inherit_ctors; a->args().empty() && !dflt && !il_ctor && !in_runtime() && ib && ib->is_class() && ib->sd != b->sd)
+        return list_converts(ib, a);
     if (a->args().empty()) return dflt || il_ctor;
     // An implicit conversion from a list takes no explicit constructor.
     InitKind k = InitKind::CopyList;
