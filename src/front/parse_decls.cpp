@@ -2803,6 +2803,7 @@ bool Parser::list_is_parameter_decls(usize k) const {
             if (StringView n = peek(j).kind == Tok::Ident ? interner().name(peek(j).sym) : StringView();
                 !n.empty() && pp_header_name(n) && n != "INFINITY" && !n.starts_with("HUGE_VAL") && !lookup(peek(j).sym))
                 return false;
+            if (is_ident(S_this, j)) return false;
             if (peek(j).kind == Tok::Ident) ++j;
             else if (peek(j).kind == Tok::LParen && peek(j + 1).kind != Tok::RParen && !self(self)) return false;
             if (!suffixes(false) || peek(j).kind != Tok::RParen) return false;

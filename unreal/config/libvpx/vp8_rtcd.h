@@ -68,14 +68,14 @@ void vp8_loop_filter_mbh_c(unsigned char *y_ptr, unsigned char *u_ptr, unsigned 
 #define vp8_loop_filter_mbh vp8_loop_filter_mbh_c
 void vp8_loop_filter_mbv_c(unsigned char *y_ptr, unsigned char *u_ptr, unsigned char *v_ptr, int y_stride, int uv_stride, struct loop_filter_info *lfi);
 #define vp8_loop_filter_mbv vp8_loop_filter_mbv_c
-void vp8_loop_filter_simple_bh_c(unsigned char *y_ptr, int y_stride, const unsigned char *blimit);
-#define vp8_loop_filter_simple_bh vp8_loop_filter_simple_bh_c
-void vp8_loop_filter_simple_bv_c(unsigned char *y_ptr, int y_stride, const unsigned char *blimit);
-#define vp8_loop_filter_simple_bv vp8_loop_filter_simple_bv_c
-void vp8_loop_filter_simple_mbh_c(unsigned char *y_ptr, int y_stride, const unsigned char *blimit);
-#define vp8_loop_filter_simple_mbh vp8_loop_filter_simple_mbh_c
-void vp8_loop_filter_simple_mbv_c(unsigned char *y_ptr, int y_stride, const unsigned char *blimit);
-#define vp8_loop_filter_simple_mbv vp8_loop_filter_simple_mbv_c
+void vp8_loop_filter_bhs_c(unsigned char *y_ptr, int y_stride, const unsigned char *blimit);
+#define vp8_loop_filter_simple_bh vp8_loop_filter_bhs_c
+void vp8_loop_filter_bvs_c(unsigned char *y_ptr, int y_stride, const unsigned char *blimit);
+#define vp8_loop_filter_simple_bv vp8_loop_filter_bvs_c
+void vp8_loop_filter_simple_horizontal_edge_c(unsigned char *y_ptr, int y_stride, const unsigned char *blimit);
+#define vp8_loop_filter_simple_mbh vp8_loop_filter_simple_horizontal_edge_c
+void vp8_loop_filter_simple_vertical_edge_c(unsigned char *y_ptr, int y_stride, const unsigned char *blimit);
+#define vp8_loop_filter_simple_mbv vp8_loop_filter_simple_vertical_edge_c
 int vp8_mbblock_error_c(struct macroblock *mb, int dc);
 #define vp8_mbblock_error vp8_mbblock_error_c
 int vp8_mbuverror_c(struct macroblock *mb);
