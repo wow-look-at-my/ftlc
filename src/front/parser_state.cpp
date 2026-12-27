@@ -164,6 +164,7 @@ Parser::SavedState Parser::enter_template(u32 ns) {
     no_odr_use_fn_ = nullptr;
     push_floor_scope();
     fn_ = nullptr;
+    default_arg_fn_ = nullptr;
     cur_ns_ = ns;
     return s;
 }

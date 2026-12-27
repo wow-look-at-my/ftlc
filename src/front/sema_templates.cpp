@@ -1044,6 +1044,7 @@ void Parser::member_template(Type* cls, TemplateDef* pre) {
             primary->partials.push_back(td);
             return;
         }
+    if (!pre && td->pos == SIZE_MAX && cxx() && !in_runtime() && member_specialization(cls)) return;
     bool abbreviated = false;
     usize fin = is_ident(S_final, 2);
     if ((is(Tok::KwClass) || is(Tok::KwStruct) || is_ident(S_union)) && peek(1).kind == Tok::Ident
@@ -1253,6 +1254,8 @@ void Parser::member_template(Type* cls, TemplateDef* pre) {
     else if (memo)
         fatal(toks_[start].loc(), "internal: a recorded member template declaration is not recordable in a fresh parse");
 #endif
+    if (td->pos == SIZE_MAX && !in_runtime())
+        fatal(toks_[k].loc(), "no function template matches the specialization of '{}'", String(interner().name(td->name)));
     cls->sd->member_templates.push_back(td);
     note_member_vtmpl(td);
     mark_member_name(td->name);
@@ -1295,10 +1298,10 @@ static Type* decl_arg(const Type* pattern, Type* declared) {
     return Types::qual(declared->base, cv);
 }
 
-bool Parser::member_specialization() {
+bool Parser::member_specialization(Type* in_class) {
     usize lead = 0;
     while (peek(lead).kind == Tok::KwInline || peek(lead).kind == Tok::KwConstexpr) ++lead;
-    if (peek(lead).kind == Tok::Ident && peek(lead + 1).kind == Tok::ColonColon && is_ident(S_operator, lead + 2)
+    if (!in_class && peek(lead).kind == Tok::Ident && peek(lead + 1).kind == Tok::ColonColon && is_ident(S_operator, lead + 2)
         && (is_type_start(lead + 3) || peek(lead + 3).kind == Tok::KwBool)) {
         Type* cls = typedef_named(peek(lead).sym);
         if (!cls || !cls->is_struct() || !cls->sd) return false;
@@ -1346,7 +1349,17 @@ bool Parser::member_specialization() {
         name_end = e;
         return true;
     };
-    for (int d = 0;; ++k) {
+    for (int d = 0; in_class; ++k) {
+        Tok tk = toks_[k].kind;
+        if (tk == Tok::Eof || tk == Tok::Semi || tk == Tok::LBrace || tk == Tok::LParen) return false;
+        if (usize e; d == 0 && name_here(k)
+            && (toks_[name_end].kind == Tok::LParen || ((e = angle_end(name_end)) && toks_[e].kind == Tok::LParen))) {
+            cls_start = k;
+            break;
+        }
+        d += angle_nesting(tk);
+    }
+    for (int d = 0; !in_class; ++k) {
         Tok tk = toks_[k].kind;
         if (tk == Tok::Eof || tk == Tok::Semi || tk == Tok::LBrace || tk == Tok::LParen) return false;
         if (tk == Tok::Lt) {
@@ -1367,8 +1380,9 @@ bool Parser::member_specialization() {
         }
     }
     usize qual_from = 0;
-    Type* cls = nullptr;
-    if (toks_[cls_start + 1].kind == Tok::Lt) {
+    Type* cls = in_class;
+    if (in_class) {
+    } else if (toks_[cls_start + 1].kind == Tok::Lt) {
         usize s = cls_start, end;
         while (s >= pos_ + 2 && toks_[s - 1].kind == Tok::ColonColon && toks_[s - 2].kind == Tok::Ident) s -= 2;
         if (s >= pos_ + 1 && toks_[s - 1].kind == Tok::ColonColon) --s;
@@ -4654,7 +4668,7 @@ Type* Parser::nttp_param_type(TemplateDef* td, const Vec<TArg>& given, usize i, 
     split_pos_ = SIZE_MAX;
     push_floor_scope();
     cur_ns_ = td->ns;
-    if (td->owner && td->owner->is_struct()) enter_class_scope_cached(td->owner, td);
+    if (td->owner && td->owner->is_struct()) enter_class_scope_cached(td->owner, td), cur_class_ = td->owner;
     else cur_class_ = body_class_ = nullptr;
     for (usize j = 0; j < i && j < given.size(); ++j) bind_template_param(td->params[j].sym, given[j]);
     pos_ = td->params[i].type_pos;
@@ -6289,6 +6303,9 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     } pattern_undo{in_pattern_, exchange(in_pattern_, false)};
     u32 inst_depth = (fn_ ? fn_->inst_depth : 0) + 1;
     if (inst_depth > max_inst_depth) inst_depth_exceeded("function", interner().name(td->name));
+    // The caller's 'this' must not appear in the signature. A closure can capture it.
+    bool own_this = td->owner && td->owner->is_struct() && !td->owner->sd->is_closure && !in_runtime();
+    Override no_this(this_var_, own_this ? nullptr : this_var_);
     if (signature_may_fail(td, &args)) {
         SavedState s = enter_template(td->ns);
         cur_class_ = nullptr;

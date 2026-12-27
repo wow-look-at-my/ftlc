@@ -2276,7 +2276,7 @@ class Parser {
     UnorderedMap<u32, Vec<usize>> ttp_lists_;
     usize targ_name_at_ = 0, targ_end_ = 0;
     void ttp_defaults(TemplateDef* td, usize at, Vec<TArg>& given);
-    bool member_specialization();
+    bool member_specialization(Type* in_class = nullptr);
     TemplateDef* spec_td_ = nullptr;
     Vec<TemplateDef*> spec_tds_;
     Vec<TArg> spec_args_;

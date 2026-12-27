@@ -1376,6 +1376,9 @@ ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only,
             if (!lone && s.rref && !const_ref && s.arg_rvalue && (t->is_struct() || comma_last(a)->xvalue) && obj_const(a)
                 && same_type(ua, ut))
                 return bad;
+            if (!lone && cxx() && !in_runtime() && s.rref && !(s.ref_cv & Type::cv_volatile) && s.arg_rvalue
+                && comma_last(a)->xvalue && obj_vol(a) && same_type(ua, ut))
+                return bad;
             if (t->kind == TypeKind::Array && uat->kind == TypeKind::Array && t->count < 0 && uat->count >= 0)
                 s.qual = true, s.rank = ConvSeq::Exact;
             if (!lone && s.rref && !s.arg_rvalue && t->kind == TypeKind::Array && uat->kind == TypeKind::Array) return bad;

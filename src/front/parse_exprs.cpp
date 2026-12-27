@@ -5229,8 +5229,10 @@ Expr* Parser::finish_named_cast(StringView name, Type* ty, Expr* v, SrcLoc loc) 
         v = var_ref(v->var, v->loc);
     if (name == "static_cast" && ty->kind == TypeKind::Ref && ty->rref && v->is_lvalue()
         && same_type(Types::unqual(ty->base), Types::unqual(v->ty))) {
-        if ((ty->pcv & Type::cv_const) && !v->bit_width && !obj_const(v))
-            v = pointee_obj(v->ty, un(ExprKind::Cast, ptr(Types::qual(v->ty, Type::cv_const)), addr_of(v)));
+        u8 vcv = (obj_const(v) ? Type::cv_const : 0) | (obj_vol(v) ? Type::cv_volatile : 0);
+        u8 want = cxx() && !in_runtime() ? (ty->pcv | ty->base->cv) & (Type::cv_const | Type::cv_volatile) : ty->pcv & Type::cv_const;
+        if ((want & ~vcv) && !v->bit_width)
+            v = pointee_obj(v->ty, un(ExprKind::Cast, ptr(Types::qual(v->ty, want | vcv)), addr_of(v)));
         return as_xvalue(v);
     }
     if (name == "static_cast" && ty->kind == TypeKind::Ref && ty->rref && v->is_lvalue()
