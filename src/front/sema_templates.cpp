@@ -6256,7 +6256,9 @@ static bool incomplete_in(const Type* t) {
     return false;
 }
 
-bool Parser::names_incomplete(const Vec<TArg>& args) {
+// True when a failure with these arguments is not final and must not be remembered.
+bool Parser::names_incomplete(const Vec<TArg>& args) const {
+    if (vtmpl_cycle_ != SIZE_MAX) return true;
     return any_of(args, [](const TArg& a) { return incomplete_in(a.ty); });
 }
 

@@ -379,10 +379,11 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
             return vtmpl_const_expr_ = int_lit(it->second, vt, loc);
         }
         // A use inside its own initializer is not a constant expression.
-        if (contains(vtmpl_busy_, memo_key)) {
+        if (auto at = std::ranges::find(vtmpl_busy_, memo_key); at != vtmpl_busy_.end()) {
+            vtmpl_cycle_ = min(vtmpl_cycle_, usize(at - vtmpl_busy_.begin()));
             pop_scope();
             restore(st);
-            if (sfinae_) return sfinae_fail_ = true, int_lit(0, vt, loc);
+            if (sfinae_ && !soft_depth) return sfinae_fail_ = true, int_lit(0, vt, loc);
             fatal(loc, "the initializer of '{}' depends on its own value", String(interner().name(primary->name)));
         }
         vtmpl_busy_.push_back(memo_key);
@@ -519,7 +520,7 @@ parse_init:
             return done(g);
         }
     }
-    if (memo) vtmpl_busy_.pop_back();
+    if (memo) vtmpl_unwind(vtmpl_busy_.size() - 1);
     pop_scope();
     restore(st);
     bool is_const = declared_constexpr || vds.is_constexpr || (vcv & Type::cv_const) || (!is_ptr_decl && vds.is_const);
@@ -1996,9 +1997,6 @@ static bool binds_incomplete(const StructDef* sd, bool lazy_too = false) {
 Type* Parser::class_body(Type* st, u32 name) {
     StructDef* sd = st->sd;
     u32 incomplete_at = incomplete_param_decls_;
-    bool in_inst = false;
-    for (const Type* o = sd->outer; o && o->is_struct() && !in_inst; o = o->sd->outer)
-        in_inst = o->sd->tmpl || o->sd->spec_of;
     bool member_of_instance = false;
     for (const Type* o = st; cxx() && !fn_ && o && o->is_struct() && !member_of_instance; o = o->sd->outer)
         member_of_instance = implicit_instance(o->sd);
@@ -2552,7 +2550,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             if (peek().kind == Tok::Ident && peek(1).kind == Tok::Assign) {
                 u32 n = next().sym;
                 next();
-                decl_types_lazy_ = (sd->tmpl || sd->spec_of || in_inst) && !in_runtime();
+                decl_types_lazy_ = cxx() && !in_runtime();
                 Type* t = alias_type();
                 decl_types_lazy_ = false;
                 sd->add_nested(n, t);
@@ -2644,7 +2642,7 @@ Type* Parser::class_body(Type* st, u32 name) {
         }
         if (is(Tok::KwTypedef)) {
             next();
-            decl_types_lazy_ = (sd->tmpl || sd->spec_of || in_inst) && !in_runtime();
+            decl_types_lazy_ = cxx() && !in_runtime();
             if (cxx() && is(Tok::KwEnum)) enum_owner_ = sd;
             usize k = is(Tok::KwConst) || is(Tok::KwVolatile);
             usize c = k + 2 + is_ident(S_final, k + 2);
@@ -2837,7 +2835,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             continue;
         }
         DeclSpec ds;
-        decl_types_lazy_ = (sd->tmpl || in_inst) && !in_runtime();
+        decl_types_lazy_ = cxx() && !in_runtime();
         if (pre_ty) ds.ty = pre_ty, pre_ty = nullptr;
         else {
             if (Tok kw = cxx() && !is_friend && pos_ != member_from ? peek().kind : Tok::Eof;
@@ -2965,7 +2963,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             if (is_friend) decl_ns_ = sv_decl_ns;
             bool xobj = explicit_this_ && !params.empty() && params[0] == explicit_this_;
             explicit_this_ = nullptr;
-            complete_lazy(ft);
+            if (!(is_static && is(Tok::Semi))) complete_lazy(ft);
             if (ft->kind == TypeKind::Func) {
                 if (is_friend && is(Tok::LBrace)) deduced_return(ds, ft);
                 usize deferred_rp = 0;

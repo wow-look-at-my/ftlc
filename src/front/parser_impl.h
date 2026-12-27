@@ -1691,6 +1691,11 @@ class Parser {
     Vec<StructDef*> instantiating_;
     Vec<TemplateDef*> patterns_building_;
     Vec<String> vtmpl_busy_;
+    usize vtmpl_cycle_ = SIZE_MAX;
+    void vtmpl_unwind(usize n) {
+        if (vtmpl_busy_.size() > n) vtmpl_busy_.resize(n);
+        if (vtmpl_cycle_ != SIZE_MAX && vtmpl_cycle_ >= n) vtmpl_cycle_ = SIZE_MAX;
+    }
     bool decl_types_lazy_ = false;
     Func* no_capture_fn_ = nullptr;
     Func* no_odr_use_fn_ = nullptr;
@@ -5442,7 +5447,7 @@ class Parser {
     bool skip_to_ctor_name(bool evaluate = false);
     void decl_defaults(TemplateDef* td, const Vec<TArg>& args, Vec<Var*>& params);
     Type* reparse_params(TemplateDef* td, Vec<Var*>& dp);
-    static bool names_incomplete(const Vec<TArg>& args);
+    bool names_incomplete(const Vec<TArg>& args) const;
     Type alias_fails_, alias_fails_surely_;
     bool trailing_names_param(TemplateDef* td);
     bool names_param(const TemplateDef* td, usize from, usize to);
@@ -5912,7 +5917,7 @@ class Parser {
         }
         if (instantiating_.size() > m.n_inst) instantiating_.resize(m.n_inst);
         if (patterns_building_.size() > m.n_pat) patterns_building_.resize(m.n_pat);
-        if (vtmpl_busy_.size() > m.n_vtmpl) vtmpl_busy_.resize(m.n_vtmpl);
+        vtmpl_unwind(m.n_vtmpl);
         lambdas_ = std::move(m.lambdas);
         if (!(ok && keep)) {
             usize kept = m.n_queue;

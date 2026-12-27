@@ -543,7 +543,7 @@ DeclSpec Parser::decl_spec() {
         return param || (is(Tok::Ident) && peek(1).kind == Tok::LParen
             && (peek(2).kind == Tok::RParen || (is_type_start(2) && !starts_with_functional_cast(2))));
     };
-    if (!decl_types_lazy_ && !in_type_arg_ && ds.ty && (!lazy_insts_.empty() || !nested_pending_.empty())
+    if (!decl_types_lazy_ && !in_type_arg_ && ds.ty && !(ds.is_extern && !in_runtime()) && (!lazy_insts_.empty() || !nested_pending_.empty())
         && !is(Tok::Star) && !is(Tok::Amp) && !is(Tok::AmpAmp) && !function_declarator()) {
         u8 cv = spec_cv_;
         bool c = spec_const_, ck = spec_const_kw_;
