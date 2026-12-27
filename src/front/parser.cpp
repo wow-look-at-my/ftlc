@@ -2005,11 +2005,16 @@ void Parser::set_lang(bool cxx) {
     }
 }
 
+static Parser* last_parser = nullptr;
+void release_parser() { delete exchange(last_parser, nullptr); }
 Program parse(LexResult& lx, usize user_start, bool cxx) {
     Types::init();
     strip_attributes(lx, user_start, cxx);
     if (lx.plugin_attr_lists) plugin_attributes(lx, user_start);
-    Program prog = skip_teardown ? (new Parser(lx, user_start, cxx))->run() : Parser(lx, user_start, cxx).run();
+    release_parser();
+    last_parser = new Parser(lx, user_start, cxx);
+    Program prog = last_parser->run();
+    if (!skip_teardown) release_parser();
     diag_ctx = {};
     Types::struct_display = nullptr;
     Types::enum_display = nullptr;

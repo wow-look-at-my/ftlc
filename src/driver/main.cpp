@@ -504,6 +504,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "\tor under $XDG_CACHE_HOME)\n"
      "FTLC_CACHE_SIZE\tthe cache's largest size (default: 2G)\n"
      "FTLC_JOBS\tthe default thread count (as -j)\n"
+     "FTLC_COLD_MB\topen compiler memory (MiB) before the cold store packs the rest\n"
      "FTLC_RUN_CACHE_MAX\thow many programs 'ftlc run' keeps (default: 256)\n"
      "FTLC_DIFF_TIMEOUT\tseconds each --diff-opt run may take\n"
      "SOURCE_DATE_EPOCH\tsets __DATE__ and __TIME__\n"
@@ -3231,6 +3232,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if (diag_errors()) diag_finish();
     }
 
+    // The process exit is the fastest way to free memory, but a large program needs it for the later phases.
+    bool large = prog.funcs.size() > 100000;
+    if (large) release_parser();
+
     IR::LowerOptions lo;
     lo.lifetime_marks = opt.opt_level > 0;
     lo.strict_aliasing = opt.link.strict_aliasing && !lx.may_alias;
@@ -3276,7 +3281,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (undefined_uses.empty()) {
         release_ast();
         bool named_later = opt.link.debug || !opt.facts.empty() || (opt.opt_level > 0 && warn_on(Warn::Perf));
-        if (!named_later) release_nodes();
+        if (!named_later) release_nodes(large);
     }
     auto t3 = stamp();
     Ftl::LoopStats l3 = loops();
@@ -3510,7 +3515,7 @@ int replay(const Ftl::BuildCache::Result& r) {
 
 StringView uncached_variable() {
     static constexpr StringView same_output[] = {"FTLC_CACHE=", "FTLC_CACHE_DIR=", "FTLC_CACHE_SIZE=",
-        "FTLC_CACHE_VERIFY=", "FTLC_NOCACHE=", "FTLC_JOBS=", "FTLC_MIN_PARALLEL_WORK=",
+        "FTLC_CACHE_VERIFY=", "FTLC_NOCACHE=", "FTLC_JOBS=", "FTLC_COLD_MB=", "FTLC_MIN_PARALLEL_WORK=",
         "FTLC_VERIFY_IR=", "FTLC_RUN_CACHE_MAX=", "FTLC_DIFF_TIMEOUT=", "FTLC_REQUIRE_LEVEL=",
         "FTLC_LINK_AGAIN="};
     for (char** e = environ; *e; ++e) {

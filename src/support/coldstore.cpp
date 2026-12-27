@@ -128,6 +128,7 @@ struct Chunk {
     uptr base = 0;
     bool live = false;
     SpinLock lock;
+    std::atomic<u64> used{0};
     u8 state[chunk_blocks] = {};
     u32 size[chunk_blocks] = {};
     u8* packed[chunk_blocks] = {};
@@ -183,7 +184,7 @@ struct Store {
     Chunk** ring = nullptr;
     std::atomic<usize> chunks{0};
     std::atomic<i64> open_bytes{0}, stored{0}, packed{0};
-    std::atomic<u64> restores{0};
+    std::atomic<u64> restores{0}, faults{0};
     std::atomic<i64> budget{0};
     i64 budget_limit = 0;
     usize hand = 0;
@@ -257,8 +258,13 @@ void store_block(Chunk& c, usize b) {
     s.open_bytes -= i64(block_size), s.stored += i64(block_size), s.packed += i64(n);
 }
 
+// One instruction can need several blocks, and each one faults on its own. A chunk that faulted a moment ago stays
+// open, or the thread could wait forever for all of them.
+constexpr u64 recent_faults = 64;
+bool just_used(const Chunk& c) { return c.used && store().faults - c.used < recent_faults; }
+
 void visit(Chunk& c) {
-    if (!c.lock.try_lock()) return;
+    if (just_used(c) || !c.lock.try_lock()) return;
     if (c.live) {
         for (usize b = 0; b < chunk_blocks; ++b)
             if (c.state[b] == Watched) store_block(c, b);
@@ -327,6 +333,7 @@ bool restore(uptr addr) {
         if (c->state[b] == Watched) {
             if (!protect(*c, b, 1, PROT_READ | PROT_WRITE)) fatal("out of memory: too many memory areas (vm.max_map_count)");
             c->state[b] = Open;
+            c->used = ++s.faults;
         }
     }
     if (was_stored && s.open_bytes > s.budget) evict(s.budget, 4);

@@ -24,16 +24,25 @@ Arena& arena() { return thread_arena; }
 static std::atomic<u32> node_round{0};
 static Mutex node_chunks_mu;
 static Vec<void*> node_chunks;
-Arena& node_arena() {
-    thread_local Arena a(Arena::Nodes);
-    thread_local u32 round = 0;
-    if (u32 now = node_round.load(std::memory_order_relaxed); round != now) [[unlikely]]
-        round = now, a.forget();
+static NodeSpan* node_spans = nullptr;
+NodeArena& node_arena() {
+    thread_local NodeArena a;
+    if (u32 now = node_round.load(std::memory_order_relaxed); a.round() != now) [[unlikely]]
+        a.start_round(now);
     return a;
 }
-void release_nodes() {
+NodeSpan* NodeArena::add_span(usize item, u32 last_size, void (*destroy)(NodeSpan&)) {
+    u32 n = last_size ? min(2 * last_size, 512u) : 4;
+    auto* s = new (alloc(sizeof(NodeSpan) + n * item, 8)) NodeSpan;
+    s->destroy = destroy, s->size = n;
+    Guard lock(node_chunks_mu);
+    s->next = node_spans, node_spans = s;
+    return s;
+}
+void release_nodes(bool owned) {
     Guard lock(node_chunks_mu);
     ++node_round;
+    for (NodeSpan* s = std::exchange(node_spans, nullptr); s && owned; s = s->next) s->destroy(*s);
     for (void* m : node_chunks) release_arena_chunk(m, arena_chunk_size);
     node_chunks.clear();
 }

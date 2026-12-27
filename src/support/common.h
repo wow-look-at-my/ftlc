@@ -144,9 +144,45 @@ class Arena {
 };
 
 Arena& arena();
-// The front end's types, variables, functions and templates. release_nodes() frees all of them.
-Arena& node_arena();
-void release_nodes();
+
+// The front end's types, variables, functions and templates. It keeps the nodes of one type together, so
+// release_nodes() can also free what they own.
+struct NodeSpan {
+    NodeSpan* next = nullptr;
+    void (*destroy)(NodeSpan&) = nullptr;
+    u32 used = 0, size = 0;
+    void* items() { return reinterpret_cast<char*>(this) + sizeof(NodeSpan); }
+};
+static_assert(sizeof(NodeSpan) % 8 == 0);
+class NodeArena : public Arena {
+   public:
+    constexpr NodeArena() : Arena(Nodes) {}
+    template <class T, class... A>
+    T* make(A&&... args) {
+        if constexpr (std::is_trivially_destructible_v<T>) {
+            return Arena::make<T>(std::forward<A>(args)...);
+        } else {
+            static_assert(alignof(T) <= 8);
+            thread_local NodeSpan* at = nullptr;
+            thread_local u32 round = 0;
+            if (!at || at->used == at->size || round != round_) [[unlikely]] {
+                at = add_span(sizeof(T), at && round == round_ ? at->size : 0, [](NodeSpan& s) {
+                    for (u32 k = 0; k < s.used; ++k) static_cast<T*>(s.items())[k].~T();
+                });
+                round = round_;
+            }
+            return new (static_cast<T*>(at->items()) + at->used++) T(std::forward<A>(args)...);
+        }
+    }
+    void start_round(u32 n) { round_ = n, forget(); }
+    [[nodiscard]] u32 round() const { return round_; }
+
+   private:
+    NodeSpan* add_span(usize item, u32 last_size, void (*destroy)(NodeSpan&));
+    u32 round_ = 0;
+};
+NodeArena& node_arena();
+void release_nodes(bool owned);
 
 template <class C>
 Vec<C>& spare_containers() {
