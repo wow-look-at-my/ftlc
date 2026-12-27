@@ -162,6 +162,7 @@ void report(bool is_error, const char* flag, SrcLoc loc, String msg, int tag = -
 String* stderr_copy = nullptr;
 
 void put_stderr(StringView t) {
+    Cold::use(t.data(), t.size());
     std::fwrite(t.data(), 1, t.size(), stderr);
     if (stderr_copy) stderr_copy->append(t);
 }

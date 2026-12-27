@@ -425,6 +425,7 @@ class Lowerer {
             u64 work = 0;
             Vec<u32> order =
                 largest_first(wave.size(), [&](usize k) { return (16 + 8 * wave[k]->locals.size()) * work_ns; }, work);
+            if (Cold::active()) order = Cold::address_order(wave.size(), [&](usize k) { return wave[k]->body; });
             u64 min_work = small_unit_rule(work) ? 0 : min_parallel_work();
             usize helpers = work >= min_work ? usize(jobs()) : 0;
             u64 threads_work = max<u64>(work, helpers * (min_work / 2 + work_ns));
@@ -668,7 +669,7 @@ class Lowerer {
     Vec<Inst*> setjmp_marks_;
 
     Function* make_ir_function(Func* f) {
-        Function* irf = arena().make<Function>();
+        Function* irf = function_arena().make<Function>();
         irf->name = String(interner().name(f->name));
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;

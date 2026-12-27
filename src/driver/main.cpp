@@ -3158,6 +3158,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         emitters = Plugin::with_hook(lx.plugins_used, true);
     Plugin::whole_program = !object;
     parse_setup.main_optional = opt.assembly || object || opt.reactor;
+    Cold::watch_heap(lx.plugins_used.empty());
     Program prog = parse(lx, user_start, cxx);
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
@@ -3321,6 +3322,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
     if (facts) IR::Facts::on = true, IR::Facts::begin(mod);
     IR::optimize(mod, opt.opt_level, opt.emit_ir ? nullptr : &exe);
+    Cold::watch_heap(false);
     if (exe.memo_on && memo.verify)
         std::fprintf(stderr, "ftlc: runtime memo: %zu functions verified\n", memo.hits.load());
     if (facts) IR::Facts::write(opt.facts, mod, opt.opt_level);

@@ -23,6 +23,11 @@ u64 function_size(const Function& f) {
 Vec<u32> function_order(Module& m, const Vec<Function*>& funcs, FunctionSizes*& last, u64& work) {
     last = in_parallel_job() ? nullptr : &m.function_sizes;
     if (last && &funcs != &m.funcs) *last = {}, last = nullptr;
+    if (Cold::active()) {
+        work = 0;
+        for (const Function* f : funcs) work += u64{f->pages.count} * BodyPage::block_slots;
+        return Cold::address_order(funcs.size(), [&](usize k) { return funcs[k]->pages.first; });
+    }
     bool known = last && last->list == funcs.data() && last->n == funcs.size() && !funcs.empty();
     return largest_first(
         funcs.size(), [&](usize k) { return known ? last->sizes[k] : function_size(*funcs[k]); }, work,

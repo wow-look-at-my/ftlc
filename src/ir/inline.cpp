@@ -2540,6 +2540,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             wave.size(),
             [&](usize k) {
                 u64 w = 0;
+                if (Cold::active()) return u64{sccs[wave[k]][0]->pages.count} * 64;
                 for (Function* f : sccs[wave[k]]) {
                     for (const Block* b : f->blocks) w += b->insts.size();
                     for (u32 g : callee_ids[id(f)]) w += min(size_of[g], hinted_limit);
@@ -2548,6 +2549,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             },
             work
         );
+        if (Cold::active())
+            order = Cold::address_order(wave.size(), [&](usize k) { return sccs[wave[k]][0]->pages.first; });
         for (u32& k : order) k = wave[k];
         usize tasks = 0;
         for (u32 s : wave)

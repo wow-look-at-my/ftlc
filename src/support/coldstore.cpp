@@ -101,6 +101,11 @@ void unpack(const u8* in, uptr at, u64* words) {
 #include <sys/mman.h>
 #include <unistd.h>
 
+#if defined(__FTLC__)
+// FTLC's own allocator keeps the size class of each KiB that is in a run of small blocks.
+extern "C" __attribute__((weak)) unsigned char* __ftl_cls_map[8192];
+#endif
+
 namespace Ftl::Cold {
 namespace {
 
@@ -123,7 +128,8 @@ struct SpinGuard {
 };
 
 // Open: code uses the block. Watched: its pages are here, and the next access faults. Stored: only 'packed' has it.
-enum State : u8 { Open, Watched, Stored };
+// Foreign: the store leaves the block alone.
+enum State : u8 { Open, Watched, Stored, Foreign };
 struct Chunk {
     uptr base = 0;
     bool live = false;
@@ -204,7 +210,9 @@ struct Store {
     i64 budget_limit = 0;
     usize hand = 0;
     int mem = -1;
-    bool started = false, off = false;
+    bool started = false, off = false, heap = false;
+    std::atomic<bool> paused{false};
+    u32 since_scan = 0;
     SpinLock adding, evicting;
     Pool pools[2];
     Pool& pool(const Chunk& c) { return pools[usize(c.phase)]; }
@@ -297,7 +305,10 @@ void visit(Chunk& c) {
 // The hand goes round the chunks. A block that no code used since the last visit goes to the store.
 void evict(i64 goal, usize steps) {
     Store& s = store();
-    if (!s.evicting.try_lock()) return;
+    if (s.paused) return;
+    // Several threads can restore blocks faster than one of them stores blocks. Far above the budget all of them help.
+    if (s.open_bytes > s.budget + s.budget / 8) s.evicting.lock();
+    else if (!s.evicting.try_lock()) return;
     usize n = s.chunks.load(std::memory_order_acquire);
     bool threads = steps > 64 && !in_parallel_job() && jobs() > 1;
     for (steps = min(steps, 2 * n); steps && s.open_bytes > goal;) {
@@ -388,6 +399,53 @@ bool start() {
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
     return sigaction(SIGSEGV, &sa, &s.before) == 0;
 }
+
+// The caller holds 'adding'.
+bool enroll(uptr base, Phase phase, const u8* state) {
+    Store& s = store();
+    Chunk* c = find_chunk(base);
+    if (!c) {
+        usize n = s.chunks.load(std::memory_order_relaxed);
+        if (n == max_chunks) return false;
+        static Chunk* spare = nullptr;
+        static usize left = 0;
+        if (!left) spare = static_cast<Chunk*>(map_pages(256 * sizeof(Chunk))), left = 256;
+        c = new (spare++) Chunk;
+        --left;
+        c->base = base;
+        usize k = table_slot(base);
+        while (s.table[k].load(std::memory_order_relaxed)) k = (k + 1) & (2 * max_chunks - 1);
+        s.table[k].store(c, std::memory_order_release);
+        s.ring[n] = c;
+        s.chunks.store(n + 1, std::memory_order_release);
+    }
+    SpinGuard g(c->lock);
+    c->phase = phase;
+    std::copy(state, state + chunk_blocks, c->state);
+    s.open_bytes += i64(std::count(state, state + chunk_blocks, u8(Open)) * block_size);
+    c->live = true;
+    return true;
+}
+
+// The allocator never unmaps a run of small blocks, and it never assumes that a used one is zero.
+void scan_heap() {
+#if defined(__FTLC__)
+    if (!&__ftl_cls_map) return;
+    constexpr usize top_kib = usize{1} << 24, chunk_kib = arena_chunk_size >> 10, block_kib = block_size >> 10;
+    for (usize top = 0; top < 8192; ++top) {
+        const u8* runs = __atomic_load_n(&__ftl_cls_map[top], __ATOMIC_ACQUIRE);
+        for (usize at = 0; runs && at < top_kib; at += chunk_kib) {
+            u8 state[chunk_blocks];
+            for (usize b = 0; b < chunk_blocks; ++b)
+                state[b] = std::memchr(runs + at + b * block_kib, 0, block_kib) ? Foreign : Open;
+            if (usize(std::count(state, state + chunk_blocks, u8(Open))) < chunk_blocks / 2) continue;
+            uptr base = uptr(top) << 34 | uptr(at) << 10;
+            if (const Chunk* c = find_chunk(base); c && c->live) continue;
+            if (!enroll(base, Phase::Back, state)) return;
+        }
+    }
+#endif
+}
 }
 
 void add(void* chunk, Phase phase) {
@@ -399,28 +457,11 @@ void add(void* chunk, Phase phase) {
         if (!s.table) {
             s.table = static_cast<std::atomic<Chunk*>*>(map_pages(2 * max_chunks * sizeof(void*)));
             s.ring = static_cast<Chunk**>(map_pages(max_chunks * sizeof(void*)));
-            s.budget = memory_budget(), s.budget_limit = 2 * s.budget;
+            s.budget = memory_budget(), s.budget_limit = s.budget + s.budget / 2;
         }
-        Chunk* c = find_chunk(base);
-        if (!c) {
-            usize n = s.chunks.load(std::memory_order_relaxed);
-            if (n == max_chunks) return;
-            static Chunk* spare = nullptr;
-            static usize left = 0;
-            if (!left) spare = static_cast<Chunk*>(map_pages(256 * sizeof(Chunk))), left = 256;
-            c = new (spare++) Chunk;
-            --left;
-            c->base = base;
-            usize k = table_slot(base);
-            while (s.table[k].load(std::memory_order_relaxed)) k = (k + 1) & (2 * max_chunks - 1);
-            s.table[k].store(c, std::memory_order_release);
-            s.ring[n] = c;
-            s.chunks.store(n + 1, std::memory_order_release);
-        }
-        SpinGuard h(c->lock);
-        c->live = true, c->phase = phase;
-        std::fill(c->state, c->state + chunk_blocks, u8(Open));
-        s.open_bytes += i64(arena_chunk_size);
+        u8 state[chunk_blocks] = {};
+        if (!enroll(base, phase, state)) return;
+        if (s.started && s.heap && ++s.since_scan >= 32) s.since_scan = 0, scan_heap();
         if (s.open_bytes <= s.budget) return;
         if (!s.started) {
             s.started = true;
@@ -442,13 +483,26 @@ void remove(void* chunk) {
     c->live = false;
     for (usize b = 0; b < chunk_blocks; ++b) {
         if (c->state[b] != Stored) {
-            s.open_bytes -= i64(block_size);
+            if (c->state[b] != Foreign) s.open_bytes -= i64(block_size);
             continue;
         }
         s.pool(*c).give(c->packed[b], c->size[b]);
         s.stored -= i64(block_size), s.packed -= i64(c->size[b]);
         c->packed[b] = nullptr;
     }
+}
+
+void watch_heap(bool on) {
+    Store& s = store();
+    s.heap = on, s.paused = !on;
+    // Another thread can still be inside evict().
+    if (!on) SpinGuard wait(s.evicting);
+}
+
+void use(const void* p, usize bytes) {
+    const auto* c = static_cast<const volatile char*>(p);
+    for (usize k = 0; k < bytes; k += 4096) static_cast<void>(c[k]);
+    if (bytes) static_cast<void>(c[bytes - 1]);
 }
 
 void add_range(const void* p, usize bytes, Phase phase) {
@@ -470,6 +524,8 @@ void remove_range(const void* p, usize bytes, bool keep) {
     }
 }
 
+bool active() { return store().started && !store().off; }
+
 Stats stats() {
     Store& s = store();
     return {u64(s.stored.load()), u64(s.packed.load()), s.restores.load()};
@@ -479,9 +535,12 @@ Stats stats() {
 #else
 namespace Ftl::Cold {
 void add(void*, Phase) {}
+void watch_heap(bool) {}
+void use(const void*, usize) {}
 void remove(void*) {}
 void add_range(const void*, usize, Phase) {}
 void remove_range(const void*, usize, bool) {}
+bool active() { return false; }
 Stats stats() { return {}; }
 }
 #endif

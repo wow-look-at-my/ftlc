@@ -4,6 +4,7 @@
 #pragma once
 #include <bit>
 
+#include "support/coldstore.h"
 #include "support/common.h"
 #include "arch/x64/isa_bits.h"
 
@@ -417,6 +418,9 @@ struct DebugVar {
     i32 round, at;
     bool param, indirect;
 };
+
+// The cold store can pack this memory.
+Arena& function_arena();
 
 struct SwitchCase {
     u64 lo, hi;

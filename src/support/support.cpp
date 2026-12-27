@@ -95,8 +95,10 @@ struct ChunkPrefetch {
     Mutex mu;
     bool started = false;
 };
+// Threads wait on this object and on Pool. They are not in the heap, because the cold store can pack the heap.
 ChunkPrefetch& chunk_prefetch() {
-    static ChunkPrefetch* c = new ChunkPrefetch;
+    alignas(ChunkPrefetch) static char at[sizeof(ChunkPrefetch)];
+    static ChunkPrefetch* c = new (at) ChunkPrefetch;
     return *c;
 }
 int job_request = 0, job_count = 0;
@@ -156,7 +158,8 @@ struct Pool {
     u32 placed = 0;
 };
 Pool& pool() {
-    static Pool* p = new Pool;
+    alignas(Pool) static char at[sizeof(Pool)];
+    static Pool* p = new (at) Pool;
     return *p;
 }
 thread_local u32 worker_placed = 0;
@@ -680,6 +683,8 @@ static int open_file_number(StringView path) {
     return -1;
 }
 void write_output_file(const char* path, InitList<StringView> parts, bool executable) {
+    Cold::use(path, std::strlen(path));
+    for (StringView p : parts) Cold::use(p.data(), p.size());
     if (output_copy)
         for (StringView p : parts) output_copy->append(p);
     auto put_all = [&](int fd) {

@@ -460,6 +460,10 @@ void free_slots(BodyPage* p, Dead dead) {
 }
 }
 
+Arena& function_arena() {
+    thread_local Arena a(Arena::Bodies);
+    return a;
+}
 BodyPage* BodyPages::add_page() {
     BodyPage* p = take_page(count < 2 ? 0 : count < 3 ? 1 : 2);
     (last ? last->next : first) = p;
