@@ -3986,6 +3986,8 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                 }
             }
             param_spec_ = true;
+            // A parameter type need not be complete in a declaration.
+            Override lazy_param(decl_types_lazy_, decl_types_lazy_ || (cxx() && !in_runtime()));
             DeclSpec ds = decl_spec();
             bool trailing_here = false;
             bool invented = ds.is_auto && !auto_trailing_return(pos_);
