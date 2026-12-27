@@ -4033,6 +4033,7 @@ class Parser {
     Vec<DeclRange> decl_ranges_;
     usize first_pass_end_ = 0;
     u32 seq_at(usize pos) const;
+    const Entry* earlier_type(const Vec<Entry>& st, u32 sym, const Entry* e) const;
     u32 two_phase_at(const Entry* e, const Vec<Expr*>& args, Func* fs, TemplateDef* ts, usize found, SrcLoc loc);
     bool late_overload(u32 seq, u32 ns, u32 at, const Vec<Expr*>& args);
     void drop_unassociated_friends(Vec<Func*>& cands, const Vec<Expr*>& args);

@@ -1217,8 +1217,18 @@ const Entry* Parser::lookup_table(u32 sym) const {
     return lookup_global(st, sym);
 }
 
+// The text of a template sees the types that are declared before it.
+const Entry* Parser::earlier_type(const Vec<Entry>& st, u32 sym, const Entry* e) const {
+    if (e->seq <= seq_at(pos_)) return e;
+    const Entry* other = lookup_ns(st, sym, nullptr, e);
+    return other && other->kind == EntryKind::Type && other->depth == 0 && !other->rt && !other->member
+            && other->seq <= seq_at(pos_) ? other : e;
+}
+
 [[gnu::noinline]] const Entry* Parser::lookup_global(const Vec<Entry>& st, u32 sym) const {
     const Entry* e = nss_.size() > 1 ? lookup_ns_memo(st, sym) : lookup_global_entry(st);
+    if (e && st.size() > 1 && e->kind == EntryKind::Type && e->depth == 0 && !e->rt && !e->member && e->seq && !in_runtime()) [[unlikely]]
+        e = earlier_type(st, sym, e);
     if (e && (cur_class_ || body_class_)) [[unlikely]]
         return class_scope_first(sym, e);
     return e;

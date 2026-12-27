@@ -2,7 +2,7 @@
 # usage: tests/run.sh <ftlc> [case]...
 # Each folder is a case. A line of `orders` names the units of one program in link order.
 # `expect` holds the output of every program, and then its exit code.
-# `flags` is optional: it holds more compile flags.
+# `flags` is optional: it holds more compile flags. `<unit>.flags` holds the flags of one unit.
 set -u
 [ $# -ge 1 ] || { echo "usage: $0 <ftlc> [case]..." >&2; exit 2; }
 ftlc=$(realpath -e "$1") || exit 2
@@ -22,7 +22,9 @@ for t in "$@"; do
 	flags=()
 	[ ! -f "$t/flags" ] || read -ra flags < "$t/flags"
 	for u in $(tr ' ' '\n' < "$t/orders" | sort -u); do
-		"$ftlc" -std=c++20 -w "${flags[@]}" -c "$t/$u" -o "$out/$u.o" > "$work/log" 2>&1 || { fail "$t: compile $u"; built=0; }
+		own=()
+		[ ! -f "$t/$u.flags" ] || read -ra own < "$t/$u.flags"
+		"$ftlc" -std=c++20 -w "${flags[@]}" "${own[@]}" -c "$t/$u" -o "$out/$u.o" > "$work/log" 2>&1 || { fail "$t: compile $u"; built=0; }
 	done
 	[ $built = 1 ] || continue
 	while read -r order; do

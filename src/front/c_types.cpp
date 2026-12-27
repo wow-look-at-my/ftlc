@@ -294,9 +294,14 @@ bool Parser::c_types_split(const Type* a, const Type* b) const {
     return (a->kind == TypeKind::Ptr || a->kind == TypeKind::Array) && c_types_split(a->base, b->base);
 }
 
+// A variable links by its name alone. A unit that declares it with another class sees that class.
 void Parser::c_view_type(Var* g, Type* ty) {
-    if (cxx() || !c_types_split(Types::unqual(g->ty), Types::unqual(ty)) || g->ty->size != ty->size) return;
-    if (g->undefined || !tu_defs_.contains(g)) return void(g->ty = ty);
+    if (!c_types_split(Types::unqual(g->ty), Types::unqual(ty))) return;
+    if (g->undefined || !tu_defs_.contains(g)) {
+        g->ty = ty;
+        if (ty->size > i64(g->data.size())) g->data.resize(ty->size, 0);
+        return;
+    }
     c_viewed_.push_back({g, g->ty});
     g->ty = ty;
 }
@@ -405,12 +410,13 @@ bool Parser::unit_redefines(u32 key, const StructDef* sd) {
     if (it == unit_classes_.end() || it->second < pos_ || tu_first_difference(sd->def_pos, it->second) == SIZE_MAX) return false;
     // `explicit` alone does not make another class.
     usize i = sd->def_pos, j = it->second;
+    bool some = false;
     for (usize depth = 0;; ++i, ++j) {
-        while (toks_[i].kind == Tok::Ident && toks_[i].sym == S_explicit) ++i;
-        while (toks_[j].kind == Tok::Ident && toks_[j].sym == S_explicit) ++j;
+        while (toks_[i].kind == Tok::Ident && toks_[i].sym == S_explicit) ++i, some = true;
+        while (toks_[j].kind == Tok::Ident && toks_[j].sym == S_explicit) ++j, some = true;
         if (toks_[i].kind == Tok::Eof || !c_same_text(i, j, 1)) return true;
         if (toks_[i].kind == Tok::LBrace) ++depth;
-        if (toks_[i].kind == Tok::RBrace && --depth == 0) return false;
+        if (toks_[i].kind == Tok::RBrace && --depth == 0) return !some;
     }
 }
 
