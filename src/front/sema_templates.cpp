@@ -5949,6 +5949,9 @@ void Parser::complete_lazy_slow(const Type* t) {
     LazyInst l = std::move(it->second);
     lazy_insts_.erase(it);
     l.st->sd->lazy = false;
+    // The class does not depend on the trait that asked for it: a cut-off answer must not stay in its constraints.
+    Vec<String> outer_probes = l.td->runtime ? probing_ : Vec<String>{};
+    Override probes(probing_, std::move(outer_probes));
     bool sv_lazy_types = exchange(decl_types_lazy_, false);
     l.st->sd->bindings.clear();
     if (l.td->partials.empty() || !instantiate_partial(l.td, l.args, l.key, l.st)) instance_now(l.td, l.args, l.key, l.st);
