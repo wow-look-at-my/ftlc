@@ -2712,7 +2712,7 @@ struct Preprocessor {
         } else if (d == "pragma") {
             static const u32 sym_once = interner().intern("once");
             if (program_files && !at_line_end() && in[i].kind == Tok::Ident && in[i].sym == sym_once)
-                once[program_files->id[cur_file]] = 1;
+                note_once();
             auto pragma_operator = [&](Token t, String text) {
                 t.line_start = false;
                 t.kind = Tok::Ident;
@@ -3258,7 +3258,7 @@ struct Preprocessor {
             return true;
         }
         if (program_files && s == "once") {
-            once[program_files->id[cur_file]] = 1;
+            note_once();
             k += 3;
             return true;
         }
@@ -3996,6 +3996,11 @@ struct Preprocessor {
         if (m) note_shadow(sym);
         read_log.push_back({sym, n, u8(m != nullptr), m ? *m : Macro{}});
     }
+    void note_once() {
+        u32 id = program_files->id[cur_file];
+        once[id] = 1;
+        if (!open_reads.empty() && !replaying) read_log.push_back({id, 0, 5, {}});
+    }
     bool has_read(u32 read, u32 guard) {
         return guard != ~0u ? is_defined(guard) : unit_reads.contains(read) || once[read_file[read]];
     }
@@ -4014,6 +4019,8 @@ struct Preprocessor {
                 reuse(c.read, c.sym);
             } else if (c.kind == 4) {
                 ++next_counter;
+            } else if (c.kind == 5) {
+                once[c.sym] = 1;
             } else if (c.kind == 3) {
                 if (has_read(c.read, c.sym)) {
                     if (auto r = reads.find(c.read); r != reads.end()) k = r->second.second - 1;
