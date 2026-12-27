@@ -542,6 +542,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         f->runtime = in_runtime();
         f->unit = u32(tu_count_);
         f->file_local = f->view_exact = cxx() && decl_internal_ && view_filter_ && !in_runtime();
+        f->placed = cxx() && view_filter_ && !in_runtime();
         f->c_runtime = runtime_c_pos(pos_);
         f->param_cv = pcv;
         f->extern_c = cxx() && user_extern_c_ && !in_runtime() && !cur_class_;

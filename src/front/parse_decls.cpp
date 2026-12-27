@@ -1460,7 +1460,7 @@ Type* Parser::struct_spec() {
         && !tags_.contains(key)) {
         for (u32 ns = nss_[cur_ns_].parent;; ns = nss_[ns].parent) {
             u32 k2 = ns ? interner().intern(ns_prefix(ns) + String(interner().name(name))) : name;
-            if (tags_.contains(k2)) {
+            if (auto t = tags_.find(k2); t != tags_.end() && !(view_filter_ && t->second && view_hides(t->second))) {
                 key = k2;
                 break;
             }

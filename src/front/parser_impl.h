@@ -3125,6 +3125,7 @@ class Parser {
         return fs;
     }
     usize unit_at_pos() const;
+    bool fns_unseen(const Func* chain) const;
     bool decl_seen(u32 unit, u32 line) const;
     Vec<Pair<u32, u32>> entry_views_;
     Vec<usize> past_tu_starts_;
@@ -3132,7 +3133,8 @@ class Parser {
     bool entry_view_hides(u32 view) const;
     bool entry_hides(const Entry& x) const {
         return view_filter_ && !x.rt
-            && ((x.kind == EntryKind::Type && view_hides(x.p)) || (x.view && entry_view_hides(x.view)));
+            && ((x.kind == EntryKind::Type && view_hides(x.p)) || (x.view && entry_view_hides(x.view))
+                || (x.kind == EntryKind::Func && x.depth == 0 && fns_unseen(static_cast<const Func*>(x.p))));
     }
     bool view_hides(const void* p, bool enums = false) const;
     bool fn_hidden(Func* f) { return f->view_kept && fn_view_hides(f); }
