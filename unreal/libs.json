@@ -6,8 +6,8 @@
 	},
 	"libz.a": {
 		"root": "ThirdParty/zlib/1.3",
-		"sources": ["*.c"],
-		"flags": ["-std=gnu11", "-DHAVE_UNISTD_H"]
+		"sources": ["*.c", "contrib/minizip/zip.c", "contrib/minizip/unzip.c", "contrib/minizip/ioapi.c"],
+		"flags": ["-std=gnu11", "-DHAVE_UNISTD_H", "-I{root}"]
 	},
 	"libjemalloc_pic.a": {
 		"archives": ["ThirdParty/jemalloc/build/jemalloc-3.6.0.tar.bz2"],
@@ -497,6 +497,10 @@
 			"-std=gnu11", "-D_GNU_SOURCE", "-DHAVE_CONFIG_H", "-DBUILDING_LIBCURL", "-DCURL_STATICLIB", "-DCURL_HIDDEN_SYMBOLS",
 			"-DNGHTTP2_STATICLIB=1", "-I{config}/libcurl", "-I{root}/lib", "-I{root}/include", "-I{engine}/ThirdParty/OpenSSL/1.1.1t/include/Unix",
 			"-I{engine}/ThirdParty/zlib/1.3", "-I{engine}/ThirdParty/nghttp2/1.64.0/include"
+		],
+		"patches": [
+			"ThirdParty/libcurl/patches/curl-8.15.0/disallowmultithreadedlock.patch",
+			"ThirdParty/libcurl/patches/curl-8.15.0/debug_assert_to_log.patch"
 		]
 	},
 	"libopus.a": {

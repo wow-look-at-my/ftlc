@@ -53,7 +53,8 @@ function download(name, { url, sha256: want }) {
 function sourceRoot(name, r, engineSource) {
 	if (!r.archives && !r.url) return path.join(engineSource, r.root);
 	const archives = r.url ? [download(name, r)] : r.archives.map(a => path.join(engineSource, a));
-	const id = r.url ? r.sha256 : sha256(archives.map(a => `${a}:${fs.statSync(a).size}`).join());
+	const patches = (r.patches || []).map(p => path.join(engineSource, p));
+	const id = sha256([r.sha256 || archives.map(a => `${a}:${fs.statSync(a).size}`), ...patches.map(p => fs.readFileSync(p))].join());
 	const unpacked = path.join(cache, 'src', `${path.basename(archives[0])}-${id.slice(0, 12)}`);
 	if (!fs.existsSync(unpacked)) {
 		const part = `${unpacked}.${process.pid}`;
@@ -62,6 +63,7 @@ function sourceRoot(name, r, engineSource) {
 			if (a.endsWith('.zip')) run('unzip', ['-q', '-o', a, '-d', part], `unzip ${a}`);
 			else run('tar', ['-xf', a, '-C', part], `tar -xf ${a}`);
 		}
+		for (const p of patches) run('patch', ['-s', '-p0', '-d', path.join(part, r.top || ''), '-i', p], `patch ${p}`);
 		// Another link can unpack the same archive at the same time. The first one to finish wins.
 		try { fs.renameSync(part, unpacked); } catch (e) {
 			if (!fs.existsSync(unpacked)) throw e;
