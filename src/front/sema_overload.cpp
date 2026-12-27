@@ -1310,7 +1310,8 @@ bool Parser::list_converts(Type* b, Expr* a) {
         }
     if (!user_ctor) return list_fits_aggregate(a, b);
     if (a->args().empty()) return dflt || il_ctor;
-    InitKind k = b->sd->user_class ? InitKind::List : InitKind::CopyList;
+    // An implicit conversion from a list takes no explicit constructor.
+    InitKind k = InitKind::CopyList;
     bool sv = exchange(ics_list_probe_, true);
     bool ok = probe_list(a, [&] {
         Var* t = new_temp(Types::unqual(b), a->loc);
@@ -3425,10 +3426,11 @@ const Parser::AdlSet& Parser::adl_set(const Vec<Expr*>& args) {
     Vec<u32>& nss = fresh.nss;
     Vec<Type*>& work = fresh.classes;
     Vec<bool> base_only;
+    Vec<Type*> named_later;
     auto push_class = [&](Type* t, bool base = false) {
         auto it = find_if(work, [&](Type* w) { return w->sd == t->sd; });
         if (it == work.end()) work.push_back(t), base_only.push_back(base);
-        else if (!base) base_only[it - work.begin()] = false;
+        else if (!base && base_only[it - work.begin()]) base_only[it - work.begin()] = false, named_later.push_back(t);
     };
     auto add_ns = [&](u32 raw) {
         u32 ns = ns_effective(raw), own = adl_ns(raw);
@@ -3475,19 +3477,27 @@ const Parser::AdlSet& Parser::adl_set(const Vec<Expr*>& args) {
     };
     for (Expr* a : args) add(add, a->ty);
     bool& lib_class = fresh.lib_class;
-    for (usize i = 0; i < work.size(); ++i) {
-        Type* t = work[i];
-        complete_grown(t);
-        lib_class |= (t->sd->tmpl && t->sd->tmpl->runtime) || (t->sd->spec_of && t->sd->spec_of->runtime) || t->sd->str_view;
-        for (const BaseSpec& b : t->sd->bases)
-            if (b.ty->is_class()) push_class(b.ty, true);
-        for (auto& [sym, a] : t->sd->bindings)
-            if (a.ty) add(add, a.ty);
+    auto add_targs = [&](const Type* t) {
+        for (usize k = 0; k < t->sd->bindings.size(); ++k)
+            if (TArg a = t->sd->bindings[k].second; a.ty) add(add, a.ty);
             else if (a.tt && !a.tt->runtime) {
                 u32 tns = add_ns(a.tt->ns);
                 fresh.global_user |= !tns;
                 if (Type* o = a.tt->owner; o && o->is_class() && o->sd) push_class(o);
             }
+    };
+    for (usize i = 0; i < work.size() || !named_later.empty(); ++i) {
+        if (!named_later.empty()) {
+            add_targs(take_back(named_later)), --i;
+            continue;
+        }
+        Type* t = work[i];
+        complete_grown(t);
+        lib_class |= (t->sd->tmpl && t->sd->tmpl->runtime) || (t->sd->spec_of && t->sd->spec_of->runtime) || t->sd->str_view;
+        for (const BaseSpec& b : t->sd->bases)
+            if (b.ty->is_class()) push_class(b.ty, true);
+        // The template arguments of a base class are not associated.
+        if (!base_only[i]) add_targs(t);
         while (t->sd->outer) t = t->sd->outer;
         u32 ns = add_ns(t->sd->ns);
         // A class that is only declared so far belongs to the program too.

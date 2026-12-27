@@ -5432,6 +5432,8 @@ Expr* Parser::list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k
             if (nc_lref(p)) continue;
             if (p->kind == TypeKind::Ref) p = p->base;
             if (int worst = 0; !rest_defaulted || !is_init_list(p) || !elems_fit(p, &worst)) continue;
+            if (copy && m->is_explicit && cxx() && !in_runtime())
+                fatal(loc, "converting to '{}' from initializer list would use explicit constructor", Types::display(cls));
             Vec<Expr*> one{make_init_list(p, list, loc)};
             if (Expr* c = construct(cls, obj, one, loc)) return c;
         }
