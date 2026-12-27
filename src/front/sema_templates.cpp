@@ -6066,12 +6066,6 @@ void Parser::deferred_nested_body(Type* t, const NestedPending& p) {
     }
 }
 
-void Parser::complete_member_classes(Type* cls) {
-    if (!cls->is_struct() || !cls->sd) return;
-    for (usize i = 0; i < cls->sd->nested.size(); ++i)
-        if (Type* t = cls->sd->nested[i].second; t->is_struct() && t->sd && t->sd->outer == cls)
-            complete_lazy(t), complete_member_classes(t);
-}
 
 void Parser::define_member_class_template(Type* cls, TemplateDef* def) {
     if (def->outer && (cls->sd->bindings.size() != def->outer->params.size() || !primary_args_written(def)))

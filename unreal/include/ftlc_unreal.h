@@ -9,3 +9,10 @@
 
 // Only selects which `#pragma clang diagnostic` to emit; ftlc ignores those.
 #define __has_warning(x) 0
+
+// Epic's sysroot has a C library whose SIGSTKSZ is a constant.
+#ifdef __aarch64__
+#define SIGSTKSZ 16384
+#else
+#define SIGSTKSZ 8192
+#endif

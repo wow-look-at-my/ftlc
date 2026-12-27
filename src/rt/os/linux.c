@@ -563,6 +563,9 @@ int execve(const char* path, char* const* argv, char* const* envp) {
 int waitpid(int pid, int* status, int options) {
   return (int)__ftl_sysret(__builtin_syscall(__FTL_NR_wait4, pid, (long)status, options, 0));
 }
+int waitid(idtype_t type, id_t id, siginfo_t* info, int options) {
+  return (int)__ftl_sysret(__builtin_syscall(__FTL_NR_waitid, type, id, (long)info, options, 0));
+}
 int vfork(void) { return fork(); }
 int fcntl(int fd, int cmd, ...) {
   va_list ap;

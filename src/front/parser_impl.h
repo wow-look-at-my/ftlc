@@ -1034,7 +1034,6 @@ class Parser {
     void define_deferred_nested(Type* t, const NestedPending& p);
     void deferred_nested_body(Type* t, const NestedPending& p);
     void attach_nested_defs(Type* inst, Type* only = nullptr);
-    void complete_member_classes(Type* cls);
     bool lazy_member_skip(StructDef* sd);
     struct LazySkip {
         u32 name = 0;
