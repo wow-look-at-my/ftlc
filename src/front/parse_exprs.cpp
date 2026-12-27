@@ -880,7 +880,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
             Expr* cb = b->ty->sd == ct->sd ? elide_into(var_ref(tv, c->loc), b) : nullptr;
             // The other arm converts implicitly: explicit constructors do not take part.
             auto kind = [&](const Expr* x) {
-                return in_runtime() || (x->ty->is_class() && (x->ty->sd == ct->sd || is_base_of(ct, x->ty, nullptr))) ? InitKind::Direct : InitKind::Copy;
+                return in_runtime() || (x->ty->is_class() && x->ty->sd != ct->sd && is_base_of(ct, x->ty, nullptr)) ? InitKind::Direct : InitKind::Copy;
             };
             InitKind ka = kind(a), kb = kind(b);
             if (!ca) ca = construct(ct, var_ref(tv, c->loc), aa, c->loc, ka);
