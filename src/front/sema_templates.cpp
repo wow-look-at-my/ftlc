@@ -892,13 +892,16 @@ bool Parser::member_var_template_def(TemplateDef* td) {
     return var_template_body(old, j);
 }
 
-// Two units can define class templates of one name with different texts. Each unit then sees its own.
+// Two units can define class, alias or variable templates of one name with different texts. Each unit then sees its own.
 bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, SrcLoc loc) {
     auto same = [&](const TemplateDef* t) {
         if (!std::ranges::equal(t->params, td->params, [](const TParamDef& a, const TParamDef& b) {
                 return a.is_type == b.is_type && a.is_pack == b.is_pack && a.is_template == b.is_template;
             }))
             return false;
+        if (td->is_alias || td->is_var)
+            return tu_first_difference(t->pos, td->pos, true) == SIZE_MAX
+                || (td->is_var && diag_where(toks_[t->pos].loc()) == diag_where(toks_[td->pos].loc()));
         if (fwd || t->class_fwd) return true;
         // Macros can change the text of one definition from unit to unit: __COUNTER__ does.
         bool one_place = diag_where(toks_[t->pos].loc()) == diag_where(toks_[td->pos].loc());
@@ -917,7 +920,8 @@ bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, Src
     };
     auto other = [&](const Entry& x) {
         const auto* t = static_cast<const TemplateDef*>(x.p);
-        return x.kind == EntryKind::Template && x.depth == 0 && !x.rt && !x.member && t->is_class && !t->is_alias && t->ns == td->ns;
+        return x.kind == EntryKind::Template && x.depth == 0 && !x.rt && !x.member && (t->is_class || t->is_var) && t->is_class == td->is_class
+            && t->is_alias == td->is_alias && t->ns == td->ns;
     };
     bool seen = e && other(*e);
     const TemplateDef* old = seen ? static_cast<const TemplateDef*>(e->p) : nullptr;
@@ -2245,6 +2249,7 @@ void Parser::template_decl(TemplateDef* pre) {
             else next();
         }
         const Entry* prev = lookup(td->name);
+        if (view_filter_ && depth() == 0 && class_body_depth_ == 0 && !in_runtime() && other_class_template(prev, td, false, loc)) return void(next());
         bool again = prev && prev->kind == EntryKind::Template && prev->depth == depth() && prev->ns == cur_ns_
             && static_cast<TemplateDef*>(prev->p)->is_alias
             && static_cast<TemplateDef*>(prev->p)->params.size() == td->params.size();
@@ -2507,6 +2512,9 @@ void Parser::template_decl(TemplateDef* pre) {
             old->pos = td->pos, old->var_init = td->var_init, old->params = td->params;
             return;
         }
+        if (view_filter_ && depth() == 0 && class_body_depth_ == 0 && !in_runtime()
+            && other_class_template(lookup_in(cur_ns_, td->name, false), td, false, loc))
+            return;
         if (!earlier_unit_template(td)) declare(td->name, EntryKind::Template, td, 0, loc);
         return;
     }
