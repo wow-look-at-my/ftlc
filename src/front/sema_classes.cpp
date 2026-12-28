@@ -8779,6 +8779,12 @@ void Parser::begin_tables() {
 void Parser::finish_polymorphism() {
     SrcLoc loc{};
     list_poly_bases();
+    // A new class changes the dispatcher of each virtual function of its bases. So the lazy bodies come first.
+    if (!tables_late_ && tu_main_lines_ && !view_on_) {
+        use_overriders();
+        if (lazy_queue_.empty() && fn_dispatcher_inputs() != dispatchers_settled_) write_fn_dispatchers(false);
+        if (!lazy_queue_.empty()) return;
+    }
     u32 epoch = poly_epoch_;
     bool same = epoch == polished_epoch_;
     bool all = ids_classes_ != poly_classes_.size() || ids_subs_ != sub_ids_.size();

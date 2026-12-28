@@ -1682,27 +1682,27 @@ Type* Parser::fp_shape(Type* t) {
     for (Type* p : t->params) ps.push_back(wide(p));
     return func(t->base->kind == TypeKind::Bool ? Types::unqual(t->base) : wide(t->base), ps, false);
 }
-bool Parser::build_fn_dispatchers() {
-    // Most calls come after a few lazy bodies that take no address and cast no pointer.
-    auto inputs = [&] {
-        u64 h = func_by_id_.size();
-        auto mix = [&](u64 v) { h = (h ^ v) * 0x100000001b3 + 1; };
-        for (usize n : {func_ids_.size(), fp_open_.size(), fp_raw_.size(), fp_dispatchers_.size(), fp_vals_to_data_.size(), callables_.size(),
-                        usize(fp_to_data_), usize(tables_late_), usize(class_twins_)})
-            mix(n);
-        auto total = [&](const auto& m) {
-            usize n = m.size();
-            for (const auto& e : m) n += e.second.size();
-            mix(n);
-        };
-        total(fp_cast_from_), total(fp_cast_fns_), total(mfp_bases_), total(wrapper_users_);
-        return h;
+// A number that changes with the inputs of the dispatchers. Most lazy bodies take no address and cast no pointer.
+u64 Parser::fn_dispatcher_inputs() const {
+    u64 h = func_by_id_.size();
+    auto mix = [&](u64 v) { h = (h ^ v) * 0x100000001b3 + 1; };
+    for (usize n : {func_ids_.size(), fp_open_.size(), fp_raw_.size(), fp_dispatchers_.size(), fp_vals_to_data_.size(), callables_.size(),
+                    usize(fp_to_data_), usize(tables_late_), usize(class_twins_)})
+        mix(n);
+    auto total = [&](const auto& m) {
+        usize n = m.size();
+        for (const auto& e : m) n += e.second.size();
+        mix(n);
     };
-    if (inputs() == dispatchers_settled_) return false;
+    total(fp_cast_from_), total(fp_cast_fns_), total(mfp_bases_), total(wrapper_users_);
+    return h;
+}
+bool Parser::build_fn_dispatchers() {
+    if (fn_dispatcher_inputs() == dispatchers_settled_) return false;
     // A body lists all functions. So the lazy bodies come first: they can add more functions.
     bool more = write_fn_dispatchers(false);
     if (!lazy_queue_.empty() || write_fn_dispatchers(true) || more) return true;
-    dispatchers_settled_ = inputs();
+    dispatchers_settled_ = fn_dispatcher_inputs();
     return false;
 }
 // Writes the bodies of the dispatchers whose functions changed. Without `bodies` it only uses the functions.

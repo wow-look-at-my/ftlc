@@ -3707,6 +3707,7 @@ class Parser {
     Expr* call_function(Expr* w, Vec<Expr*>& args, SrcLoc loc);
     bool build_fn_dispatchers();
     bool write_fn_dispatchers(bool bodies);
+    u64 fn_dispatcher_inputs() const;
     // The inputs of the last look at the dispatchers that changed nothing, or 0 to look again.
     u64 dispatchers_settled_ = 0;
     Type* fp_shape(Type* t);
