@@ -40,7 +40,9 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     for (usize k = 0; k < allocas.size(); ++k) slot_of[allocas[k]->id] = i32(k);
     BlockMap<u8> accessed(f);
     Scratch<Vec<Pair<i32, Block*>>> stores;
-    Vec<i32> last_store(allocas.size(), -1);
+    Vec<i32> last_store(allocas.size(), -1), last_read(allocas.size(), -1);
+    // The blocks that read a slot before they store to it.
+    Scratch<Vec<Pair<i32, Block*>>> reads;
     for (Inst* i : insts_of(f)) {
         Inst* const* iops = i->ops.data();
         for (usize k = 0, nk = i->ops.size(); k < nk; ++k) {
@@ -50,6 +52,10 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
             bool fine = false;
             if ((i->op == Op::Load || i->op == Op::Store) && k == 0) {
                 accessed[i->block] = 1;
+                if (i->op == Op::Load && last_store[s] != i->block->id && last_read[s] != i->block->id) {
+                    last_read[s] = i->block->id;
+                    reads.push_back({s, i->block});
+                }
                 if (i->op == Op::Store && last_store[s] != i->block->id) {
                     last_store[s] = i->block->id;
                     stores.push_back({s, i->block});
@@ -120,41 +126,62 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     Vec<Vec<Inst*>> phi_at(nb);
     Vec<Block*> phi_blocks;
     Vec<u32> def_at(usize(np) + 1, 0);
-    Scratch<Vec<Block*>> def_blocks, work;
-    {
-        for (auto [s, b] : stores)
-            if (sl[s].promo >= 0) ++def_at[usize(sl[s].promo)];
-        for (usize k = 0; k < usize(np); ++k) def_at[k + 1] += def_at[k];
-        def_blocks.assign(def_at[np], nullptr);
-        for (usize k = stores.size(); k-- > 0;) {
-            auto [s, b] = stores[k];
-            if (sl[s].promo >= 0) def_blocks[--def_at[usize(sl[s].promo)]] = b;
+    Vec<u32> read_at(usize(np) + 1, 0);
+    Scratch<Vec<Block*>> def_blocks, read_blocks, work, joins;
+    auto by_slot = [&](const Vec<Pair<i32, Block*>>& list, Vec<u32>& at, Vec<Block*>& out) {
+        for (auto [s, b] : list)
+            if (sl[s].promo >= 0) ++at[usize(sl[s].promo)];
+        for (usize k = 0; k < usize(np); ++k) at[k + 1] += at[k];
+        out.assign(at[np], nullptr);
+        for (usize k = list.size(); k-- > 0;) {
+            auto [s, b] = list[k];
+            if (sl[s].promo >= 0) out[--at[usize(sl[s].promo)]] = b;
         }
-    }
-    Vec<i32> has_phi(nb, -1);
-    Vec<i32> in_work(nb, -1);
+    };
+    by_slot(stores, def_at, def_blocks);
+    by_slot(reads, read_at, read_blocks);
+    Vec<i32> has_phi(nb, -1), in_work(nb, -1), defines(nb, -1), live_in(nb, -1);
     for (usize k = 0; k < allocas.size(); ++k) {
         i32 p = sl[k].promo;
         if (p < 0) continue;
+        // A store to one half of such a slot reads the other half.
+        bool prune = !(sl[k].punned & 2);
+        if (prune && read_at[p] == read_at[p + 1]) continue;
         work.assign(def_blocks.begin() + def_at[p], def_blocks.begin() + def_at[p + 1]);
-        for (Block* b : work) in_work[b->id] = p;
+        for (Block* b : work) in_work[b->id] = defines[b->id] = p;
+        joins.clear();
         while (!work.empty()) {
             Block* b = take_back(work);
             for (u32 e = df_at[b->id]; e < df_at[b->id + 1]; ++e) {
                 Block* d = df[e];
                 if (has_phi[d->id] == p) continue;
                 has_phi[d->id] = p;
-                Inst* phi = f.new_inst(Op::Phi, sl[k].val);
-                phi->imm = p;
-                phi->block = d;
-                phi->ops.assign(d->preds.size(), nullptr);
-                if (phi_at[d->id].empty()) phi_blocks.push_back(d);
-                phi_at[d->id].push_back(phi);
+                joins.push_back(d);
                 if (in_work[d->id] != p) {
                     in_work[d->id] = p;
                     work.push_back(d);
                 }
             }
+        }
+        // The number of joins times the number of slots has no bound: only a join where the slot is live gets a phi.
+        prune &= joins.size() > 8;
+        if (prune) {
+            auto live = [&](Block* b) {
+                if (exchange(live_in[b->id], p) != p) work.push_back(b);
+            };
+            for (u32 e = read_at[p]; e < read_at[p + 1]; ++e) live(read_blocks[e]);
+            while (!work.empty())
+                for (Block* q : take_back(work)->preds)
+                    if (defines[q->id] != p) live(q);
+        }
+        for (Block* d : joins) {
+            if (prune && live_in[d->id] != p) continue;
+            Inst* phi = f.new_inst(Op::Phi, sl[k].val);
+            phi->imm = p;
+            phi->block = d;
+            phi->ops.assign(d->preds.size(), nullptr);
+            if (phi_at[d->id].empty()) phi_blocks.push_back(d);
+            phi_at[d->id].push_back(phi);
         }
     }
     for (Block* b : phi_blocks) {
