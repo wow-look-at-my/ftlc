@@ -7,7 +7,12 @@ template <class T> static int apply(T t) { return tune(t) + g(1); }
 template <class T> static int blend(T t) { return tune(t) - g(1); }
 template <class T> static T own = T(1);
 namespace { template <class T> int unnamed(T t) { return local(t); } }
+namespace {
+template <class T> struct Gauge { T n = T(local(1)); int run() const { return int(n) + local(2); } static int count; };
+template <class T> int Gauge<T>::count = local(3);
+}
 int b() {
+	printf("%d %d ", Gauge<int>().run(), ++Gauge<int>::count);
 	int (*p)(int) = local;
 	auto q = &local;
 	own<int> += 40, zero<int> += 10;

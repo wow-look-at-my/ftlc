@@ -931,7 +931,7 @@ bool Parser::other_class_template(const Entry*& e, TemplateDef* td, bool fwd, Sr
                 return a.is_type == b.is_type && a.is_pack == b.is_pack && a.is_template == b.is_template;
             }))
             return false;
-        if (td->is_var && td->pos > t->pos && internal_place(td, t)) return false;
+        if (td->pos > t->pos && t->pos < tu_start_ && internal_place(td, t)) return false;
         if (td->is_alias || td->is_var)
             return tu_first_difference(t->pos, td->pos, true) == SIZE_MAX
                 || (td->is_var && diag_where(toks_[t->pos].loc()) == diag_where(toks_[td->pos].loc()));
