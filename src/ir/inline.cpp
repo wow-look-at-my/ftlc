@@ -323,14 +323,17 @@ static bool inlining_edge(const Inst* call, const Function* caller = nullptr) {
     return inlining_callee(g);
 }
 
+static bool cut_dispatcher(const Function& f) { return f.dispatch_targets >= 3; }
 class CallLists {
    public:
-    explicit CallLists(Module& m, bool every = false) : lists_(m.funcs.size()), every_(every ? m.funcs.size() : 0) {
+    // With cut, a dispatcher of several functions has no edges to them. Else most of a large program is one cycle.
+    explicit CallLists(Module& m, bool every = false, bool cut = false)
+        : cut_(cut), lists_(m.funcs.size()), every_(every ? m.funcs.size() : 0) {
         const Vec<Function*>& funcs = m.funcs;
         for (usize k = 0; k < funcs.size(); ++k) pos_.emplace(funcs[k], u32(k));
         for_each_function(m, funcs, [&](Function& f, usize k) { lists_[k] = scan(&f, every ? &every_[k] : nullptr); });
     }
-    CallLists(Module& m, Vec<Vec<Function*>>&& every) : lists_(m.funcs.size()), every_(std::move(every)) {
+    CallLists(Module& m, Vec<Vec<Function*>>&& every) : cut_(false), lists_(m.funcs.size()), every_(std::move(every)) {
         const Vec<Function*>& funcs = m.funcs;
         for (usize k = 0; k < funcs.size(); ++k) pos_.emplace(funcs[k], u32(k));
         for_each_function(m, funcs, [&](Function&, usize k) {
@@ -353,15 +356,16 @@ class CallLists {
     }
 
    private:
-    static Vec<Function*> scan(const Function* f, Vec<Function*>* every = nullptr) {
+    Vec<Function*> scan(const Function* f, Vec<Function*>* every = nullptr) const {
         Vec<Function*> out;
         for (Inst* i : insts_of(*f))
             if (i->op == Op::Call) {
                 if (every) every->push_back(i->callee);
-                if (inlining_edge(i)) out.push_back(i->callee);
+                if (inlining_edge(i) && !(cut_ && cut_dispatcher(*f))) out.push_back(i->callee);
             }
         return out;
     }
+    bool cut_;
     UnorderedMap<const Function*, u32> pos_;
     Vec<Vec<Function*>> lists_, every_;
     UnorderedMap<const Function*, Vec<Function*>> extra_;
@@ -1679,7 +1683,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (!program_vectors && forced_set.empty()) return false;
     }
     auto forced = [&](const Function* g) { return forced_set.contains(g); };
-    CallLists calls = scan ? CallLists(m, std::move(scan->callees)) : CallLists(m, vector_only || by_section);
+    CallLists calls = scan ? CallLists(m, std::move(scan->callees)) : CallLists(m, vector_only || by_section, by_section);
     Vec<u8> keep;
     if (vector_only) {
         usize nf = m.funcs.size();
@@ -1835,6 +1839,10 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (Function* g : calls.of(all[k])) callee_ids[k].push_back(u32(id(g)));
     for (const Vec<u32>& c : callee_ids)
         for (u32 g : c) ++call_sites[g];
+    if (by_section)
+        for (usize k = 0; k < m.funcs.size(); ++k)
+            if (cut_dispatcher(*m.funcs[k]))
+                for (const Function* g : calls.every_listed(k)) ++call_sites[id(g)];
     Vec<u32> local_sites(n + 1, 0);
     for (usize k = 0; k < n && !vector_only; ++k)
         if (size_of[k] <= inline_limit && any_of(callee_ids[k], [&](u32 g) { return param_mem[g] != 0; }))
@@ -1962,6 +1970,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             return live_sites(g) - std::count(member_dead.begin(), member_dead.end(), u32(id(g)));
         };
         auto process_member = [&](Function* f, UnorderedMap<u32, i32>& delta, u8& any_change) {
+            if (by_section && cut_dispatcher(*f)) return;
             if (vector_only) {
                 bool any_vector = false, any_forced = false;
                 for (u32 g : callee_ids[id(f)])
@@ -2571,7 +2580,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         for (Inst* i : insts_of(f))
             if (i->op == Op::Call) {
                 callees[k].push_back(i->callee);
-                if (!vector_only && recursive[id(i->callee)] && i->callee->blocks.size() > 1
+                if (!vector_only && !(by_section && cut_dispatcher(f)) && recursive[id(i->callee)] && i->callee->blocks.size() > 1
                     && !(i->callee->attrs & FnAttr::NoInline) && !i->callee->calls_setjmp && inlining_edge(i, &f))
                     guard_calls[k].push_back(i);
             }
