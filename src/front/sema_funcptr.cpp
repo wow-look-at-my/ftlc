@@ -1674,6 +1674,12 @@ Type* Parser::fp_shape(Type* t) {
     return func(t->base->kind == TypeKind::Bool ? Types::unqual(t->base) : wide(t->base), ps, false);
 }
 bool Parser::build_fn_dispatchers() {
+    // A body lists all functions. So the lazy bodies come first: they can add more functions.
+    bool more = write_fn_dispatchers(false);
+    return !lazy_queue_.empty() || write_fn_dispatchers(true) || more;
+}
+// Writes the bodies of the dispatchers whose functions changed. Without `bodies` it only uses the functions.
+bool Parser::write_fn_dispatchers(bool bodies) {
     bool changed = build_callable_manager();
     auto bare = [&](Type* t) {
         Override c_enums(c_enum_keys_, true);
@@ -1836,6 +1842,12 @@ bool Parser::build_fn_dispatchers() {
                 if (Type* vt = visible_func_type(f); vt_key(vt) != sk && same_classes(vt, info.fty))
                     ext.push_back(f);
             all = &ext;
+        }
+        if (!bodies) {
+            if (exchange(info.used_fns, all->size()) != all->size())
+                for (Func* f : *all)
+                    if (!f->referenced) use(f);
+            continue;
         }
         info.built_wide = to_wide;
         info.built_fns = fns.size();

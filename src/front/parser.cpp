@@ -102,6 +102,7 @@ Program Parser::run() {
             for (auto& [g, off, f] : prog_.weak_inits)
                 if (f == wf) std::memcpy(g->data.data() + off, &id, target_ptr_size);
         }
+    static const u32 sym_main = interner().intern("main");
     UnorderedSet<u32> defined;
     for (const Func* f : prog_.funcs)
         if (f->body && !f->runtime) defined.insert(f->name);

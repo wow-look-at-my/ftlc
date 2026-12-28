@@ -3584,7 +3584,7 @@ class Parser {
     struct FpInfo {
         Func* fn;
         Type* fty;
-        usize built_fns, built_cls;
+        usize used_fns = 0, built_fns, built_cls;
         usize built_wide = 0;
         UnorderedMap<Func*, Func*> thunks;
         String sk{}, c_key{};
@@ -3700,6 +3700,7 @@ class Parser {
     Expr* wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc);
     Expr* call_function(Expr* w, Vec<Expr*>& args, SrcLoc loc);
     bool build_fn_dispatchers();
+    bool write_fn_dispatchers(bool bodies);
     Type* fp_shape(Type* t);
     struct LiveObj {
         Var* v;
