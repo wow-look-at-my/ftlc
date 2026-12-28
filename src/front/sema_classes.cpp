@@ -4095,6 +4095,8 @@ usize Parser::user_member_end(usize k, usize end) const {
     Tok in = toks_[open + 1].kind;
     usize close = closer(open);
     if (in == Tok::Star || in == Tok::Amp || in == Tok::AmpAmp || (in == Tok::Ident && toks_[open + 1].sym == S_this) || toks_[close + 1].kind == Tok::LParen) return 0;
+    for (usize i = open + 1; i < close; ++i)
+        if (toks_[i].kind == Tok::KwAuto) return 0;
     for (usize i = close + 1; i < end; ++i) {
         const Token& t = toks_[i];
         if (t.kind == Tok::LParen) i = closer(i);

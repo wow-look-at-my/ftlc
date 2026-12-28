@@ -501,6 +501,11 @@ struct AstArena {
     // The argument and statement lists of the arena. Each one owns heap memory.
     Vec<void*> lists;
     void* refill(usize size, usize align);
+    [[nodiscard]] bool owns(const void* p) const {
+        for (usize k = chunks.size(); k-- > 0;)
+            if (reinterpret_cast<uptr>(p) - reinterpret_cast<uptr>(chunks[k].first) < chunks[k].second) return true;
+        return false;
+    }
     void* alloc(usize size, usize align) {
         usize p = (cur + align - 1) & ~(align - 1);
         if (p + size > end) return refill(size, align);
@@ -565,6 +570,7 @@ struct Expr {
     const Vec<Expr*>& args() const { return has_args(kind) && list ? *list : no_exprs; }
     const Vec<Expr*>& cargs() const { return args(); }
     void set_args(Vec<Expr*>&& v) {
+        if (ast_at == &body_ast && !body_ast.owns(this)) [[unlikely]] return void(args_slow() = std::move(v));
         list = new_list<Expr*>(std::move(v));
     }
     Expr* third() const { return kind == ExprKind::Cond ? c : nullptr; }

@@ -25,13 +25,22 @@ void release_ast() {
     }
 }
 Vec<Expr*>* Expr::copy_list(const Vec<Expr*>& v) { return new_list<Expr*>(v); }
+// A list lives as long as its node: a body can ask for the arguments of an initializer outside it.
+template <class T>
+static Vec<T>* list_beside(const void* node) {
+    if (ast_at != &body_ast || body_ast.owns(node)) return new_list<T>();
+    AstArena* old = std::exchange(ast_at, &ast_arena);
+    Vec<T>* v = new_list<T>();
+    ast_at = old;
+    return v;
+}
 Vec<Expr*>& Expr::args_slow() {
     if (!has_args(kind)) return no_args();
-    return *(list = new_list<Expr*>());
+    return *(list = list_beside<Expr*>(this));
 }
 Vec<Stmt*>& Stmt::list_slow() {
     if (!has_list(kind)) return no_list();
-    return *(items = new_list<Stmt*>());
+    return *(items = list_beside<Stmt*>(this));
 }
 bool Type::empty_class() const {
     if (!is_struct() || sd->polymorphic || sd->is_union || !sd->vbases.empty() || sd->lib_base || sd->is_closure)
