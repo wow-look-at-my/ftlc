@@ -783,6 +783,8 @@ struct UnitFacts {
     struct Name {
         String key;
         UnitBind bind = UnitBind::Local;
+        // The name of the same function in C.
+        String c_key = {};
     };
     Vec<Open> opens;
     Vec<Arm> arms;
@@ -791,8 +793,22 @@ struct UnitFacts {
     Vec<Init> inits;
     Vec<Func*> fn_ids;
     Vec<Pair<String, bool>> callables;
-    i64 first_fn_id = 0;
-    Vec<Pair<Func*, bool>> thread_fns;
+    Vec<Func*> roots;
+    // An object can hold a class id in its first data.
+    struct DataId {
+        const Var* var;
+        u32 off;
+        const Var* id;
+    };
+    Vec<DataId> data_ids;
+    struct Section {
+        const Var* var;
+        String name;
+        u32 align;
+    };
+    Vec<Section> sections;
+    // The names of this unit that no other unit can mean.
+    String salt;
     UnorderedMap<const Func*, Name> fn_names;
     UnorderedMap<const Var*, Name> var_names;
 };

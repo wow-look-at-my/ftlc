@@ -356,6 +356,11 @@ static void place_sections(LowerShared& sh, const Vec<Pair<Var*, u32>>& bounds) 
                     r.global_index = moved[r.global_index].first;
 }
 
+Function* lowered_function(const Func* f) {
+    while (f->link) f = f->link;
+    return f->lower_node ? LowerShared::node_of(f).irf : nullptr;
+}
+
 class Lowerer {
    public:
     Lowerer(LowerShared& sh, LoweredRefs& refs) : sh_(sh), prog_(sh.prog), opts_(sh.opts), refs_(refs) {}
@@ -377,9 +382,9 @@ class Lowerer {
             return !f->body;
         };
         for (auto& [f, g] : prog.weak_addrs)
-            if (weak_undef(f)) std::fill(g->data.begin(), g->data.end(), 0);
+            if (!prog.unit && weak_undef(f)) std::fill(g->data.begin(), g->data.end(), 0);
         for (auto& [g, off, f] : prog.weak_inits)
-            if (weak_undef(f)) std::fill_n(g->data.begin() + off, target_ptr_size, 0);
+            if (!prog.unit && weak_undef(f)) std::fill_n(g->data.begin() + off, target_ptr_size, 0);
         Vec<Pair<Var*, u32>> bounds = prog.section_vars.empty() ? Vec<Pair<Var*, u32>>{} : section_bounds(prog);
         mod.globals.reserve(prog.globals.size());
         for (Var* g : prog.globals) {
@@ -407,7 +412,7 @@ class Lowerer {
                 if (!r.target) mod.string_used[r.string_index] = true;
             }
         }
-        if (!prog.section_vars.empty()) place_sections(sh, bounds);
+        if (!prog.section_vars.empty() && !prog.unit) place_sections(sh, bounds);
         LoweredRefs top;
         u64 bodies = 0;
         for (Func* f : prog.funcs) bodies += f->body ? (16 + 8 * f->locals.size()) * work_ns : 0;
@@ -674,7 +679,8 @@ class Lowerer {
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
-        if (f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
+        // A unit does not know the body of another one: the type decides how the value comes back.
+        if ((f->body || prog_.unit) && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
             irf->reg_ret = target_is_x64 && (f->attrs & FnAttr::Naked) ? sysv_ret_pieces(f->ty->base, irf->ret_pieces)
                                                                          : reg_ret_pieces(f->ty->base, irf->ret_pieces, 16);
@@ -3090,7 +3096,7 @@ class Lowerer {
                         return iconst(0, Ty::I64);
                     }
                 if (Inst* v = vector_builtin(e)) return v;
-                if (!e->fn->body && !e->fn->link && !e->fn->ty->base->is_aggregate()
+                if (!prog_.unit && !e->fn->body && !e->fn->link && !e->fn->ty->base->is_aggregate()
                     && (e->fn->attrs & FnAttr::Weak)) {
                     for (Expr* a : e->cargs()) value(a);
                     if (e->fn->ty->base->is_float()) return fconst(0);

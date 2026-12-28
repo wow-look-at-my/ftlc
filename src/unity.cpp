@@ -56,6 +56,7 @@
 #include "ir/host_names.cpp"
 #endif
 #include "ir/lower.cpp"
+#include "ir/units.cpp"
 #include "ir/alias.cpp"
 #include "ir/mem2reg.cpp"
 #include "ir/simplify.cpp"

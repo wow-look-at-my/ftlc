@@ -2903,7 +2903,7 @@ class Parser {
     bool extern_c_ = false;
     bool c_linkage() const { return !cxx() || extern_c_; }
     bool user_extern_c_ = false;
-    bool user_malloc_ = false;
+    bool user_malloc_ = parse_setup.user_malloc;
     void note_volatile() {
         if (!in_runtime()) prog_.volatile_seen = true;
         else if (fn_) fn_->rt_vol = true;
@@ -3496,6 +3496,7 @@ class Parser {
     Vec<Pair<const Stmt*, const Var*>> unit_init_of_;
     UnorderedMap<const Stmt*, i32> unit_prio_of_;
     u32 unit_thunks_ = 0;
+    UnorderedSet<const Func*> unit_made_;
     usize unit_exc_done_ = 0;
     Func* func_of_id(i64 id) const {
         u64 k = u64(id - first_func_id);

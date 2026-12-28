@@ -19,6 +19,9 @@ static bool unit_local_text(StringView k) {
     return false;
 }
 
+// A name with a local type is a name of this unit only.
+static String unit_salted(const String& k) { return unit_local_text(k) ? k + "\n" + parse_setup.unit_salt : k; }
+
 StringView Parser::instance_key(const Func* f) {
     if (!instance_keys_.contains(f))
         for (const auto& [k, i] : f->inst_of->func_inst)
@@ -30,13 +33,13 @@ StringView Parser::instance_key(const Func* f) {
 String Parser::unit_key(Func* f) {
     while (f->link) f = f->link;
     if (auto it = unit_names_.find(f); it != unit_names_.end()) return it->second;
-    if ((f->attrs & FnAttr::Internal) || f->dispatch_of || f->fp_thunk) return {};
+    if (((f->attrs & FnAttr::Internal) && !f->runtime) || f->dispatch_of || f->fp_thunk || unit_made_.contains(f)) return {};
     StringView name = interner().name(f->name);
     bool plain = !f->cls && !f->inst_of;
     if (plain
         && (f->c_runtime || f->extern_c || f->c_linkage == 1 || (!f->runtime && !cxx()) || name == "main"
             || (f->runtime && !f->ns && runtime_func(name) == f)))
-        return "C:" + String(name);
+        return "C:" + String(f->extern_c ? name.substr(name.rfind(':') + 1) : name);
     if (!f->ty || f->ty->kind != TypeKind::Func) return {};
     if (f->cls && f->cls->is_struct() && f->cls->sd->is_closure) return {};
     String k = f->cls ? type_key(f->cls) + "::" : String();
@@ -68,7 +71,7 @@ void Parser::name_unit_var(const Var* v, String key, UnitBind bind) {
 UnitBind Parser::unit_bind(const Func* f) const {
     if (f->attrs & FnAttr::Weak) return UnitBind::Weak;
     if (f->user_def) return UnitBind::Strong;
-    if (f->runtime || f->declared_inline || f->in_class || f->tmpl_inst || f->implicit || f->defaulted || f->constexpr_kind
+    if (f->runtime || f->declared_inline || f->in_class || f->tmpl_inst || f->implicit || f->defaulted || f->constexpr_kind >= 2
         || f->inline_out_of_class || f->inst_of || f->spec_declared || unit_names_.contains(const_cast<Func*>(f)))
         return UnitBind::Weak;
     for (const Type* c = f->cls; c && c->is_struct(); c = c->sd->outer)
@@ -84,7 +87,7 @@ Var* Parser::unit_id_var(const String& key, i64 low) {
         std::memcpy(v->data.data(), &low, usize(int_type->size));
         v->has_init = v->ro_image = v->unit_id = v->referenced = true;
         v->const_value = low;
-        name_unit_var(v, key, UnitBind::Weak);
+        unit_var_names_[v] = {unit_salted(key), UnitBind::Weak};
     }
     return v;
 }
@@ -129,6 +132,7 @@ Func* Parser::unit_thunk(const Func* d, StringView name) {
         if (p == d->va) t->va = t->params.back();
     }
     prog_.funcs.push_back(t);
+    unit_made_.insert(t);
     return t;
 }
 
@@ -388,7 +392,7 @@ void Parser::unit_exc_facts(Type* t, int id) {
     x.pointer = t->is_ptr() && !t->nullp;
     x.null = t->is_ptr() && t->nullp;
     x.pointer |= t->mem_of != nullptr;
-    auto add = [&](Type* c, i64 code) { x.caught.push_back({"exc:" + type_key(c), code}); };
+    auto add = [&](Type* c, i64 code) { x.caught.push_back({unit_salted("exc:" + type_key(c)), code}); };
     if (t->is_struct()) {
         auto walk = [&](auto& self, Type* c) -> void {
             for (const BaseSpec& b : c->sd->bases) {
@@ -546,7 +550,7 @@ void Parser::unit_exc_current() {
 void Parser::name_global(Var* g, u32 name, u32 ns, bool is_extern, bool weak) {
     if (!partial_) return;
     if (is_extern && unit_var_names_.contains(g)) return;
-    String k = ns || cxx() ? String() : "C:";
+    String k = ns ? String() : "C:";
     if (extern_c_vars_.contains(name) && extern_c_vars_[name] == ns) k = "C:";
     if (k.empty()) k = "V:", ns_prefix_to(ns, k);
     k += interner().name(name);
@@ -676,16 +680,51 @@ void Parser::unit_wrapper_arms(Func* d, Type* fty, const Vec<Type*>& users) {
 
 void Parser::unit_names_done() {
     UnitFacts& u = *prog_.unit;
-    u.first_fn_id = first_func_id;
+    u.salt = parse_setup.unit_salt;
+    u.roots = prog_.roots;
+    if (prog_.memset) u.roots.push_back(prog_.memset);
+    if (prog_.uncaught) u.roots.push_back(prog_.uncaught);
+    auto ids_in = [&](auto& self, const Var* g, Type* t, u32 at) -> void {
+        if (t->kind == TypeKind::Array) {
+            if (t->elem()->is_struct() && t->elem()->sd && t->elem()->sd->class_id > 0)
+                for (i64 k = 0; k < t->count; ++k) self(self, g, t->base, at + u32(k * t->base->size));
+            return;
+        }
+        if (!t->is_struct() || !t->sd || t->sd->is_union) return;
+        if (t->sd->polymorphic) {
+            i32 id = 0;
+            u32 off = at + t->sd->cid_offset;
+            if (off + 4 <= g->data.size()) std::memcpy(&id, g->data.data() + off, 4);
+            Type* c = id > 0 && usize(id) <= poly_classes_.size() ? poly_classes_[usize(id) - 1] : nullptr;
+            for (const SubId& s : sub_ids_)
+                if (s.id == id) c = s.cls;
+            if (c && none_of(u.data_ids, [&](const UnitFacts::DataId& d) { return d.var == g && d.off == off; }))
+                u.data_ids.push_back({g, off, unit_class_var(c, id)});
+        }
+        for (const BaseSpec& b : t->sd->bases)
+            if (!b.is_virtual) self(self, g, b.ty, at + b.offset);
+        for (const VBase& v : t->sd->vbases) self(self, g, v.ty, at + v.offset);
+        for (const Field& f : t->sd->fields)
+            if (f.ty && !f.bit_width) self(self, g, f.ty, at + f.offset);
+    };
+    for (usize k = 0, n = prog_.globals.size(); k < n; ++k)
+        if (Var* g = prog_.globals[k]; g && !g->undefined && g->ty->elem()->is_struct() && !g->ty->elem()->is_owning()
+            && any_of(g->data, [](u8 b) { return b != 0; }))
+            ids_in(ids_in, g, Types::unqual(g->ty), 0);
+    for (auto [v, s] : prog_.section_vars)
+        if (!v->undefined && !v->weak_undef) u.sections.push_back({v, String(interner().name(s)), max<u32>(v->ty->align, v->align)});
     for (Type* c : callables_) {
         String k = type_key(c);
         u.callables.push_back({unit_local_text(k) ? String() : "callable:" + k, inline_callable(c)});
     }
     for (Func* f : prog_.funcs) {
-        if (!f->body && !f->referenced && !f->link) continue;
+        if (!f->body && !f->referenced && !f->link && (f->runtime || f->lazy)) continue;
         Func* t = f;
         while (t->link) t = t->link;
-        if (String k = unit_key(t); !k.empty()) u.fn_names[t] = {std::move(k), t->body ? unit_bind(t) : UnitBind::Tentative};
+        if (String k = unit_key(t); !k.empty()) {
+            UnitFacts::Name& n = u.fn_names[t] = {std::move(k), t->body ? unit_bind(t) : UnitBind::Tentative};
+            if (!t->body && !t->cls && !t->ns && !t->inst_of && !n.key.starts_with("C:")) n.c_key = "C:" + String(interner().name(t->name));
+        }
     }
     u.var_names = std::move(unit_var_names_);
 }

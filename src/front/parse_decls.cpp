@@ -5800,7 +5800,7 @@ void Parser::top_level() {
                     for (auto& [sym, n] : c->sd->nested)
                         if (n->is_struct() && n->sd && n->sd->outer == c) self(self, n);
                 };
-                if (unit_base_files.size() > 1 && t->is_struct() && t->sd && t->sd->tmpl) make(make, t);
+                if ((partial_ || unit_base_files.size() > 1) && t->is_struct() && t->sd && t->sd->tmpl) make(make, t);
             }
         } else if (k == 1 && !in_runtime()) {
             bool made = false;
@@ -5823,7 +5823,7 @@ void Parser::top_level() {
             usize ov_end = 0;
             for (usize j = pos_ + 1; toks_[j].kind != Tok::Semi && toks_[j].kind != Tok::Eof && toks_[j].kind != Tok::LParen; ++j) {
                 if (toks_[j].kind == Tok::Ident && toks_[j + 1].kind == Tok::Lt && toks_[j - 1].kind == Tok::ColonColon
-                    && toks_[j - 2].kind == Tok::Ident && unit_base_files.size() > 1)
+                    && toks_[j - 2].kind == Tok::Ident && (partial_ || unit_base_files.size() > 1))
                     if (Type* c = qualified_class_before(j - 2); c && c->is_struct() && c->sd && !c->sd->tmpl) {
                         TemplateDef* mt = nullptr;
                         lazy_named(c->sd, toks_[j].sym);
@@ -5855,7 +5855,7 @@ void Parser::top_level() {
                 for (TemplateDef* t = td; t; t = t->next) n += !t->fwd_decl || t->def;
                 for (TemplateDef* t = td; t && n == 1; t = t->next)
                     if (!t->fwd_decl || t->def) td = t;
-                if (n > 1 && unit_base_files.size() > 1)
+                if (n > 1 && (partial_ || unit_base_files.size() > 1))
                     softly([&] {
                         pos_ = j + 1;
                         overloaded_args = template_args(td, parse_template_arg_list(td));
@@ -5913,7 +5913,7 @@ void Parser::top_level() {
                         use(f), made = true;
                 }
             }
-            if (!made && unit_base_files.size() > 1) {
+            if (!made && (partial_ || unit_base_files.size() > 1)) {
                 pos_ = at + 1;
                 Vec<Pair<TemplateDef*, Vec<TArg>>> picks;
                 Type* ty = nullptr;

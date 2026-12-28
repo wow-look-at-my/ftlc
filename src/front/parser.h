@@ -26,6 +26,8 @@ struct ParseSetup {
     bool main_optional = false;
     // One batch of the units: the parent process makes the tables of the whole program.
     bool partial = false;
+    bool user_malloc = false;
+    String unit_salt;
 };
 extern ParseSetup parse_setup;
 
