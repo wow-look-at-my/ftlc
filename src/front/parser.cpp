@@ -1721,7 +1721,14 @@ void Parser::note_meaning(u32 sym, const Entry& e, SrcLoc loc) {
 // The same text in units can name different types: a typedef or an enumerator of each unit. True when the first `n`
 // tokens at `a` and at `b` hold such a name.
 bool Parser::names_differ(usize a, usize b, usize n) const {
-    if (names_differ_.empty() || !cxx()) return false;
+    bool ahead = b > pos_;
+    if (names_differ_.empty() || !cxx() || (ahead && !names_ahead_)) return false;
+    // The parser does not know all names before a class that is still ahead. It knows the classes that are split.
+    auto split = [](const NameMeaning& m) {
+        const Type* t = static_cast<const Type*>(m.p);
+        while (t && t->is_ptr()) t = t->base;
+        return t && t->is_struct() && t->sd && t->sd->split ? t->sd : nullptr;
+    };
     auto meaning = [&](usize at, u32 sym) {
         const NameMeaning* found = nullptr;
         Tok before = at ? toks_[at - 1].kind : Tok::Eof;
@@ -1744,6 +1751,10 @@ bool Parser::names_differ(usize a, usize b, usize n) const {
         if (toks_[a + k].kind != Tok::Ident || !names_differ_.contains(toks_[a + k].sym)) continue;
         const NameMeaning *x = meaning(a + k, toks_[a + k].sym), *y = meaning(b + k, toks_[b + k].sym);
         if (x && y && !same_meaning(*x, *y)) {
+            if (ahead) {
+                const StructDef *c = split(*x), *d = split(*y);
+                if (!c || !d || c->name != d->name || c->ns != d->ns) continue;
+            }
             if (debug_env().splits)
                 std::fprintf(stderr, "names %s: %s | %s\n", String(interner().name(toks_[a + k].sym)).c_str(), diag_where(toks_[x->at].loc()).c_str(), diag_where(toks_[y->at].loc()).c_str());
             return true;

@@ -3202,6 +3202,8 @@ class Parser {
         return a.value == b.value && !a.p == !b.p && (!a.p || same_type_cv(type(a.p), type(b.p)));
     }
     bool names_differ(usize a, usize b, usize n) const;
+    // The comparison with a class that is still ahead uses the names in it.
+    bool names_ahead_ = false;
     void add_guide(TemplateDef* t, TemplateDef* g) {
         if (tu_main_lines_)
             for (const TemplateDef* o : t->guides)
@@ -3247,6 +3249,10 @@ class Parser {
         u8 first, second;
     };
     bool same_class_text(usize a, usize b, Vec<ReadingDiff>& diffs) const;
+    bool same_tokens(usize a, usize b) const {
+        Vec<ReadingDiff> diffs;
+        return same_class_text(a, b, diffs) && diffs.empty();
+    }
     UnorderedMap<StructDef*, Vec<ExplicitReading>> explicit_readings_;
     usize explicit_at_ = SIZE_MAX;
     u32 explicit_epoch_ = 0;
@@ -3261,7 +3267,7 @@ class Parser {
     void explicit_unit_begin();
     UnorderedMap<u32, usize> unit_classes_;
     bool unit_classes_ready_ = false;
-    bool unit_redefines(u32 key, const StructDef* sd);
+    bool unit_redefines(u32 key, const Type* t);
     bool c_same_text(usize a, usize b, usize n) const;
     bool same_string(const String& a, const String& b) const;
     bool same_but_counter(usize a, usize b) const;

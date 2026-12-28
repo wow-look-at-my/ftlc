@@ -455,7 +455,8 @@ void Parser::explicit_unit_begin() {
 }
 
 // True when this unit defines the class with another text further on, so a name of it means a new class.
-bool Parser::unit_redefines(u32 key, const StructDef* sd) {
+bool Parser::unit_redefines(u32 key, const Type* t) {
+    const StructDef* sd = t->sd;
     if (!unit_classes_ready_) {
         unit_classes_ready_ = true, unit_classes_.clear();
         Vec<Pair<usize, String>> spaces;
@@ -483,6 +484,8 @@ bool Parser::unit_redefines(u32 key, const StructDef* sd) {
         }
     }
     auto it = unit_classes_.find(key);
+    // A unit that sees the class already keeps it.
+    Override ahead(names_ahead_, unseen_exact(t));
     if (it == unit_classes_.end() || it->second < pos_ || tu_first_difference(sd->def_pos, it->second) == SIZE_MAX) return false;
     Vec<ReadingDiff> diffs;
     return !same_class_text(sd->def_pos, it->second, diffs) || diffs.empty();
