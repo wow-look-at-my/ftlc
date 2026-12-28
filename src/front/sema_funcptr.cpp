@@ -1664,6 +1664,15 @@ Expr* Parser::wrapper_call(Type* c, Type* fty, Func* d, usize first, Vec<Expr*> 
     return is_function_wrapper(c) ? call_function(obj, a, loc) : method_call(obj, S_operator_call, a, loc);
 }
 
+// A cast pointer of signature t can name a function of the same group: the same kinds of values, and the same class as
+// the result. A signature that passes a class or a reference has a group of its own.
+String Parser::fp_group(Type* t) {
+    if (any_of(t->params, [](const Type* p) { return abi_kind(p) == 3; })) return "=" + sig_key(t);
+    String k(1, char('0' + abi_kind(t->base)));
+    for (const Type* p : t->params) k += char('0' + abi_kind(p));
+    if (t->base->is_class()) k += ":" + std::to_string(reinterpret_cast<uptr>(t->base->sd));
+    return k;
+}
 // The signature with each integer or pointer as a long, or null for a signature that passes a class or a reference.
 // A float and a bool result keep their type: a foreign function sets only their own bits.
 Type* Parser::fp_shape(Type* t) {
@@ -1706,7 +1715,6 @@ bool Parser::write_fn_dispatchers(bool bodies) {
             for (usize a; (a = k.find(cv)) != String::npos;) k.erase(a, std::strlen(cv));
         return k;
     };
-    UnorderedMap<String, Vec<String>> by_bare;
     UnorderedMap<Type*, String> vt_keys;
     auto vt_key = [&](Type* vt) -> const String& {
         auto [it, fresh] = vt_keys.try_emplace(vt);
@@ -1715,8 +1723,9 @@ bool Parser::write_fn_dispatchers(bool bodies) {
     };
     if (unit_langs_ && !tables_late_)
         for (auto& [k, fs] : addr_taken_)
-            if (auto f = find_if(fs, [](Func* f) { return !f->cls || f->is_static; }); f != fs.end())
-                by_bare[bare(visible_func_type(*f))].push_back(k);
+            if (fp_bare_done_.contains(k)) continue;
+            else if (auto f = find_if(fs, [](Func* f) { return !f->cls || f->is_static; }); f != fs.end())
+                fp_bare_[bare(visible_func_type(*f))].push_back(k), fp_bare_done_.insert(k);
     if (!tables_late_) changed |= build_fp_wide();
     bool cands_checked = false;
     // A cast pointer can name a function of another signature, but no call makes one class into another.
@@ -1757,29 +1766,43 @@ bool Parser::write_fn_dispatchers(bool bodies) {
             if (fp_cands_.size() != func_by_id_.size()) {
                 usize from = fp_cands_.size();
                 fp_cands_.resize(func_by_id_.size(), {});
-                for (usize k = from; k < fp_cands_.size(); ++k) fp_cands_[k].f = func_by_id_[k];
-                cands_checked = false;
+                for (usize k = from; k < fp_cands_.size(); ++k) {
+                    FpCand& c = fp_cands_[k];
+                    c.f = func_by_id_[k], c.ty = c.f->ty, c.vt = visible_func_type(c.f);
+                }
             }
-            if (!cands_checked)
+            // A late return type changes the signature of a function.
+            if (bodies && !cands_checked)
                 for (FpCand& c : fp_cands_)
-                    if (c.ty != c.f->ty) fp_cands_epoch_ += c.ty != nullptr, c.vt = visible_func_type(c.f), c.ty = c.f->ty;
+                    if (c.ty != c.f->ty) ++fp_cands_epoch_, c.vt = visible_func_type(c.f), c.ty = c.f->ty;
             cands_checked = true;
-            if (info.open_epoch != fp_cands_epoch_) info.open_fns.clear(), info.open_scanned = 0, info.open_epoch = fp_cands_epoch_;
-            for (; info.open_scanned < fp_cands_.size(); ++info.open_scanned) {
-                Func* f = fp_cands_[info.open_scanned].f;
-                Type* vt = fp_cands_[info.open_scanned].vt;
-                if (vt->variadic || (f->cls && !f->is_static)) continue;
-                usize n = vt->params.size(), m = info.fty->params.size();
-                bool ok = (info.noproto ? f->ty->params.size() == n : n == m)
-                    && abi_kind(vt->base) == abi_kind(info.fty->base) && (info.noproto || same_classes(vt, info.fty));
-                for (usize i = 0; ok && i < n; ++i)
-                    ok = abi_kind(vt->params[i]) != 3 && (i >= m || abi_kind(vt->params[i]) == abi_kind(info.fty->params[i]));
-                if (!ok && !info.noproto) ok = vt_key(vt) == sk;
-                if (ok) info.open_fns.push_back(f);
+            if (info.open_epoch != fp_cands_epoch_) info.open_fns.clear(), info.open_scanned = info.open_taken = 0, info.open_epoch = fp_cands_epoch_;
+            if (fp_groups_epoch_ != fp_cands_epoch_) fp_groups_.clear(), fp_grouped_ = 0, fp_groups_epoch_ = fp_cands_epoch_;
+            for (; fp_grouped_ < fp_cands_.size(); ++fp_grouped_) {
+                const FpCand& c = fp_cands_[fp_grouped_];
+                if (!c.vt->variadic && (!c.f->cls || c.f->is_static)) fp_groups_[fp_group(c.vt)].push_back(c.f);
             }
-            if (auto at = addr_taken_.find(sk); at != addr_taken_.end())
-                for (Func* f : at->second)
-                    if (f->cls && !f->is_static && !contains(info.open_fns, f)) info.open_fns.push_back(f);
+            if (info.noproto) {
+                for (; info.open_scanned < fp_cands_.size(); ++info.open_scanned) {
+                    Func* f = fp_cands_[info.open_scanned].f;
+                    const Type* vt = fp_cands_[info.open_scanned].vt;
+                    if (vt->variadic || (f->cls && !f->is_static)) continue;
+                    usize n = vt->params.size(), m = info.fty->params.size();
+                    bool ok = f->ty->params.size() == n && abi_kind(vt->base) == abi_kind(info.fty->base);
+                    for (usize i = 0; ok && i < n; ++i)
+                        ok = abi_kind(vt->params[i]) != 3 && (i >= m || abi_kind(vt->params[i]) == abi_kind(info.fty->params[i]));
+                    if (ok) info.open_fns.push_back(f);
+                }
+            } else {
+                const Vec<Func*>& group = fp_groups_[fp_group(info.fty)];
+                auto at = addr_taken_.find(sk);
+                usize taken = at == addr_taken_.end() ? 0 : at->second.size();
+                if (info.open_scanned != group.size() || info.open_taken != taken) {
+                    info.open_fns = group, info.open_scanned = group.size(), info.open_taken = taken;
+                    for (usize k = 0; k < taken; ++k)
+                        if (Func* f = at->second[k]; f->cls && !f->is_static) info.open_fns.push_back(f);
+                }
+            }
         }
         Vec<Func*> with_bases;
         UnorderedMap<Func*, Vec<Type*>> via_base;
@@ -1804,19 +1827,20 @@ bool Parser::write_fn_dispatchers(bool bodies) {
             }
         }
         Vec<Func*> merged;
+        UnorderedSet<const Func*> listed;
         if (unit_langs_ && !any && via_base.empty()) {
             if (info.c_key.empty()) {
                 Type c_view = plain();
                 info.c_key = bare(&c_view);
             }
-            if (auto it = by_bare.find(info.c_key); it != by_bare.end())
+            if (auto it = fp_bare_.find(info.c_key); it != fp_bare_.end())
                 for (const String& k : it->second)
                     if (k != sk)
                         for (Func* f : addr_taken_[k])
-                            if (!contains(merged, f)) merged.push_back(f);
+                            if (listed.insert(f).second) merged.push_back(f);
             if (!merged.empty())
                 for (Func* f : addr_taken_[sk])
-                    if (!contains(merged, f)) merged.push_back(f);
+                    if (listed.insert(f).second) merged.push_back(f);
         }
         auto& fns = !merged.empty() ? merged : open ? info.open_fns : !via_base.empty() ? with_bases : addr_taken_[sk];
         auto this_to = [&](Expr* v, Type* cls) {
@@ -1849,7 +1873,8 @@ bool Parser::write_fn_dispatchers(bool bodies) {
                 if (differs(vt->params[i], info.fty->params[i])) return true;
             return false;
         };
-        if (class_twins_ && any_of(*all, other_size)) {
+        bool classes = info.fty->base->is_class() || any_of(info.fty->params, &Type::is_class);
+        if (class_twins_ && classes && any_of(*all, other_size)) {
             ext = *all;
             erase_if(ext, other_size);
             all = &ext;

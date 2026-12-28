@@ -3589,7 +3589,7 @@ class Parser {
         UnorderedMap<Func*, Func*> thunks;
         String sk{}, c_key{};
         Vec<Func*> open_fns{};
-        usize open_scanned = 0, open_epoch = 0;
+        usize open_scanned = 0, open_taken = 0, open_epoch = 0;
         bool wrapper;
         bool noproto = false;
         bool built_raw = false;
@@ -3603,6 +3603,12 @@ class Parser {
     };
     Vec<FpCand> fp_cands_;
     usize fp_cands_epoch_ = 0;
+    UnorderedMap<String, Vec<Func*>> fp_groups_;
+    usize fp_grouped_ = 0, fp_groups_epoch_ = 0;
+    String fp_group(Type* t);
+    // The C form of each signature in addr_taken_.
+    UnorderedMap<String, Vec<String>> fp_bare_;
+    UnorderedSet<String> fp_bare_done_;
     UnorderedMap<Func*, i64> func_ids_;
     Vec<Func*> func_by_id_;
     static constexpr i64 first_func_id = 16;
