@@ -1384,6 +1384,34 @@ Expr* Parser::list_ref_elem(Type* p, Expr* a) {
     return related ? x : nullptr;
 }
 
+// Two types with different keys are not the same type.
+u64 Parser::arg_type_key(Type* t) {
+    t = Types::unqual(unref(t));
+    if (t->is_enum) return reinterpret_cast<uptr>(t);
+    if (t->is_class()) return reinterpret_cast<uptr>(t->sd);
+    return u64(t->kind) << 1 | 1;
+}
+
+MethodIndex* Parser::index_ctors(StructDef* sd) {
+    const Vec<Func*>& all = methods_named(sd, sd->name);
+    MethodIndex* ix = method_index(sd);
+    if (ix->ctors_n > all.size() || (ix->ctors_n && all[ix->ctors_n - 1] != ix->ctors_last))
+        ix->ctors.clear(), ix->ctor_instances.clear(), ix->ctors_n = 0;
+    for (; ix->ctors_n < all.size(); ++ix->ctors_n) {
+        Func* c = all[ix->ctors_n];
+        usize first = (c->ty->base->kind == TypeKind::Void ? 0 : sret_count(c)) + 1;
+        if (c->tmpl_inst && c->ty->params.size() > first) ix->ctor_instances[arg_type_key(c->ty->params[first])].push_back(c);
+        else ix->ctors.push_back(c);
+    }
+    ix->ctors_last = all.empty() ? nullptr : all.back();
+    const Vec<TemplateDef*>& ts = sd->member_templates;
+    if (ix->ctors_nt > ts.size() || (ix->ctors_nt && ts[ix->ctors_nt - 1] != ix->ctors_last_t)) ix->ctor_templates.clear(), ix->ctors_nt = 0;
+    for (; ix->ctors_nt < ts.size(); ++ix->ctors_nt)
+        if (ts[ix->ctors_nt]->is_ctor) ix->ctor_templates.push_back(ts[ix->ctors_nt]);
+    ix->ctors_last_t = ts.empty() ? nullptr : ts.back();
+    return ix;
+}
+
 ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only, bool strict) {
     static constexpr ConvSeq bad{};
     bool lone = f && !strict;
@@ -1881,9 +1909,16 @@ class_ref:
             if (const MethodIndex* bits = conversion_bits(b->sd); bits && bits->closed && !verifying)
                 return conversion_fn();
             complete_lazy(b);
-            const Vec<Func*>* ctors = &methods_named(b->sd, b->sd->name);
-            for (usize k = 0; k < ctors->size(); ++k) {
-                Func* c = (*ctors)[k];
+            // A check of one constructor can make an instance of another.
+            usize plain = 0, inst = 0;
+            u64 akey = arg_type_key(a->ty);
+            auto next_ctor = [&]() -> Func* {
+                MethodIndex* ix = index_ctors(b->sd);
+                if (plain < ix->ctors.size()) return ix->ctors[plain++];
+                auto it = ix->ctor_instances.find(akey);
+                return it != ix->ctor_instances.end() && inst < it->second.size() ? it->second[inst++] : nullptr;
+            };
+            while (Func* c = next_ctor()) {
                 if (c->is_explicit) continue;
                 usize first = (c->ty->base->kind == TypeKind::Void ? 0 : sret_count(c)) + 1;
                 if (c->ty->params.size() < first + 1) {
@@ -1899,7 +1934,6 @@ class_ref:
                 bool std = conv_seq(nullptr, cp, a, false, true).kind == ConvSeq::Standard;
                 --conv_ctor_depth_;
                 if (std) return seq(ConvSeq::User, ConvSeq::Exact);
-                ctors = &methods_named(b->sd, b->sd->name);
             }
             Vec<Type*> from;
             if (b->sd->inherit_ctors && b->sd->inherit_ctors->sd != b->sd) from.push_back(b->sd->inherit_ctors);
@@ -1922,8 +1956,9 @@ class_ref:
             Vec<TArg> bound;
             from.insert(from.begin(), b);
             for (Type* owner : from)
-            for (TemplateDef* td : owner->sd->member_templates) {
-                if (!td->is_ctor || td->always_explicit) continue;
+            for (usize k = 0; k < index_ctors(owner->sd)->ctor_templates.size(); ++k) {
+                TemplateDef* td = index_ctors(owner->sd)->ctor_templates[k];
+                if (td->always_explicit) continue;
                 auto fixed_takes = [&] {
                     if (conv_ctor_depth_ > 3) return false;
                     ++conv_ctor_depth_;
@@ -2803,8 +2838,12 @@ void Parser::deleted_operator_check(u32 sym, const Vec<Expr*>& operands, SrcLoc 
     Type* o0 = unref(operands[0]->ty);
     const Vec<u32>& adl = adl_set(operands).nss;
     Vec<Func*> found;
+    OperandKeys keys[2];
+    usize n_keys = operands.size() <= 2 ? operands.size() : 0;
+    for (usize i = 0; i < n_keys; ++i) keys[i] = operand_keys(operands[i]);
     for (Func* d : seen_deleted(it->second))
-        if (d->cls ? o0->is_struct() && (d->cls->sd == o0->sd || is_base_of(d->cls, o0, nullptr))
+        if (!operands_fit(d, keys, n_keys)) continue;
+        else if (d->cls ? o0->is_struct() && (d->cls->sd == o0->sd || is_base_of(d->cls, o0, nullptr))
                    : ns_rank(d->ns) >= 0 || contains(adl, d->ns))
             found.push_back(d);
     bool same_enum = o0->is_enum && operands.size() == 2 && Types::unqual(unref(operands[1]->ty)) == Types::unqual(o0);
