@@ -1584,11 +1584,13 @@ void Parser::note_var_view(Var* v, SrcLoc loc) {
 }
 bool Parser::var_unseen(const Var* v) const {
     if ((!v->viewed && !v->header_static) || !cxx() || in_runtime()) return false;
-    if (v->header_static) return !decl_seen(v->unit, v->loc.line);
+    if (v->header_static) return !decl_seen(v->unit, v->loc.line) && !home_reads(v->unit, read_of_line(v->loc.line));
     usize at = unit_at_pos();
     if (!parse_setup.exact_reads || at >= parse_setup.exact_reads->size()) return false;
     const Vec<u32>& reads = (*parse_setup.exact_reads)[at];
-    return none_of(var_views_.find(v)->second, [&](Pair<u32, u32> e) { return e.first == at || (e.second && reads_have(reads, e.second)); });
+    return none_of(var_views_.find(v)->second, [&](Pair<u32, u32> e) {
+        return e.first == at || (e.second && reads_have(reads, e.second)) || home_reads(e.first, e.second);
+    });
 }
 // A declaration with external linkage names the variable of the earlier units.
 void Parser::show_linked_var(u32 name, SrcLoc loc) {
@@ -1624,6 +1626,20 @@ bool Parser::ns_view_hides(u64 id) const {
         ns_view_seen_[id] = u32(tu_count_ + 1);
     }
     return false;
+}
+// The functions of the chain that the unit sees; empty when it sees all of them or none.
+Vec<Func*> Parser::seen_fns(Func* head) {
+    Vec<Func*> seen;
+    if (!fn_views_ || !cxx() || in_runtime()) return seen;
+    for (bool home : {false, true}) {
+        Override at_home(view_home_, home);
+        usize all = 0;
+        for (Func* f = head; f; f = f->next_overload, ++all)
+            if (!fn_hidden(f)) seen.push_back(f);
+        if (seen.size() == all) return {};
+        if (!seen.empty() || view_pos() >= tu_start_) break;
+    }
+    return seen;
 }
 bool Parser::fn_view_hides(Func* f) {
     if (f->view_exact) [[unlikely]]
@@ -1734,7 +1750,18 @@ bool Parser::entry_view_hides(u32 view) const {
     usize unit = unit_at_pos();
     auto [at, read] = entry_views_[view - 1];
     return unit < parse_setup.exact_reads->size() && at != unit
-        && !(read && reads_have((*parse_setup.exact_reads)[unit], read) && !(unit == tu_count_ && read_later(read)));
+        && !(read && reads_have((*parse_setup.exact_reads)[unit], read) && !(unit == tu_count_ && read_later(read)))
+        && !home_reads(at, read);
+}
+// The current unit can read the header of the token's text with another result. Then the text also sees the names of its
+// first unit.
+bool Parser::home_reads(u32 unit, u32 read) const {
+    usize at = view_pos();
+    if (at >= tu_start_ || at < user_start_ || !parse_setup.exact_reads || tu_count_ >= parse_setup.exact_reads->size()) return false;
+    u32 r = read_of_line(toks_[at].loc().line);
+    if (r && reads_have((*parse_setup.exact_reads)[tu_count_], r)) return false;
+    usize home = usize(std::ranges::upper_bound(past_tu_starts_, at) - past_tu_starts_.begin()) - 1;
+    return unit == home || (read && reads_have((*parse_setup.exact_reads)[home], read));
 }
 
 bool Parser::lang_at(usize pos) const {

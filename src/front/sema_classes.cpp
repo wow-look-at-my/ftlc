@@ -187,7 +187,20 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
     if (!var_init && (in_runtime() || !td->owner || !td->owner->is_struct() || any_dependent(targs)))
         fatal(loc, "static member variable template '{}' is used before its definition",
               String(interner().name(td->name)));
-    auto tkey = [&](const char* kind) { return kind + std::to_string(reinterpret_cast<uptr>(td)) + ":" + targ_key(targs); };
+    // Each unit has its own variable of a template with internal linkage. A constant needs no copy.
+    bool own = view_filter_ && !td->runtime && !td->owner && td->is_var;
+    if (own) {
+        bool internal = false;
+        for (usize k = td->pos; own && k-- > 0 && (toks_[k].kind == Tok::KwConstexpr || toks_[k].kind == Tok::KwInline || toks_[k].kind == Tok::KwStatic
+                                                   || (toks_[k].kind == Tok::Ident && toks_[k].sym == S_constinit));)
+            internal |= toks_[k].kind == Tok::KwStatic, own = toks_[k].kind != Tok::KwConstexpr;
+        for (usize k = td->pos; own && k < var_init && toks_[k].kind != Tok::Eof; ++k)
+            internal |= toks_[k].kind == Tok::KwStatic, own = toks_[k].kind != Tok::KwConstexpr && toks_[k].kind != Tok::KwConst;
+        own = own && internal;
+    }
+    auto tkey = [&](const char* kind) {
+        return kind + std::to_string(reinterpret_cast<uptr>(td)) + ":" + (own ? std::to_string(tu_count_) + ":" : String()) + targ_key(targs);
+    };
     u32 obj_align = 0;
     auto new_object = [&](Type* t) {
         Var* g = new_global("__vtmpl" + std::to_string(var_tmpl_objects_.size()), t);

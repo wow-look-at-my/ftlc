@@ -469,7 +469,7 @@ Expr* Parser::partial_address(Expr* e) {
 Expr* Parser::addr_of(Expr* e) {
     if (!ld_used_ && is_ld(e->ty) && !in_runtime()) ld_used_ = true;
     if (e->kind == ExprKind::FuncRef)
-        return template_refs_.contains(e->fn) || overload_refs_.contains(e) || (cxx() && e->fn->next_overload)
+        return template_refs_.contains(e->fn) || overload_refs_.contains(e) || (cxx() && several_fns(e))
                 || mixed_refs_.contains(e)
             ? e
             : partial_refs_.contains(e) ? partial_address(e)

@@ -893,12 +893,45 @@ bool Parser::member_var_template_def(TemplateDef* td) {
 }
 
 // Two units can define class, alias or variable templates of one name with different texts. Each unit then sees its own.
+bool Parser::unit_state_template(TemplateDef* td) const {
+    if (td->unit_state) return td->unit_state == 2;
+    if (td->fwd_decl || td->owner || td->runtime) return false;
+    td->unit_state = 1;
+    usize i = td->pos;
+    bool internal = false;
+    for (; toks_[i].kind != Tok::LBrace; ++i) {
+        if (toks_[i].kind == Tok::Eof || toks_[i].kind == Tok::Semi) return false;
+        internal |= toks_[i].kind == Tok::KwStatic;
+    }
+    for (usize end = internal ? closer(i) : i; i < end; ++i)
+        if (toks_[i].kind == Tok::KwStatic && toks_[i + 1].kind != Tok::KwConstexpr) return td->unit_state = 2, true;
+    return false;
+}
+
+// Two places in the source with internal linkage are two templates, also with the same text.
+bool Parser::internal_place(const TemplateDef* td, const TemplateDef* old) const {
+    bool internal = false;
+    // The position can be that of the type: the specifiers come before it.
+    for (usize i = td->pos; i-- > 0 && !internal
+             && (toks_[i].kind == Tok::KwConstexpr || toks_[i].kind == Tok::KwInline || toks_[i].kind == Tok::KwStatic
+                 || (toks_[i].kind == Tok::Ident && toks_[i].sym == S_constinit));)
+        internal = toks_[i].kind == Tok::KwStatic;
+    for (usize i = td->pos; !internal && toks_[i].kind != Tok::Eof; ++i) {
+        if (toks_[i].kind == Tok::LBrace || toks_[i].kind == Tok::Semi || toks_[i].kind == Tok::Assign
+            || (toks_[i].kind == Tok::Ident && toks_[i].sym == td->name))
+            break;
+        internal = toks_[i].kind == Tok::KwStatic;
+    }
+    for (u32 n = td->ns; n && !internal; n = nss_[n].parent) internal = nss_[n].sym == 0;
+    return internal && diag_where(toks_[old->pos].loc()) != diag_where(toks_[td->pos].loc());
+}
 bool Parser::other_class_template(const Entry*& e, TemplateDef* td, bool fwd, SrcLoc loc) {
     auto same = [&](const TemplateDef* t) {
         if (!std::ranges::equal(t->params, td->params, [](const TParamDef& a, const TParamDef& b) {
                 return a.is_type == b.is_type && a.is_pack == b.is_pack && a.is_template == b.is_template;
             }))
             return false;
+        if (td->pos > t->pos && t->pos < tu_start_ && internal_place(td, t)) return false;
         if (td->is_alias || td->is_var)
             return tu_first_difference(t->pos, td->pos, true) == SIZE_MAX
                 || (td->is_var && diag_where(toks_[t->pos].loc()) == diag_where(toks_[td->pos].loc()));
@@ -2974,7 +3007,8 @@ void Parser::template_decl(TemplateDef* pre) {
                     for (TemplateDef* g = o.kind == EntryKind::Template && !o.rt && o.depth == 0 ? static_cast<TemplateDef*>(o.p) : nullptr; g; g = g->next)
                     if (any_of(std::initializer_list<TemplateDef*>{g, g->def}, [&](TemplateDef* f) {
                             return f && f->pos < tu_start_ && f->ns == td->ns && (!heads || same_head(f, td, name) == 2)
-                                && tu_first_difference(f->pos, td->pos, true) == SIZE_MAX;
+                                && tu_first_difference(f->pos, td->pos, true) == SIZE_MAX
+                                && !internal_place(td, f);
                         }))
                         note_template_view(g, td), known = true;
                 if (known) return;
@@ -3008,6 +3042,7 @@ void Parser::template_decl(TemplateDef* pre) {
         TemplateDef* lib = static_cast<TemplateDef*>(e->p);
         if (in_user_std_ || interner().name(name).starts_with("operator")) td->next = lib;
         td->plain = lib->plain;
+        note_template_view(td, td);
         declare(name, EntryKind::Template, td, 0, loc);
         return;
     }
@@ -3016,6 +3051,7 @@ void Parser::template_decl(TemplateDef* pre) {
         TemplateDef* used = static_cast<TemplateDef*>(e->p);
         td->next = used;
         td->plain = used->plain;
+        note_template_view(td, td);
         const_cast<Entry*>(e)->p = td;
         return;
     }
@@ -3679,7 +3715,7 @@ Vec<TArg> Parser::parse_template_arg_list(TemplateDef* td_in, const Vec<Template
                     && fe->ty->base->kind == TypeKind::Func && !reads_dependent(fe) && const_eval(fe, &id) && id > 0)
                     fn_of_id(id);
                 if (afn && fe->kind == ExprKind::FuncRef && td && tp && !tp->is_pack && !in_pattern_
-                    && (afn->next_overload || template_refs_.contains(afn) || mixed_refs_.contains(fe) || overload_refs_.contains(fe))) {
+                    && (several_fns(fe) || template_refs_.contains(afn) || mixed_refs_.contains(fe) || overload_refs_.contains(fe))) {
                     Type* pt = nullptr;
                     usize ti = usize(tp - td->params.data());
                     softly([&] { return (pt = nttp_param_type(td, v, ti, true)) != nullptr; });
@@ -4953,7 +4989,7 @@ bool Parser::tt_arg_fits(const TParamDef& p, TemplateDef* a) {
 
 Expr* Parser::nttp_default_overload(Expr* e, TemplateDef* td, const Vec<TArg>& given, usize i) {
     Expr* fe = e->kind == ExprKind::AddrOf ? e->a : e;
-    bool set = fe->kind == ExprKind::FuncRef && (fe->fn->next_overload || overload_refs_.contains(fe));
+    bool set = fe->kind == ExprKind::FuncRef && (several_fns(fe) || overload_refs_.contains(fe));
     if (!set && (mfp_overloads_.empty() || !mfp_overloads_.contains(e))) return e;
     Type* pt = nttp_param_type(td, given, i);
     if (!pt || !pt->is_ptr() || pt->base->kind != TypeKind::Func) return e;
@@ -4963,7 +4999,7 @@ Expr* Parser::nttp_default_overload(Expr* e, TemplateDef* td, const Vec<TArg>& g
 }
 
 Func* Parser::nttp_default_func(Expr* e) {
-    if (e->kind == ExprKind::FuncRef) return e->fn->next_overload ? nullptr : e->fn;
+    if (e->kind == ExprKind::FuncRef) return several_fns(e) ? nullptr : e->fn;
     if (e->kind == ExprKind::Int && e->ival > 0 && e->ty->is_ptr() && !e->ty->mem_of && e->ty->base->kind == TypeKind::Func)
         for (auto& [f, id] : func_ids_)
             if (id == e->ival) return f;
@@ -6427,6 +6463,11 @@ bool Parser::names_incomplete(const Vec<TArg>& args) const {
 
 Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     if (args.size() > td->params.size()) return nullptr;
+    if (view_filter_ && td->unit_state != 1 && td->inst_unit != tu_count_ && unit_state_template(td)) {
+        td->inst_unit = u32(tu_count_);
+        td->func_inst.clear();
+        ++td->func_epoch, forget_func_hits();
+    }
     InstHit& hit = inst_hit(func_hits_, inst_hash(td, args));
     if (hit.td == td && same_targs(hit.args, args)) return hit.f;
     StringView kv = targ_key_view(args);
@@ -7297,7 +7338,7 @@ Type* Parser::overload_set_arg(Deduction& d, Type* pp, Expr* e) {
     Vec<Func*> set;
     if (auto o = overload_refs_.find(e); o != overload_refs_.end()) {
         set = o->second;
-    } else if (e->fn->next_overload) {
+    } else if (several_fns(e)) {
         for (Func* g = e->fn; g; g = g->next_overload) set.push_back(g);
         if (any_of(set, [](Func* g) { return !g->runtime; }))
             erase_if(set, [](Func* g) { return g->runtime; });
@@ -7336,9 +7377,9 @@ int Parser::deduce_call_arg(Deduction& d, TemplateDef* td, Type* pp, Expr* e, De
         at = visible_func_type(sole ? sole : e->fn), fn_lv = true;
         bool listed = overload_refs_.contains(e);
         if (sole) {
-        } else if (e->fn->next_overload || listed || (e->fn->cls && e->fn->is_static && e->fn->cls->is_struct())) {
+        } else if (several_fns(e) || listed || (e->fn->cls && e->fn->is_static && e->fn->cls->is_struct())) {
             Type* only = overload_set_arg(d, pp, e);
-            if (!only || (!e->fn->next_overload && !listed && !same_type(only, visible_func_type(e->fn)))) return -1;
+            if (!only || (!several_fns(e) && !listed && !same_type(only, visible_func_type(e->fn)))) return -1;
             at = only;
         }
     } else if (at->kind == TypeKind::Func) {
@@ -7813,7 +7854,7 @@ bool Parser::overload_set_value(const Expr* e) const {
     return mfp_overloads_.contains(e)
         || (e->kind == ExprKind::FuncRef
             && (overload_refs_.contains(e) || mixed_refs_.contains(e)
-                || (e->fn->next_overload && !template_refs_.contains(e->fn))));
+                || (several_fns(e) && !template_refs_.contains(e->fn))));
 }
 
 usize Parser::short_alias(u32 sym, TemplateDef** out) {

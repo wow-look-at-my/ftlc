@@ -4759,7 +4759,15 @@ Expr* Parser::primary_full() {
         if (!qualified && cxx() && peek(1).kind != Tok::LParen) check_declared(id.sym, e, loc);
         if (!cxx() && e->rt && !in_runtime() && rename_pos_ != pos_) [[unlikely]]
             c_undeclared_library_function(static_cast<Func*>(e->p), loc);
-        Expr* r = named_fn_ref(static_cast<Func*>(e->p), adl && !e->value ? id.sym : 0, loc);
+        Func* named = static_cast<Func*>(e->p);
+        Vec<Func*> seen;
+        if (named->next_overload && !usings && !e->rt && !e->value && peek(1).kind != Tok::LParen) seen = seen_fns(named);
+        if (!seen.empty()) [[unlikely]] named = seen[0];
+        Expr* r = named_fn_ref(named, adl && !e->value ? id.sym : 0, loc);
+        if (!seen.empty()) [[unlikely]] {
+            seen_refs_.insert(r);
+            if (seen.size() > 1) overload_refs_[r] = std::move(seen);
+        }
         if (usings) [[unlikely]] {
             Vec<Func*> fs;
             Vec<TemplateDef*> tds;

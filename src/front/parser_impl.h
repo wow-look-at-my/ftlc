@@ -171,6 +171,9 @@ struct TemplateDecl {
     u8 access = 0;
     bool is_var = false;
     bool class_fwd = false;
+    // 2: a function template with internal linkage and a static local variable, so each unit has its own instances.
+    u8 unit_state = 0;
+    u32 inst_unit = 0;
     bool ttp_exact = false;
     bool ttp_pack = false;
     u16 sig_required = 0;
@@ -1092,6 +1095,8 @@ class Parser {
     void member_class_template(Type* cls, TemplateDef* td);
     void inherit_template_defaults(Vec<TParamDef>& to, const Vec<TParamDef>& from);
     // The names of the class templates that have several definitions in the program.
+    bool unit_state_template(TemplateDef* td) const;
+    bool internal_place(const TemplateDef* td, const TemplateDef* old) const;
     bool other_class_template(const Entry*& e, TemplateDef* td, bool fwd, SrcLoc loc);
     void define_forward_template(TemplateDef* old, Vec<TParamDef> params, usize pos);
     void add_member_templates(Type* cls, u32 name, Vec<Expr*>& args, Vec<Func*>& out, bool with_obj);
@@ -3276,6 +3281,7 @@ class Parser {
     Vec<usize> past_tu_starts_;
     void set_entry_view(Entry& e, u32 sym, SrcLoc loc);
     bool entry_view_hides(u32 view) const;
+    bool home_reads(u32 unit, u32 read) const;
     bool entry_hides(const Entry& x, bool fns = false) const {
         return view_filter_ && !x.rt
             && ((x.kind == EntryKind::Type && view_hides(x.p, false, true)) || (x.view && entry_view_hides(x.view))
@@ -3589,6 +3595,12 @@ class Parser {
     UnorderedMap<Func*, Vec<TemplateDef*>> template_refs_;
     UnorderedMap<Func*, Vec<TArg>> template_ref_args_;
     UnorderedMap<const Expr*, Vec<Func*>> overload_refs_;
+    // References to a chain that also holds functions of other units.
+    UnorderedSet<const Expr*> seen_refs_;
+    bool several_fns(const Expr* e) const {
+        return e->fn->next_overload && (seen_refs_.empty() || !seen_refs_.contains(e) || overload_refs_.contains(e));
+    }
+    Vec<Func*> seen_fns(Func* head);
     UnorderedMap<const Expr*, Vec<TemplateDef*>> mixed_refs_;
     UnorderedMap<const Expr*, Vec<TArg>> partial_refs_;
     Func* specialization_of_type(const Vec<TemplateDef*>& tds, Type* fty, SrcLoc loc, const Vec<TArg>* given = nullptr);

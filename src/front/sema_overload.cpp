@@ -1733,10 +1733,10 @@ classify:
             fn_from = f ? visible_func_type(f) : pt->base;
             return f ? seq(ConvSeq::Standard, ConvSeq::Exact, Pointer) : bad;
         }
-        if (pt->kind == TypeKind::Bool && !a->fn->next_overload && !template_refs_.contains(a->fn) && !mixed_refs_.contains(a))
+        if (pt->kind == TypeKind::Bool && !several_fns(a) && !template_refs_.contains(a->fn) && !mixed_refs_.contains(a))
             return seq(ConvSeq::Standard, ConvSeq::Conversion, ToBool);
         if (is_function_wrapper(pt))
-            return !a->fn->next_overload && !template_refs_.contains(a->fn) && !mixed_refs_.contains(a)
+            return !several_fns(a) && !template_refs_.contains(a->fn) && !mixed_refs_.contains(a)
                     && wrapper_callable(visible_func_type(a->fn), pt->base)
                 ? seq(ConvSeq::User, ConvSeq::Exact) : bad;
         complete_lazy(pt);
