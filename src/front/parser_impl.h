@@ -3236,6 +3236,13 @@ class Parser {
     }
     bool view_hides(const void* p, bool enums = false, bool class_name = false) const;
     bool class_unseen(const void* p) const;
+    // The text that the parser reads belongs to a template: what a unit declares after it can be visible at the instantiation.
+    bool in_instance() const {
+        if (class_inst_depth_ || (fn_ && fn_->inst_depth)) return true;
+        for (const Type* c = fn_ ? fn_->cls : nullptr; c && c->is_struct() && c->sd; c = c->sd->outer)
+            if (c->sd->tmpl) return true;
+        return false;
+    }
     bool fn_hidden(Func* f) { return f->view_kept && fn_view_hides(f); }
     bool fn_view_hides(Func* f);
     static const void* ns_view_key(u64 id) { return reinterpret_cast<const void*>(uptr(id) * 2 + 1); }

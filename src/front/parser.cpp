@@ -1571,7 +1571,7 @@ bool Parser::unseen_exact(const void* p) const {
 bool Parser::ns_view_hides(u64 id) const {
     if (id < ns_view_seen_.size() && ns_view_seen_[id] == tu_count_ + 1) return false;
     if (view_hides(ns_view_key(id))) return true;
-    if (pos_ >= tu_start_ && !class_inst_depth_ && !(fn_ && fn_->inst_depth)) {
+    if (pos_ >= tu_start_ && !in_instance()) {
         if (id >= ns_view_seen_.size()) ns_view_seen_.resize(nss_.size());
         ns_view_seen_[id] = u32(tu_count_ + 1);
     }
@@ -1580,7 +1580,7 @@ bool Parser::ns_view_hides(u64 id) const {
 bool Parser::fn_view_hides(Func* f) {
     if (f->view_exact) [[unlikely]]
         return in_runtime() ? false : unseen_exact(f);
-    if (pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth) || in_runtime()) return false;
+    if (pos_ < tu_start_ || in_instance() || in_runtime()) return false;
     Vec<Pair<u32, u32>>& v = tu_view_decls_.find(f)->second;
     if (v.back().first == tu_count_) return false;
     if (view_hides(f)) return true;
@@ -1599,8 +1599,8 @@ bool Parser::class_unseen(const void* p) const {
 }
 bool Parser::view_hides(const void* p, bool enums, bool class_name) const {
     if (in_runtime() || !cxx()) return false;
-    if (class_name && (pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth))) return class_unseen(p);
-    if (pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth)
+    if (class_name && (pos_ < tu_start_ || in_instance())) return class_unseen(p);
+    if (pos_ < tu_start_ || in_instance()
         || tu_count_ >= parse_setup.unit_reads->size())
         return false;
     const auto& views = enums ? tu_view_enums_ : tu_view_decls_;
