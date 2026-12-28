@@ -3353,6 +3353,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!undefined_uses.empty()) {
         erase_if(undefined_uses, [](const IR::UndefinedUse& u) { return !u.irf->undefined_called; });
         if (!undefined_uses.empty() && !opt.assembly) {
+            // The report reads the whole program again.
+            Cold::watch_heap(true);
             // The link stops here, before the table of the phases.
             if (opt.time_phases) {
                 stamp();

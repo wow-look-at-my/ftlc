@@ -583,7 +583,21 @@ class Lowerer {
         }
         diag_finish();
     }
-    static void report_one_undefined(Program& prog, Func* g, Func* user, const Vec<String>* units) {
+    // The functions with a body by name, and the names that a message can suggest.
+    struct DefinedNames {
+        UnorderedMap<u32, Vec<Func*>> by_name;
+        Vec<u32> names;
+        static bool suggested(const Func* f) { return f->loc.line && !f->dispatch_of(); }
+        explicit DefinedNames(const Program& prog) {
+            UnorderedSet<u32> seen;
+            for (Func* f : prog.funcs)
+                if (f->body && !f->runtime) {
+                    by_name[f->name].push_back(f);
+                    if (suggested(f) && seen.insert(f->name).second) names.push_back(f->name);
+                }
+        }
+    };
+    static void report_one_undefined(DefinedNames& defined, Func* g, Func* user, const Vec<String>* units) {
         if (diag_error_limit_reached()) return;
         String sig = Types::signature(g);
         StringView name = interner().name(g->name);
@@ -596,20 +610,19 @@ class Lowerer {
         auto dist = [&](const Func* f) {
             return std::abs(long(f->ty->params.size()) - long(g->ty->params.size()));
         };
-        for (Func* f : prog.funcs)
-            if (f != g && f->body && !f->runtime && f->name == g->name && (!best || dist(f) < dist(best)))
-                best = f;
+        if (auto it = defined.by_name.find(g->name); it != defined.by_name.end())
+            for (Func* f : it->second)
+                if (f != g && (!best || dist(f) < dist(best))) best = f;
         if (!best) {
             Suggester sg(name.data(), name.size());
-            for (Func* f : prog.funcs)
-                if (f->body && !f->runtime && f->loc.line && !f->dispatch_of()) {
-                    StringView n = interner().name(f->name);
-                    sg.consider(n.data(), n.size());
-                }
+            for (u32 n : defined.names) {
+                StringView s = interner().name(n);
+                sg.consider(s.data(), s.size());
+            }
             if (sg.found())
-                for (Func* f : prog.funcs)
-                    if (f->body && !f->runtime && f->loc.line && interner().name(f->name) == sg.best()) {
-                        best = f;
+                for (u32 n : defined.names)
+                    if (interner().name(n) == sg.best()) {
+                        best = *find_if(defined.by_name[n], &DefinedNames::suggested);
                         break;
                     }
         }
@@ -3410,7 +3423,8 @@ class Lowerer {
 Module lower(Program& prog, const LowerOptions& opts) { return Lowerer::run(prog, opts); }
 
 void report_undefined(Program& prog, const Vec<UndefinedUse>& undefined, const Vec<String>* units) {
-    for (const UndefinedUse& u : undefined) Lowerer::report_one_undefined(prog, u.fn, u.user, units);
+    Lowerer::DefinedNames defined(prog);
+    for (const UndefinedUse& u : undefined) Lowerer::report_one_undefined(defined, u.fn, u.user, units);
     diag_finish();
 }
 
