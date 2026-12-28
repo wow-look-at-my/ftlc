@@ -56,7 +56,7 @@ void Parser::finish_gates() {
             thr_gated_.clear();
             more = true;
         }
-        if (ld_used_ && !ld_gated_.empty()) {
+        if ((ld_used_ || partial_) && !ld_gated_.empty()) {
             for (Func* f : ld_gated_) lazy_queue_.push_back(f), f->gated = false;
             ld_gated_.clear();
             more = true;
@@ -69,7 +69,7 @@ void Parser::finish_gates() {
             for (Expr* e : thr_printfs_) *e = threads ? *e->b : *e->c;
             thr_printfs_.clear();
             thr_known_ = threads;
-            if (!ld_used_)
+            if (!ld_used_ && !partial_)
                 for (Stmt* s : ld_used_ifs_) empty_if(s);
             return;
         }

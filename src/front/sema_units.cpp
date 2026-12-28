@@ -14,7 +14,7 @@ namespace Ftl {
 namespace {
 
 static bool unit_local_text(StringView k) {
-    for (const char* mark : {"@!", "(anonymous", "(tu", "__lambda", "__anon"})
+    for (const char* mark : {"@!", "(anonymous", "(tu", "__lambda"})
         if (k.find(mark) != StringView::npos) return true;
     return false;
 }
@@ -75,7 +75,7 @@ UnitBind Parser::unit_bind(const Func* f) const {
     if (f->attrs & FnAttr::Weak) return UnitBind::Weak;
     if (f->user_def) return UnitBind::Strong;
     if (f->runtime || f->declared_inline || f->in_class || f->tmpl_inst || f->implicit || f->defaulted || f->constexpr_kind >= 2
-        || f->inline_out_of_class || f->inst_of || f->spec_declared || unit_names_.contains(const_cast<Func*>(f)))
+        || f->inline_out_of_class || f->inst_of || f->spec_declared || unit_inline_.contains(f) || unit_names_.contains(const_cast<Func*>(f)))
         return UnitBind::Weak;
     for (const Type* c = f->cls; c && c->is_struct(); c = c->sd->outer)
         if (c->sd->tmpl || c->sd->local_class) return UnitBind::Weak;
@@ -148,7 +148,7 @@ bool Parser::unit_owns_class(Type* c) {
     if (!inst && !unit_local_text(type_key(c)))
         for (Func* m : sd->methods.all())
             if (m->is_virtual && !m->is_pure && !m->implicit && !m->defaulted && !m->declared_inline && !m->in_class
-                && !m->inline_out_of_class && m->constexpr_kind < 2 && !m->runtime)
+                && !m->inline_out_of_class && !unit_inline_.contains(m) && m->constexpr_kind < 2 && !m->runtime)
                 return m->body != nullptr;
     return sd->has_objects;
 }
@@ -625,6 +625,15 @@ void Parser::unit_main() {
 }
 
 void Parser::unit_inits_done() {
+    do {
+        drain_lazy();
+        finish_gates();
+        unit_static_dtors();
+        UnorderedSet<const Func*> only(constraint_only_.begin(), constraint_only_.end());
+        for (; unit_ids_used_ < func_by_id_.size(); ++unit_ids_used_)
+            if (Func* f = func_by_id_[unit_ids_used_]; !constraint_ids_.contains(f) && !only.contains(f) && !f->on_placeholders) use(f);
+        if (exc_active_ && unit_exc_done_ < exc_types_.size()) unit_exc_arms();
+    } while (!lazy_queue_.empty() || unit_ids_used_ < func_by_id_.size() || unit_statics_done_ < unit_statics_.size());
     unit_split_init(global_init_, false);
     unit_split_init(tls_lazy_, true);
     if (global_init_) global_init_->body = nullptr, unit_names_[global_init_] = "open:global_init";
@@ -633,14 +642,6 @@ void Parser::unit_inits_done() {
         name_unit_var(tls_flag_, "C:__ftl_tls_inited", UnitBind::Weak);
     }
     if (static_seq_) name_unit_var(static_seq_, "C:__ftl_static_seq", UnitBind::Weak);
-    do {
-        drain_lazy();
-        unit_static_dtors();
-        UnorderedSet<const Func*> only(constraint_only_.begin(), constraint_only_.end());
-        for (; unit_ids_used_ < func_by_id_.size(); ++unit_ids_used_)
-            if (Func* f = func_by_id_[unit_ids_used_]; !constraint_ids_.contains(f) && !only.contains(f) && !f->on_placeholders) use(f);
-        if (exc_active_ && unit_exc_done_ < exc_types_.size()) unit_exc_arms();
-    } while (!lazy_queue_.empty() || unit_ids_used_ < func_by_id_.size() || unit_statics_done_ < unit_statics_.size());
     unit_final_facts();
 }
 

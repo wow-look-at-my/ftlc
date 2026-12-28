@@ -1486,6 +1486,8 @@ Type* Parser::struct_spec() {
         usize k = typedef_name_after(closer(pos_));
         if (k) key = interner().intern("typedef " + String(interner().name(toks_[k].sym))), td_anon = true;
     }
+    if (partial_ && anon && cxx() && in_runtime() && is(Tok::LBrace) && pos_ >= 2 && toks_[pos_ - 2].kind == Tok::KwTypedef)
+        if (usize k = typedef_name_after(closer(pos_))) anon_td_ = u64{pos_} << 32 | toks_[k].sym;
     u32 cxx_td_key = 0;
     if (anon && (cxx() || unit_langs_) && depth() == 0 && !nested_outer_ && class_body_depth_ == 0 && is(Tok::LBrace)
         && pos_ >= 2 && toks_[pos_ - 2].kind == Tok::KwTypedef && !in_runtime()) {
@@ -6333,6 +6335,8 @@ void Parser::top_level() {
             usize code = global_init_ ? global_init_->body->list().size() : 0;
             note_section(g, ds.from, pos_);
             static_member_definition(g, dloc);
+            if (partial_ && ds.is_inline)
+                if (auto it = unit_var_names_.find(g); it != unit_var_names_.end()) it->second.bind = UnitBind::Weak;
             if (attrs.init_prio && global_init_)
                 if (usize end = global_init_->body->list().size(); end > code) init_prio_code_.push_back({attrs.init_prio, code, end});
             pop_scope();

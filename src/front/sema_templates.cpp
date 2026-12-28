@@ -3127,7 +3127,10 @@ void Parser::type_key_to(Type* t, String& k) {
                 k += sd->key_text;
             }
             static const u32 anon_sym = interner().intern("__anon_struct");
-            if (t->sd->name == anon_sym) append_key_id(k, t->sd);
+            if (t->sd->name == anon_sym) {
+                if (partial_ && t->sd->linkage_name) k += "@{", k += interner().name(t->sd->linkage_name), k += "}";
+                else append_key_id(k, t->sd);
+            }
             return;
         case TypeKind::String: k += "string"; return;
         case TypeKind::Long:

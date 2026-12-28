@@ -3496,7 +3496,7 @@ class Parser {
     Vec<Pair<const Stmt*, const Var*>> unit_init_of_;
     UnorderedMap<const Stmt*, i32> unit_prio_of_;
     u32 unit_thunks_ = 0;
-    UnorderedSet<const Func*> unit_made_;
+    UnorderedSet<const Func*> unit_made_, unit_inline_;
     usize unit_exc_done_ = 0;
     Func* func_of_id(i64 id) const {
         u64 k = u64(id - first_func_id);

@@ -123,6 +123,11 @@ String unpack_bytes(StringView packed, usize size) {
     X(keeps_exc_flag) X(exc_always) X(loops) X(constant_p) X(naked_asm) X(cross_valid) X(float_selects) X(reg_ret)    \
     X(no_popcnt) X(has_call_hi) X(ret_bool) X(profiled) X(avx512_target) X(writes_other)
 
+// The machine code of an asm statement is a string of the module.
+bool is_code_text(const Inst& i) {
+    return i.op == Op::Syscall && (asm_kind(&i) == AsmOp::Blob || asm_kind(&i) == AsmOp::NakedBlob);
+}
+
 enum SymFlag : u8 { SymBind = 3, SymDefined = 4, SymWeakRef = 8, SymId = 16, SymTls = 32 };
 enum GlobalFlag : u8 { GlZero = 1, GlTls = 2, GlLazy = 4, GlReadonly = 8 };
 enum OpenFlag : u8 { OpSret = 1, OpAnyShape = 2, OpAnyCount = 4, OpData = 8, OpWide = 16 };
@@ -271,6 +276,7 @@ class Writer {
             if (i.op == Op::Call || i.op == Op::CallHi) o.num(sym(i.callee));
             else if (i.op == Op::FConst) o.raw(&i.fimm, 8);
             else o.sig(i.imm);
+            if (is_code_text(i)) mod_.string_used[usize(asm_arg(&i) & ~asm_blob_dual)] = true;
         }
         o.num(i.ops.size());
         for (const Inst* x : i.ops) {
@@ -319,7 +325,7 @@ class Writer {
         // A group with a local type belongs to this file only.
         String own;
         if (g.find("@!") != StringView::npos || g.find("(anonymous") != StringView::npos || g.find("__lambda") != StringView::npos
-            || g.find("__anon") != StringView::npos)
+            || g.find("(tu") != StringView::npos)
             own = String(g) + "\n" + unit_.salt, g = own;
         if (std::getenv("FTLC_UNIT_KEYS")) std::fprintf(stderr, "G %.*s\n", int(g.size()), g.data());
         Hash128 h = hash128(g);
@@ -785,7 +791,12 @@ class Merger {
         return true;
     }
 
-    i32 string(u32 unit, u64 k) {
+    i32 code_text(u32 unit, u64 k) {
+        string(unit, k, false);
+        m_.strings.push_back(String(strings_[usize(k)].first)), m_.string_used.push_back(false);
+        return i32(m_.strings.size()) - 1;
+    }
+    i32 string(u32 unit, u64 k, bool add = true) {
         if (strings_.empty() || open_unit_ != unit) {
             const String& s = stream(unit, 3);
             In in(s);
@@ -796,7 +807,7 @@ class Merger {
             }
         }
         auto& [text, index] = strings_[usize(k)];
-        if (index < 0) {
+        if (index < 0 && add) {
             auto [it, fresh] = string_at_.try_emplace(String(text), i32(m_.strings.size()));
             if (fresh) m_.strings.push_back(String(text)), m_.string_used.push_back(true);
             index = it->second;
@@ -952,6 +963,10 @@ class Merger {
                 i.imm = in.sig();
                 if (i.op == Op::GlobalAddr) i.imm = reach_var(u.var[usize(i.imm)], user);
                 else if (i.op == Op::StrAddr) i.imm = string(unit, u64(i.imm));
+                else if (is_code_text(i)) {
+                    i64 a = asm_arg(&i);
+                    i.imm = asm_imm(asm_kind(&i), code_text(unit, u64(a & ~asm_blob_dual)) | (a & asm_blob_dual));
+                }
                 else if (i.op == Op::Const && i.ty == Ty::I64)
                     if (u64 key; marked_id(unit, i.imm, key)) id_consts_.push_back({&i, key});
             }
