@@ -1219,10 +1219,16 @@ const Entry* Parser::lookup_table(u32 sym) const {
 
 // The text of a template sees the types that are declared before it.
 const Entry* Parser::earlier_type(const Vec<Entry>& st, u32 sym, const Entry* e) const {
-    if (e->seq <= seq_at(pos_)) return e;
+    u32 here = seq_at(pos_);
+    if (e->seq <= here) return e;
+    // A unit that reads the header again declares the same type again.
+    for (const Entry& x : st)
+        if (x.kind == EntryKind::Type && x.ns == e->ns && x.depth == 0 && !x.rt && !x.member && x.seq && x.seq <= here
+            && same_type_cv(static_cast<Type*>(x.p), static_cast<Type*>(e->p)))
+            return e;
     const Entry* other = lookup_ns(st, sym, nullptr, e);
     return other && other->kind == EntryKind::Type && other->depth == 0 && !other->rt && !other->member
-            && other->seq <= seq_at(pos_) ? other : e;
+            && other->seq <= here ? other : e;
 }
 
 [[gnu::noinline]] const Entry* Parser::lookup_global(const Vec<Entry>& st, u32 sym) const {
