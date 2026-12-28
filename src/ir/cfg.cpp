@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "ir/cfg.h"
+#include "support/coldstore.h"
+#include "support/parallel.h"
 
 namespace Ftl::IR {
 
@@ -399,23 +401,38 @@ struct PageList {
     BodyPage* first = nullptr;
     u32 n = 0;
 };
-thread_local PageList spare_pages[page_classes];
+// A move of all bodies to new memory starts a new round: a thread then forgets the pages that it knows.
+std::atomic<u32> page_round{0};
+struct ThreadPages {
+    PageList spare[page_classes];
+    Arena bodies{Arena::Pages};
+    Vec<Arena> parts;
+    u32 round = 0;
+};
+ThreadPages& thread_pages() {
+    thread_local ThreadPages t;
+    if (u32 now = page_round.load(std::memory_order_relaxed); t.round != now) [[unlikely]] {
+        for (PageList& l : t.spare) l = {};
+        t.bodies.forget(), t.parts.clear(), t.round = now;
+    }
+    return t;
+}
 Mutex shared_pages_mu;
 Vec<BodyPage*> shared_pages[page_classes];
 
-BodyPage* take_page(u32 cls) {
+BodyPage* take_page(u32 cls, Arena* into = nullptr) {
+    ThreadPages& own = thread_pages();
     void* p = nullptr;
 #ifndef FTLC_ASAN_ARENA
-    PageList& l = spare_pages[cls];
-    if (!l.first) {
+    PageList& l = own.spare[cls];
+    if (!l.first && !into) {
         Guard lock(shared_pages_mu);
         if (!shared_pages[cls].empty()) l.first = take_back(shared_pages[cls]);
     }
-    if (l.first) p = l.first, l.first = l.first->next, l.n -= l.n != 0;
+    if (l.first && !into) p = l.first, l.first = l.first->next, l.n -= l.n != 0;
 #endif
     u32 n = page_slots[cls];
-    thread_local Arena bodies(Arena::Bodies);
-    if (!p) p = bodies.alloc(usize{n} * BodyPage::slot_size, alignof(BodyPage));
+    if (!p) p = (into ? *into : own.bodies).alloc(usize{n} * BodyPage::slot_size, alignof(BodyPage));
     auto* g = new (p) BodyPage;
     g->slots = n;
     g->free = (n == 64 ? ~u64{0} : (u64{1} << n) - 1) & ~u64{1};
@@ -427,7 +444,7 @@ void give_page(BodyPage* p) {
 #else
     // Another thread can need the pages that this one frees: a full list moves to the shared pool.
     constexpr u32 keep = 256;
-    PageList& l = spare_pages[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
+    PageList& l = thread_pages().spare[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
     Vec<BodyPage*>& shared = shared_pages[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
     p->next = l.first, l.first = p;
     if (++l.n < keep) return;
@@ -481,6 +498,109 @@ BodyPage* BodyPages::block_page() {
     return block_at = p ? p : add_page();
 }
 
+#if !defined(FTL_CHECKED) && !defined(FTLC_ASAN_ARENA)
+namespace {
+// The old copy of a moved item holds the address of the new one.
+struct BodyMove {
+    Function& f;
+    Arena* into;
+    u32 want = 0;
+    Vec<Inst*> insts;
+    Vec<Block*> blocks;
+    void* room(u32 slots) {
+        BodyPages& to = f.pages;
+        if (!to.last || !(slots == 1 ? to.last->free : BodyPages::block_room(to.last))) {
+            BodyPage* p = take_page(want >= 32 ? 2 : want >= 16 ? 1 : 0, into);
+            (to.last ? to.last->next : to.first) = p;
+            to.last = p, ++to.count;
+        }
+        want -= slots;
+        return slots == 1 ? to.last->take_inst() : to.last->take_block();
+    }
+    Inst* at(Inst* o) {
+        if (!o) return o;
+        if (o->mark) return reinterpret_cast<Inst*>(o->block);
+        Inst* n = new (room(1)) Inst(std::move(*o));
+        o->mark = true, o->block = reinterpret_cast<Block*>(n);
+        insts.push_back(n);
+        return n;
+    }
+    Block* at(Block* o) {
+        if (!o) return o;
+        if (o->mark) return reinterpret_cast<Block*>(o->fn);
+        auto* n = static_cast<Block*>(room(BodyPage::block_slots));
+        std::memcpy(static_cast<void*>(n), o, sizeof(Block));
+        n->succs.moved_from(o->succs), n->preds.moved_from(o->preds), n->dom_children.moved_from(o->dom_children);
+        o->mark = true, o->fn = reinterpret_cast<Function*>(n);
+        blocks.push_back(n);
+        return n;
+    }
+    template <class L>
+    void each(L& l) {
+        for (auto& x : l) x = at(x);
+    }
+};
+}
+#endif
+
+void move_body(Function& f, Arena* into) {
+#if defined(FTL_CHECKED) || defined(FTLC_ASAN_ARENA)
+    static_cast<void>(f), static_cast<void>(into);
+#else
+    BodyPages old = std::exchange(f.pages, BodyPages{});
+    BodyMove mv{f, into, 0, {}, {}};
+    for (const BodyPage* p = old.first; p; p = p->next) mv.want += p->slots - u32(std::popcount(p->free)) - 1;
+    usize i = 0;
+    auto patch_insts = [&] {
+        for (; i < mv.insts.size(); ++i) {
+            Inst* x = mv.insts[i];
+            x->block = mv.at(x->block);
+            mv.each(x->ops);
+        }
+    };
+    // The code of a block follows it.
+    for (Block*& b : f.blocks) {
+        b = mv.at(b);
+        mv.each(b->insts);
+    }
+    mv.each(f.cross_users);
+    for (DebugVar& v : f.debug_vars) v.slot = mv.at(const_cast<Inst*>(v.slot));
+    for (auto& [b, x] : f.global_uses.loads) b = mv.at(b), x = mv.at(x);
+    patch_insts();
+    for (usize k = 0; k < mv.blocks.size(); ++k) {
+        Block* b = mv.blocks[k];
+        if (k >= f.blocks.size()) mv.each(b->insts);
+        mv.each(b->succs.moving()), mv.each(b->preds.moving()), mv.each(b->dom_children);
+        b->idom = mv.at(b->idom);
+        patch_insts();
+    }
+    for (BodyPage *p = old.first, *next; p; p = next) {
+        next = p->next;
+        free_slots(p, [](auto* x) { return !x->mark; });
+        if (!into) give_page(p);
+    }
+#endif
+}
+
+// Moves the bodies to new memory, in which those of one part are neighbours, and frees all other pages.
+void move_bodies(const Vec<Function*>& funcs, const Vec<u32>& part, u32 parts) {
+#if defined(FTL_CHECKED) || defined(FTLC_ASAN_ARENA)
+    static_cast<void>(funcs), static_cast<void>(part), static_cast<void>(parts);
+#else
+    Vec<void*> old = take_page_chunks();
+    for (Vec<BodyPage*>& l : shared_pages) l.clear();
+    ++page_round;
+    u64 work = 0;
+    for (const Function* f : funcs) work += u64{f->pages.count} * 64;
+    Vec<u32> order = Cold::address_order(funcs.size(), [&](usize k) { return funcs[k]->pages.first; });
+    parallel_for(order, work * work_ns, [&](u32 k) {
+        Vec<Arena>& to = thread_pages().parts;
+        while (to.size() < parts) to.push_back(Arena(Arena::Pages));
+        move_body(*funcs[k], &to[part[k]]);
+    });
+    for (void* m : old) release_arena_chunk(m, arena_chunk_size);
+#endif
+}
 void sweep_body(Function& f) {
     Scratch<Vec<Inst*>> insts;
     Scratch<Vec<Block*>> blocks;

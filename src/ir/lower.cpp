@@ -367,6 +367,7 @@ class Lowerer {
         mod.strings = std::move(*prog.strings);
         mod.string_used.assign(mod.strings.size(), false);
         mod.global_uses_ready = true;
+        mod.large = prog.funcs.size() > large_program;
         for (usize k = 0; k < prog.globals.size(); ++k) prog.globals[k]->id = i32(k);
         for (Var* v : prog.global_aliases) {
             Var* t = v->alias;
@@ -418,7 +419,7 @@ class Lowerer {
             if (prog.main) l.func_of(prog.main);
             for (Func* r : prog.roots) l.func_of(r);
         }
-        const bool early_clean = prog.funcs.size() > large_program && opts.lifetime_marks && !opts.debug && !prog.ubsan;
+        const bool early_clean = mod.large && opts.lifetime_marks && !opts.debug && !prog.ubsan;
         for (usize done = 0; done < sh.created.size();) {
             Vec<Func*> wave(sh.created.begin() + done, sh.created.end());
             Vec<LoweredRefs*> out;

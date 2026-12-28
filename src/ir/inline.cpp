@@ -1522,6 +1522,12 @@ u8 scan_calls(const Function& f, Vec<Function*>& callees, u8& vector_insts) {
 }
 
 static void mark_reachable(Module& m, const Vec<Vec<Function*>>& callees, const FuncPositions* known_pos = nullptr);
+static bool is_root(const Module& m, const Function* f) {
+    return f == m.main || f->name == "__ftl_exit"
+        || (!target_start_hook.empty() && f->name == target_start_hook)
+        || (stack_protector && (f->name == "__stack_chk_fail" || f->name == "__ftl_ssp_init"))
+        || (!m.main && !f->is_runtime && !(f->attrs & FnAttr::Internal));
+}
 void inline_call_sites(Function& f, const Vec<Inst*>& calls) {
     Inliner inl(f);
     for (Inst* c : calls) inl.inline_call(c);
@@ -1618,12 +1624,22 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (z) any_zmm.store(true, std::memory_order_relaxed);
         return vec;
     };
+    // The functions of a large program do not fit in memory at the same time. A section holds callees and then callers, in
+    // the order of the call graph, and its bodies are neighbours. A pass finishes one section before it starts the next.
+    const bool by_section = m.large && !vector_only;
+    constexpr usize section_insts = usize{1} << (large_program ? 21 : 12);
+    Vec<u32> body_size;
     Vec<u8> vector_insts;
     if (scan) {
         vector_insts = std::move(scan->vector_insts);
     } else {
+        if (by_section) body_size.assign(m.funcs.size(), 0);
         vector_insts.assign(m.funcs.size(), 0);
-        for_each_function(m, m.funcs, [&](Function& f, usize k) { vector_insts[k] = has_vector_insts(&f); });
+        for_each_function(m, m.funcs, [&](Function& f, usize k) {
+            vector_insts[k] = has_vector_insts(&f);
+            if (!by_section) return;
+            for (const Block* b : f.blocks) body_size[k] += u32(b->insts.size());
+        });
     }
     UnorderedSet<const Function*> forced_set;
     Atomic<bool> vector_inlined = false;
@@ -1663,7 +1679,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (!program_vectors && forced_set.empty()) return false;
     }
     auto forced = [&](const Function* g) { return forced_set.contains(g); };
-    CallLists calls = scan ? CallLists(m, std::move(scan->callees)) : CallLists(m, vector_only);
+    CallLists calls = scan ? CallLists(m, std::move(scan->callees)) : CallLists(m, vector_only || by_section);
     Vec<u8> keep;
     if (vector_only) {
         usize nf = m.funcs.size();
@@ -1729,6 +1745,20 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             if (!scanned[id(f)] && has_vector_insts(f))
                 (f->is_runtime && !f->declared_inline ? runtime_vector : intrinsic)[id(f)] = 1;
         }
+    Vec<usize> section_end;
+    if (by_section) {
+        Vec<u32> part;
+        usize insts = 0;
+        for (usize s = 0; s < sccs.size(); ++s) {
+            for (const Function* f : sccs[s]) {
+                part.push_back(u32(section_end.size()));
+                if (u32 p = calls.position(f); p != ~u32{0}) insts += body_size[p];
+            }
+            if (insts < section_insts && s + 1 < sccs.size()) continue;
+            section_end.push_back(s + 1), insts = 0;
+        }
+        move_bodies(all, part, u32(section_end.size()));
+    } else section_end.push_back(sccs.size());
     auto vector_code = [&](Function* g, bool loop) {
         usize k = id(g);
         return intrinsic[k] || (!vector_only && loop && runtime_vector[k]);
@@ -2532,57 +2562,11 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (!vector_only)
             for (Function* f : scc) compute_float_leaf(f);
     };
-    Vec<Vec<u32>> waves(levels);
-    for (usize s = 0; s < sccs.size(); ++s) waves[level[s]].push_back(u32(s));
-    for (Vec<u32>& wave : waves) {
-        u64 work = 0;
-        Vec<u32> order = largest_first(
-            wave.size(),
-            [&](usize k) {
-                u64 w = 0;
-                if (Cold::active()) return u64{sccs[wave[k]][0]->pages.count} * 64;
-                for (Function* f : sccs[wave[k]]) {
-                    for (const Block* b : f->blocks) w += b->insts.size();
-                    for (u32 g : callee_ids[id(f)]) w += min(size_of[g], hinted_limit);
-                }
-                return w;
-            },
-            work
-        );
-        if (Cold::active())
-            order = Cold::address_order(wave.size(), [&](usize k) { return sccs[wave[k]][0]->pages.first; });
-        for (u32& k : order) k = wave[k];
-        usize tasks = 0;
-        for (u32 s : wave)
-            if (sccs[s].size() > 1) tasks += sccs[s].size();
-        parallel_for_with_tasks(order, work * work_ns, tasks, process);
-        for (u32 s : wave) {
-            for (auto [k, d] : site_delta[s]) call_sites[k] = u32(i64(call_sites[k]) + d);
-            site_delta[s] = {};
-            for (u32 k : dead_delta[s]) ++dead_sites[k];
-            dead_delta[s] = {};
-        }
-    }
-    bool any = any_of(scc_changed, [](u8 c) { return c != 0; });
-    if (vector_only && !any) return false;
     Vec<Vec<Inst*>> guard_calls(vector_only ? 0 : m.funcs.size());
     Vec<Vec<Function*>> callees(m.funcs.size());
     Vec<u8> may_guard(guard_calls.size(), 0);
     auto guarded = [&](usize k) { return !guard_calls[k].empty() && guard_calls[k].size() <= 8; };
-    Vec<u8> changed_at;
-    if (vector_only) {
-        changed_at.assign(m.funcs.size(), 0);
-        for (usize s = 0; s < sccs.size(); ++s)
-            if (scc_changed[s])
-                for (Function* f : sccs[s])
-                    if (u32 p = calls.position(f); p < changed_at.size()) changed_at[p] = 1;
-                    else changed_at.clear();
-    }
-    for_each_function(m, m.funcs, [&](Function& f, usize k) {
-        if (!changed_at.empty() && !changed_at[k] && calls.position(&f) == k) {
-            callees[k] = std::move(calls.every_listed(k));
-            return;
-        }
+    auto collect = [&](Function& f, usize k) {
         for (Inst* i : insts_of(f))
             if (i->op == Op::Call) {
                 callees[k].push_back(i->callee);
@@ -2597,6 +2581,106 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 may_guard[k] = 1;
                 break;
             }
+    };
+    // How many calls a function has. A callee whose last caller has its own copy now is dead: its memory serves the next
+    // sections. A cycle of dead functions stays until the end.
+    Vec<u32> refs(by_section ? m.funcs.size() : 0, 0);
+    auto refer = [&](const Function* g, const Function* f, i32 by, Vec<u32>* gone) {
+        u32 p = g == f ? ~u32{0} : calls.position(g);
+        if (p != ~u32{0} && (refs[p] += u32(by)) == 0 && gone) gone->push_back(p);
+    };
+    if (by_section) {
+        for (usize k = 0; k < m.funcs.size(); ++k) {
+            const Function* f = m.funcs[k];
+            if (is_root(m, f)) ++refs[k];
+            for (const Function* g : f->fnptr_table) refer(g, nullptr, 1, nullptr);
+            for (const Function* g : calls.every_listed(k)) refer(g, f, 1, nullptr);
+        }
+        for (const auto& [f, name] : m.host_exports) refer(f, nullptr, 1, nullptr);
+        if (m.asm_fixes)
+            for (const auto& [f, fixes] : *m.asm_fixes)
+                for (const AsmFix& x : fixes)
+                    if (x.fn) refer(x.fn, nullptr, 1, nullptr);
+    }
+    Vec<u8> finished(refs.size(), 0);
+    auto release_dead = [&](usize from, usize to) {
+        Vec<Function*> ready, dead;
+        for (usize s = from; s < to; ++s)
+            for (Function* f : sccs[s])
+                if (calls.position(f) != ~u32{0}) ready.push_back(f);
+        for_each_function(m, ready, [&](Function& f) { collect(f, calls.position(&f)); });
+        Vec<u32> gone;
+        for (const Function* f : ready) {
+            u32 k = calls.position(f);
+            for (const Function* g : callees[k]) refer(g, f, 1, nullptr);
+            for (const Function* g : std::exchange(calls.every_listed(k), {})) refer(g, f, -1, &gone);
+            finished[k] = 1;
+            if (!refs[k]) gone.push_back(k);
+        }
+        while (!gone.empty()) {
+            u32 k = take_back(gone);
+            Function* f = m.funcs[k];
+            // A later pass can add a call of a runtime function.
+            if (refs[k] || !finished[k] || f->is_runtime) continue;
+            dead.push_back(f), guard_calls[k] = {}, f->late_size = 0;
+            for (const Function* g : std::exchange(callees[k], {})) refer(g, f, -1, &gone);
+        }
+        sort(dead), dead.erase(std::unique(dead.begin(), dead.end()), dead.end());
+        for_each_function(m, dead, [](Function& f) { release_body(f); });
+    };
+    for (usize part = 0, first = 0; part < section_end.size(); first = section_end[part++]) {
+        Vec<Vec<u32>> waves(levels);
+        for (usize s = first; s < section_end[part]; ++s) waves[level[s]].push_back(u32(s));
+        for (Vec<u32>& wave : waves) {
+            if (wave.empty()) continue;
+            u64 work = 0;
+            Vec<u32> order = largest_first(
+                wave.size(),
+                [&](usize k) {
+                    u64 w = 0;
+                    if (Cold::active()) return u64{sccs[wave[k]][0]->pages.count} * 64;
+                    for (Function* f : sccs[wave[k]]) {
+                        for (const Block* b : f->blocks) w += b->insts.size();
+                        for (u32 g : callee_ids[id(f)]) w += min(size_of[g], hinted_limit);
+                    }
+                    return w;
+                },
+                work
+            );
+            if (Cold::active())
+                order = Cold::address_order(wave.size(), [&](usize k) { return sccs[wave[k]][0]->pages.first; });
+            for (u32& k : order) k = wave[k];
+            usize tasks = 0;
+            for (u32 s : wave)
+                if (sccs[s].size() > 1) tasks += sccs[s].size();
+            parallel_for_with_tasks(order, work * work_ns, tasks, process);
+            for (u32 s : wave) {
+                for (auto [k, d] : site_delta[s]) call_sites[k] = u32(i64(call_sites[k]) + d);
+                site_delta[s] = {};
+                for (u32 k : dead_delta[s]) ++dead_sites[k];
+                dead_delta[s] = {};
+            }
+        }
+        if (by_section) release_dead(first, section_end[part]);
+    }
+    bool any = any_of(scc_changed, [](u8 c) { return c != 0; });
+    if (vector_only && !any) return false;
+    Vec<u8> changed_at;
+    if (vector_only) {
+        changed_at.assign(m.funcs.size(), 0);
+        for (usize s = 0; s < sccs.size(); ++s)
+            if (scc_changed[s])
+                for (Function* f : sccs[s])
+                    if (u32 p = calls.position(f); p < changed_at.size()) changed_at[p] = 1;
+                    else changed_at.clear();
+    }
+    any |= by_section;
+    if (!by_section) for_each_function(m, m.funcs, [&](Function& f, usize k) {
+        if (!changed_at.empty() && !changed_at[k] && calls.position(&f) == k) {
+            callees[k] = std::move(calls.every_listed(k));
+            return;
+        }
+        collect(f, k);
     });
     UnorderedSet<const Function*> changed_here;
     UnorderedMap<const Function*, usize> last_read;
@@ -2731,10 +2815,7 @@ static void mark_reachable(Module& m, const Vec<Vec<Function*>>& callees, const 
     const FuncPositions& pos = known_pos ? *known_pos : own;
     Vec<Function*> work;
     for (Function* f : m.funcs) {
-        f->reachable = f == m.main || f->name == "__ftl_exit"
-            || (!target_start_hook.empty() && f->name == target_start_hook)
-            || (stack_protector && (f->name == "__stack_chk_fail" || f->name == "__ftl_ssp_init"))
-            || (!m.main && !f->is_runtime && !(f->attrs & FnAttr::Internal));
+        f->reachable = is_root(m, f);
         if (f->reachable) work.push_back(f);
     }
     auto visit = [&](Function* g) {

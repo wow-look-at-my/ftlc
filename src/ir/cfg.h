@@ -215,6 +215,9 @@ void compact_ids(Function& f);
 void release_body(Function& f);
 // Frees the instructions and blocks that nothing in 'f' refers to. No caller can hold a pointer to one of them.
 void sweep_body(Function& f);
+// Copies the body to pages of the right size, in the arena or in free pages.
+void move_body(Function& f, Arena* into = nullptr);
+void move_bodies(const Vec<Function*>& funcs, const Vec<u32>& part, u32 parts);
 void compute_loop_depth(Function& f);
 
 void compute_block_freq(Function& f);

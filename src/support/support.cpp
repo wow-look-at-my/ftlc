@@ -23,7 +23,7 @@ thread_local Arena thread_arena;
 Arena& arena() { return thread_arena; }
 static std::atomic<u32> node_round{0};
 static Mutex node_chunks_mu;
-static Vec<void*> node_chunks;
+static Vec<void*> node_chunks, page_chunks;
 static NodeSpan* node_spans = nullptr;
 NodeArena& node_arena() {
     thread_local NodeArena a;
@@ -38,6 +38,10 @@ NodeSpan* NodeArena::add_span(usize item, u32 last_size, void (*destroy)(NodeSpa
     Guard lock(node_chunks_mu);
     s->next = node_spans, node_spans = s;
     return s;
+}
+Vec<void*> take_page_chunks() {
+    Guard lock(node_chunks_mu);
+    return std::exchange(page_chunks, {});
 }
 void release_nodes(bool owned) {
     Guard lock(node_chunks_mu);
@@ -73,9 +77,9 @@ void* Arena::new_chunk() {
     void* m = new_arena_chunk();
     if (use_ != Plain) Cold::add(m, use_ == Nodes ? Cold::Kind::Nodes : Cold::Kind::Ir);
     else plain_chunk(m);
-    if (use_ == Nodes) {
+    if (use_ == Nodes || use_ == Pages) {
         Guard lock(node_chunks_mu);
-        node_chunks.push_back(m);
+        (use_ == Nodes ? node_chunks : page_chunks).push_back(m);
     }
     return m;
 }

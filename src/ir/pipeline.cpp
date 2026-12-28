@@ -204,6 +204,7 @@ void clean_lowered(Function& f, usize globals) {
     promote_allocas(f);
     simplify_rounds(f, 8, true);
     sweep_body(f);
+    move_body(f);
     if (uses) f.global_uses = scan_global_uses(f, globals);
 }
 
