@@ -528,6 +528,7 @@ static bool lex_chunked(
             Token t = placed(c, t0, dl, ds);
             std::memcpy(static_cast<void*>(d++), &t, sizeof(Token));
         }
+        Vec<Token>().swap(c.toks);
         for (usize k = 0; k < c.lr.strings.size(); ++k) out.strings[c.str_at + k] = std::move(c.lr.strings[k]);
     });
     if (redo == ~usize{0}) return true;
