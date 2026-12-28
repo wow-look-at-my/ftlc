@@ -28,6 +28,7 @@ bool Parser::in_body_of(const Func* f) const {
 
 Func* Parser::tls_lazy_func(SrcLoc loc) {
     if (tls_lazy_) return tls_lazy_;
+    AstInto nodes(ast_arena);
     tls_flag_ = new_var(interner().intern("__ftl_tls_inited"), int_type);
     tls_flag_->global = true;
     tls_flag_->tls = true;

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "ir/lower.h"
+#include "front/body_pack.h"
 
 #include "front/unsupported.h"
 #include "ir/alias.h"
@@ -425,7 +426,7 @@ class Lowerer {
             u64 work = 0;
             Vec<u32> order =
                 largest_first(wave.size(), [&](usize k) { return (16 + 8 * wave[k]->locals.size()) * work_ns; }, work);
-            if (Cold::active()) order = Cold::address_order(wave.size(), [&](usize k) { return wave[k]->body; });
+            if (Cold::active()) order = Cold::address_order(wave.size(), [&](usize k) { return wave[k]->body.bytes(); });
             u64 min_work = small_unit_rule(work) ? 0 : min_parallel_work();
             usize helpers = work >= min_work ? usize(jobs()) : 0;
             u64 threads_work = max<u64>(work, helpers * (min_work / 2 + work_ns));
@@ -1152,7 +1153,8 @@ class Lowerer {
             alloca_mark->callee = func_of(prog_.alloca_mark);
         }
         dbg_body_ = dbg_;
-        stmt(src->body);
+        BodyView body(src->body);
+        stmt(body.get());
         const Pair<i64, SrcLoc>* missing = nullptr;
         for (const Pair<i64, SrcLoc>& u : label_uses_)
             if (!labels_defined_.contains(u.first)

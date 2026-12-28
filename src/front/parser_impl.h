@@ -4,6 +4,7 @@
 #pragma once
 
 #include "arch/x64/att_asm.h"
+#include "front/body_pack.h"
 #include "front/hooks.h"
 #include "support/coldstore.h"
 #include "front/conversion_sequence.h"
@@ -5926,6 +5927,7 @@ class Parser {
     // A body that stays unpacked keeps its nodes out of the arena that a unit frees.
     static AstArena& body_arena(const Func* f) { return f->runtime || f->dispatcher || f->fp_thunk ? ast_arena : body_ast; }
     void pack_bodies();
+    usize kept_nodes_[4] = {};
     Stmt* function_block(u32 fn_depth);
     struct OuterBody {
         Var *nrvo_var, *nrvo_flag;

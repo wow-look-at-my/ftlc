@@ -8,10 +8,14 @@ namespace Ftl {
 // Tables of the front end can name nodes of a body that ends with the unit.
 void Parser::pack_bodies() {
     BodyKeep keep;
-    for (const Func* f : {global_init_, tls_lazy_})
-        if (f && f->body) keep.stmts.push_back(f->body);
-    for (const auto& [g, e] : constinit_later_) keep.exprs.push_back(e);
-    for (const ConstexprDyn& d : constexpr_dyn_) keep.exprs.push_back(d.init);
+    // These lists only grow. The nodes that they got in earlier units stay already.
+    auto grown = [&](usize list, usize size, auto&& add) {
+        for (usize& k = kept_nodes_[list]; k < size; ++k) add(k);
+    };
+    for (usize k = 0; const Func* f : {global_init_, tls_lazy_})
+        if (++k; f) grown(k - 1, f->body->list().size(), [&](usize i) { keep.stmts.push_back(f->body->list()[i]); });
+    grown(2, constinit_later_.size(), [&](usize i) { keep.exprs.push_back(constinit_later_[i].second); });
+    grown(3, constexpr_dyn_.size(), [&](usize i) { keep.exprs.push_back(constexpr_dyn_[i].init); });
     for (const auto* list : {&noproto_calls_, &thr_printfs_}) keep.exprs.insert(keep.exprs.end(), list->begin(), list->end());
     for (const auto* list : {&ld_used_ifs_, &thr_used_ifs_}) keep.stmts.insert(keep.stmts.end(), list->begin(), list->end());
     for (const WrIf& w : wr_ifs_) keep.stmts.push_back(w.s);

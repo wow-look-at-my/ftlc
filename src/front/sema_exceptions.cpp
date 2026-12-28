@@ -651,7 +651,18 @@ void Parser::finish_exceptions() {
     Vec<Pair<u32, Vec<TryCalls>>> tries;
     auto collect = [&](u32 i, const ThrowFilter& filter) {
         Vec<TryCalls> t;
-        collect_calls(graph[i].first->body, graph[i].second, filter, has_coro_ ? nullptr : &t);
+        FuncBody& b = graph[i].first->body;
+        usize changed = rewritten.size();
+        {
+            BodyView view(b);
+            collect_calls(view.get(), graph[i].second, filter, has_coro_ ? nullptr : &t);
+        }
+        // The filter changes nodes, and a view does not keep them.
+        if (rewritten.size() > changed && b.packed()) {
+            rewritten.resize(changed);
+            graph[i].second.clear(), t.clear();
+            collect_calls(b, graph[i].second, filter, has_coro_ ? nullptr : &t);
+        }
         if (!t.empty()) tries.push_back({i, std::move(t)});
     };
     for (Func* f : prog_.funcs)

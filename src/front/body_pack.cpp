@@ -16,7 +16,7 @@ Union union_of(StmtKind k) {
     switch (k) {
         case StmtKind::If: return Union::Stmt;
         case StmtKind::For: case StmtKind::Try: return Union::Expr;
-        case StmtKind::Decl: return Union::Var;
+        case StmtKind::Decl: case StmtKind::Expr: return Union::Var;
         case StmtKind::Case: case StmtKind::Goto: case StmtKind::Label: return Union::Number;
         default: return Union::None;
     }
@@ -123,10 +123,12 @@ class Packer {
     void stmt(const Stmt* s) {
         if (!node(s)) return;
         Union u = union_of(s->kind);
-        if ((u == Union::None && s->case_value) || (s->items && !Stmt::has_list(s->kind))) ok_ = false;
+        // A statement that became empty can still hold its old parts.
+        bool part = s->case_value && s->kind != StmtKind::Empty;
+        if ((u == Union::None && part) || (s->items && !Stmt::has_list(s->kind))) ok_ = false;
         u16 bits = u16((s->is_default ? SDefault : 0) | (s->likely ? SLikely : 0) | (s->unroll ? SUnroll : 0)
                        | (s->expr ? SExpr : 0) | (s->init ? SInit : 0) | (s->body ? SBody : 0)
-                       | (s->case_value ? SUnion : 0) | (s->items ? SItems : 0) | (moved(s->loc) ? SLoc : 0));
+                       | (part ? SUnion : 0) | (s->items ? SItems : 0) | (moved(s->loc) ? SLoc : 0));
         out_.push_back(u8(s->kind)), num(bits);
         if (bits & SLikely) out_.push_back(u8(s->likely));
         if (bits & SUnroll) out_.push_back(s->unroll);
@@ -302,8 +304,12 @@ void drop_pages(uptr at, usize bytes) {
 #endif
 }
 
-void free_body_arena(LivePages& live) {
-    auto is_live = [&](const void* p) { u8* f = live.flag(uptr(p)); return f && (f[0] || f[(uptr(p) % page + sizeof(Vec<Expr*>) - 1) / page]); };
+// Without 'all' some live nodes are unknown, and every page stays.
+void free_body_arena(LivePages& live, bool all) {
+    auto is_live = [&](const void* p) {
+        const u8* f = live.flag(uptr(p));
+        return !all || f[0] || f[(uptr(p) % page + sizeof(Vec<Expr*>) - 1) / page];
+    };
     for (void* v : body_ast.lists) {
         if (is_live(v)) ast_arena.lists.push_back(v);
         else static_cast<Vec<Expr*>*>(v)->~Vec<Expr*>();
@@ -313,9 +319,9 @@ void free_body_arena(LivePages& live) {
         bool any = false;
         for (uptr at = uptr(m), end = uptr(m) + n / page * page; at < end;) {
             uptr from = at;
-            while (at < end && !*live.flag(at)) at += page;
+            while (at < end && all && !*live.flag(at)) at += page;
             if (at > from && n == arena_chunk_size) drop_pages(from, at - from);
-            while (at < end && *live.flag(at)) at += page, any = true;
+            while (at < end && (!all || *live.flag(at))) at += page, any = true;
         }
         ast_arena.chunks.push_back({m, n});
         if (any && n == arena_chunk_size) Cold::add(m, Cold::Phase::Front);
@@ -341,7 +347,7 @@ void FuncBody::unpack() const {
 }
 
 void pack_unit_bodies(const BodyKeep& keep) {
-    static Packer pk;
+    static Packer pk, again;
     LivePages live;
     bool all = true;
     UnorderedSet<const void*> kept;
@@ -364,15 +370,11 @@ void pack_unit_bodies(const BodyKeep& keep) {
         const Vec<u8>& bytes = pk.bytes();
         auto* at = static_cast<u8*>(packed_bodies.alloc(bytes.size(), 2));
         std::memcpy(at, bytes.data(), bytes.size());
-        if (debug_env().verify_memo) [[unlikely]] {
-            static Packer again;
-            AstArena own;
-            const Stmt* s = Unpacker(at, own).stmt();
-            if (!again.run(s) || again.bytes() != bytes) fatal("internal error: a packed body changed");
-        }
         b->set_packed(at);
+        if (debug_env().verify_memo)
+            if (BodyView copy(*b); !again.run(copy.get()) || again.bytes() != bytes) fatal("internal error: a packed body changed");
     }
-    if (all) free_body_arena(live);
+    free_body_arena(live, all);
 }
 
 BodyView::BodyView(const FuncBody& b) : body_(b.packed() ? nullptr : b.nodes()) {
