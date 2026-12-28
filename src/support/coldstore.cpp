@@ -175,11 +175,11 @@ void unpack(const u8* in, uptr at, u64* words) {
 #include <unistd.h>
 
 #if defined(__FTLC__)
-// FTLC's own allocator: the owner of each 4 MiB of its heap chunks, and the reservations of large vectors.
+// FTLC's own allocator: its heap chunks, and the reservations of large vectors.
 extern "C" {
-__attribute__((weak)) void** __ftl_owner_map[8192];
-__attribute__((weak)) char* __ftl_reserved[256];
-__attribute__((weak)) void (*__ftl_reserved_gone)(void*, long);
+extern __attribute__((weak)) long __ftl_chunk_log[4096];
+extern __attribute__((weak)) char* __ftl_reserved[256];
+extern __attribute__((weak)) void (*__ftl_reserved_gone)(void*, long);
 __attribute__((weak)) void __ftl_heap_retire(void);
 }
 #endif
@@ -544,13 +544,13 @@ bool enroll(uptr base, Phase phase, const u8* state) {
 // each piece until f returns false.
 void each_heap_piece(auto f) {
 #if defined(__FTLC__)
-    if (!&__ftl_owner_map) return;
+    if (!&__ftl_chunk_log) return;
     constexpr usize piece = usize{4} << 20;
-    for (usize top = 0; top < 8192; ++top)
-        if (void** owner = __atomic_load_n(&__ftl_owner_map[top], __ATOMIC_ACQUIRE))
-            for (usize k = 0; k < 4096; ++k)
-                for (usize at = 0; owner[k] && at < piece; at += arena_chunk_size)
-                    if (!f((uptr(top) << 34 | uptr(k) * piece) + at)) return;
+    for (long& chunk : __ftl_chunk_log) {
+        uptr at = uptr(__atomic_load_n(&chunk, __ATOMIC_ACQUIRE)), end = (at & ~(piece - 1)) + (at & (piece - 1)) * piece;
+        for (at &= ~(piece - 1); at < end; at += arena_chunk_size)
+            if (!f(at)) return;
+    }
 #else
     static_cast<void>(f);
 #endif

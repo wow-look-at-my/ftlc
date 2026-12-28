@@ -194,6 +194,9 @@ struct __ftl_owner {
   int dead;
 };
 struct __ftl_owner** __ftl_owner_map[8192];
+// The heap chunks: the address and, in its low bits, the size in units of 4 MiB.
+long __ftl_chunk_log[4096];
+int __ftl_chunks_logged;
 // Where each reservation of a large vector starts, and what to call before one goes away.
 char* __ftl_reserved[256];
 void (*__ftl_reserved_gone)(void* p, long n);
@@ -337,6 +340,10 @@ char* __ftl_new_chunk(long* size) {
   if (!a) {
     *size = 4194304;
     a = __ftl_mmap_aligned(4194304, 4194304, 34);
+  }
+  if (a) {
+    int k = __FTL_XADD4(&__ftl_chunks_logged, 1);
+    if (k < 4096) __ftl_chunk_log[k] = (long)a + (*size >> 22);
   }
   if (__builtin_ftl_threads_used() && a) __ftl_own(a, *size);
   return a;
