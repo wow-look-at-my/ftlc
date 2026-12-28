@@ -602,7 +602,7 @@ class Lowerer {
         if (!best) {
             Suggester sg(name.data(), name.size());
             for (Func* f : prog.funcs)
-                if (f->body && !f->runtime && f->loc.line && !f->dispatch_of) {
+                if (f->body && !f->runtime && f->loc.line && !f->dispatch_of()) {
                     StringView n = interner().name(f->name);
                     sg.consider(n.data(), n.size());
                 }
@@ -710,7 +710,7 @@ class Lowerer {
             irf->ret_align = u8(std::min<u32>(f->ty->base->align, 16));
             irf->sret_size = f->ty->base->size;
         }
-        if (f->body && !f->va && !f->dispatcher && !f->runtime)
+        if (f->body && !f->va() && !f->dispatcher && !f->runtime)
             for (usize i = f->hidden; i < f->ty->params.size(); ++i) {
                 Type* p = f->ty->params[i];
                 SmallVec<Function::RetPiece, 2> ps;
@@ -720,7 +720,7 @@ class Lowerer {
                     irf->arg_pieces.push_back(
                         {static_cast<u8>(i), u8(max<u32>(p->align, 8)), rp});
             }
-        if (f->va) irf->params.push_back(Ty::I64);
+        if (f->va()) irf->params.push_back(Ty::I64);
         irf->is_runtime = f->runtime;
         irf->c_runtime = f->c_runtime;
         irf->grows = f->runtime && f->name && (f->name == prog_.vec_grow[0] || f->name == prog_.vec_grow[1]);
@@ -1093,11 +1093,11 @@ class Lowerer {
             f->decl_line = decl;
             mark_line(decl);
         }
-        if (!src->fp_table.empty()) {
+        if (!src->fp_table().empty()) {
             i64 top = 0;
-            for (auto [id, t] : src->fp_table) top = max(top, id);
-            f->fnptr_table.assign(usize(top) + 1, func_of(src->fp_table[0].second));
-            for (auto [id, t] : src->fp_table) f->fnptr_table[id] = func_of(t);
+            for (auto [id, t] : src->fp_table()) top = max(top, id);
+            f->fnptr_table.assign(usize(top) + 1, func_of(src->fp_table()[0].second));
+            for (auto [id, t] : src->fp_table()) f->fnptr_table[id] = func_of(t);
         }
         vol_objs_ = prog_.has_volatile || src->vol_locals
             || (src->c_runtime && prog_.cxx && (src->rt_vol || prog_.rt_vol_global));
@@ -1575,7 +1575,7 @@ class Lowerer {
     Vec<Dispatch> dispatches_;
     void computed_goto(Stmt* s) {
         Inst* v = value(s->expr);
-        const Vec<u32>& ls = src_->label_addrs;
+        const Vec<u32>& ls = src_->label_addrs();
         if (ls.empty()) fatal(s->loc, "computed goto in a function without label addresses");
         Inst* k = const_table_index(v);
         const Var* table = k ? prog_.globals[v->ops[0]->ops[0]->imm] : nullptr;

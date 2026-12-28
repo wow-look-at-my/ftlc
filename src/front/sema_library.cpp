@@ -3866,7 +3866,7 @@ Expr* Parser::swap_expand(Vec<Expr*>& a, bool own_only, bool std_named, SrcLoc l
             return true;
         };
         for (Func* f : cands) {
-            if ((f->runtime && !((own_only || unevaluated() || obj_const(x)) && f->hidden_in)) || (std_const && !f->runtime) || (f->inst_of != nullptr && !specialized(f))
+            if ((f->runtime && !((own_only || unevaluated() || obj_const(x)) && f->hidden_in())) || (std_const && !f->runtime) || (f->inst_of != nullptr && !specialized(f))
                 || f->ty->params.size() != f->hidden + 2u
                 || deleted_specs_.contains(f))
                 continue;
@@ -4182,8 +4182,8 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
                 : is(Tok::RParen) || is(Tok::RBrack) || is(Tok::RBrace)    ? -1
                                                                            : 0;
         expect(Tok::RParen);
-        if (!fn_ || !fn_->va) fatal(loc, "va_start used outside a variadic function");
-        return cast(assign(ap, var_ref(fn_->va, loc)), void_type);
+        if (!fn_ || !fn_->va()) fatal(loc, "va_start used outside a variadic function");
+        return cast(assign(ap, var_ref(fn_->va(), loc)), void_type);
     }
     if (name == "va_copy" || name == "__builtin_va_copy") {
         auto a = call_args();

@@ -4786,7 +4786,7 @@ void Parser::skip_discarded() {
 void Parser::discarded_statement(bool in_init) {
     bool plain = fn_ && !fn_->inst_depth && lambdas_.empty() && pos_ >= user_start_ && pos_ < prog_end_
         && !in_template_code();
-    for (Type* k = fn_ ? (fn_->cls ? fn_->cls : fn_->friend_of) : nullptr; plain && k && k->sd; k = k->sd->outer)
+    for (Type* k = fn_ ? (fn_->cls ? fn_->cls : fn_->friend_of()) : nullptr; plain && k && k->sd; k = k->sd->outer)
         plain = !k->sd->tmpl && !k->sd->is_closure && !k->sd->local_id;
     usize b = pos_;
     skip_discarded();

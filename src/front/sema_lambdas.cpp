@@ -1465,7 +1465,7 @@ void Parser::std_bind_rename(int qns) {
     u32 lib = interner().intern("__ftl_std_bind");
     if (!lookup(lib)) return;
     const Entry* e = lookup_q(qns, peek().sym);
-    bool hidden = e && e->kind == EntryKind::Func && static_cast<Func*>(e->p)->hidden_in;
+    bool hidden = e && e->kind == EntryKind::Func && static_cast<Func*>(e->p)->hidden_in();
     if (e && !e->rt && !hidden && qns != qual_std) return;
     for (Type* c = qns != qual_std ? cur_class_ : nullptr; c && c->is_struct(); c = c->sd->outer)
         if (class_member_named(c, peek().sym)) return;

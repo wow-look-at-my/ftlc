@@ -810,7 +810,7 @@ void Parser::note_deleted_template(TemplateDef* td, usize semi) {
 }
 
 bool Parser::hidden_friend(Func* m) const {
-    if (m->friend_of) return true;
+    if (m->friend_of()) return true;
     return m->inst_of && friend_tmpls_.contains(m->inst_of);
 }
 

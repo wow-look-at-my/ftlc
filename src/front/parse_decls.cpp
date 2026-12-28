@@ -6872,8 +6872,8 @@ bool Parser::tu_var_definition(Var* g, SrcLoc loc, bool no_init) {
 
 void Parser::add_va_param(Func* f, Vec<Var*>& params) {
     if (!packs_varargs(f)) return;
-    f->va = new_var(interner().intern("__ftl_va"), ptr(char_type));
-    params.push_back(f->va);
+    f->more().va = new_var(interner().intern("__ftl_va"), ptr(char_type));
+    params.push_back(f->va());
 }
 
 Func* Parser::enter_body(Func* f, Vec<Var*>& params) {

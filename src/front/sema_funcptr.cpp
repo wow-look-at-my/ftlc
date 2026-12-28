@@ -288,7 +288,7 @@ Func* Parser::dispatcher_for(Type* fty, bool wrapper, bool noproto) {
     d->dispatcher = true;
     d->is_noexcept = wrapper && fty->nx;
     if (sret) d->params[0]->name = sym_ret_;
-    if (d->ty->variadic) d->params.push_back(d->va = new_var(0, ptr(char_type))), d->locals.push_back(d->va);
+    if (d->ty->variadic) d->params.push_back(d->more().va = new_var(0, ptr(char_type))), d->locals.push_back(d->va());
     fp_dispatchers_[key] = {.fn = d, .fty = fty, .built_fns = SIZE_MAX, .built_cls = SIZE_MAX, .wrapper = wrapper, .noproto = noproto,
                             .user_call = !in_runtime()};
     return d;
@@ -1914,7 +1914,7 @@ bool Parser::build_fn_dispatchers() {
             for (Func* f : *all) span = max(span, func_ids_[f]);
             table = raw && all->size() >= fp_table_min && usize(span) <= 32 * all->size() + 256;
         }
-        d->fp_table.clear();
+        d->more().fp_table.clear();
         auto unknown = [](const Func* f) { return !f->body && f->ty->noproto; };
         auto other_type = [&](Func* f) {
             return (open || data_arms) && !(f->cls && !f->is_static) && (info.noproto || vt_key(visible_func_type(f)) != sk);
@@ -2011,7 +2011,7 @@ bool Parser::build_fn_dispatchers() {
             prog_.funcs.push_back(t);
             return t;
         };
-        if (table) d->fp_table.push_back({0, arm_of(nullptr)});
+        if (table) d->more().fp_table.push_back({0, arm_of(nullptr)});
         for (Func* f : *all) {
             if (table && (open || data_arms || cxx() || f->ty->params.size() - f->hidden == args_end - first)) {
                 Func* t = arm_of(f);
@@ -2020,7 +2020,7 @@ bool Parser::build_fn_dispatchers() {
                 for (Var* p : d->params) c->args().push_back(var_node(p, p->ty, loc));
                 add_case(func_ids_[f]);
                 returned(body, c);
-                d->fp_table.push_back({func_ids_[f], t});
+                d->more().fp_table.push_back({func_ids_[f], t});
                 continue;
             }
             if (unknown(f) || other_type(f)) {

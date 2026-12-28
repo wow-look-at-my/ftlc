@@ -143,7 +143,7 @@ void Parser::use(Func* f) {
             }
         }
     if (f->queued && !f->body && !f->body_use && body_soft_ == soft_depth && !decltype_depth_) f->body_use = true;
-    Type* c = f->cls ? f->cls : f->friend_of;
+    Type* c = f->cls ? f->cls : f->friend_of();
     if (unevaluated() && !f->body && !f->queued
         && (f->tmpl_inst
             || (c && !f->is_virtual && (c->sd->tmpl || in_class_instance(c) || (f->lazy && c->sd->is_closure))
@@ -439,25 +439,25 @@ void Parser::note_fn_view(Func* f, u32 sym, SrcLoc loc, bool first) {
 void Parser::note_friend_name(Func* f, SrcLoc loc) {
     bool views = view_filter_ && cxx() && !in_runtime() && !f->runtime;
     if (friend_in_) {
-        if (!views || f->hidden_in || !f->placed) return;
+        if (!views || f->hidden_in() || !f->placed) return;
         Vec<Pair<u32, u32>> at{{f->unit, read_of_line(f->loc.line)}};
         if (auto v = tu_view_decls_.find(f); f->view_kept && v != tu_view_decls_.end()) at = v->second;
-        friend_names_[f] = std::move(at), f->hidden_in = friend_in_, f->friend_named = true;
+        friend_names_[f] = std::move(at), f->more().hidden_in = friend_in_, f->friend_named = true;
     } else if (!views) {
-        f->hidden_in = nullptr;
-    } else if (f->hidden_in) {
+        f->more().hidden_in = nullptr;
+    } else if (f->hidden_in()) {
         friend_names_[f].push_back({u32(tu_count_), read_of_line(loc.line)}), f->friend_named = true;
     }
 }
 Type* Parser::hidden_class(const Func* f) const {
-    if (!f->friend_named) return f->hidden_in;
+    if (!f->friend_named) return f->hidden_in();
     usize at = unit_at_pos();
     if (!parse_setup.exact_reads || at >= parse_setup.exact_reads->size()) return nullptr;
     const Vec<u32>& reads = (*parse_setup.exact_reads)[at];
     bool named = any_of(friend_names_.find(f)->second, [&](Pair<u32, u32> e) {
         return e.first == at || (e.second && reads_have(reads, e.second));
     });
-    return named ? nullptr : f->hidden_in;
+    return named ? nullptr : f->hidden_in();
 }
 
 void Parser::note_fn_place(u32 sym, SrcLoc loc) {
@@ -2501,18 +2501,18 @@ Parser::OperandKeys Parser::operand_keys(const Expr* o) {
 }
 
 Type* Parser::operand_fit(Func* f, usize i) {
-    if (Type* t = f->operand_fit[i]) return t;
+    if (Type* t = f->operand_fit(i)) return t;
     usize at = sret_count(f) + i;
     Type* p = has_this(f) || f->runtime || at >= f->ty->params.size() ? nullptr : f->ty->params[at];
-    if (!p || p->mem_of || p->nullp) return f->operand_fit[i] = &any_operand;
+    if (!p || p->mem_of || p->nullp) return f->more().operand_fit[i] = &any_operand;
     Type* t = Types::unqual(unref(p));
-    if (t->is_enum) return f->operand_fit[i] = t;
-    if (!t->is_class() || !t->sd->user_class || is_rt_scalar(t) || is_function_wrapper(t)) return f->operand_fit[i] = &any_operand;
+    if (t->is_enum) return f->more().operand_fit[i] = t;
+    if (!t->is_class() || !t->sd->user_class || is_rt_scalar(t) || is_function_wrapper(t)) return f->more().operand_fit[i] = &any_operand;
     const MethodIndex* bits = conversion_bits(t->sd);
     // An incomplete class can get a converting constructor later.
     if (!bits) return &any_operand;
-    if (!bits->closed) f->operand_open |= u8(1 << i);
-    return f->operand_fit[i] = t;
+    if (!bits->closed) f->more().operand_open |= u8(1 << i);
+    return f->more().operand_fit[i] = t;
 }
 
 // The class can have a constructor that converts an object of `from`, a class without conversion functions.
@@ -2538,7 +2538,7 @@ bool Parser::operands_fit(Func* f, const OperandKeys* keys, usize n) {
         if (keys[i].any) continue;
         Type *want = operand_fit(f, i), *t = keys[i].t;
         if (want == &any_operand || want == t) continue;
-        bool open = f->operand_open >> i & 1;
+        bool open = f->operand_open() >> i & 1;
         if (want->is_enum || (!t->is_class() && !open)) return false;
         if (t->is_class() && want->sd != t->sd && (t->sd->bases.empty() || !is_base_of(want, t, nullptr))
             && !(open && ctor_takes(want->sd, t)))
@@ -2893,7 +2893,7 @@ Vec<Func*> Parser::deleted_for(u32 sym, const Vec<Func*>& all, Type* cls, const 
         Func* d = all[ix.n];
         Type* t = d->cls ? nullptr : operand_fit(d, 0);
         if (d->cls) ix.by_class[d->cls->sd].push_back(d);
-        else if (t == &any_operand || (d->operand_open & 1)) ix.free.push_back(d);
+        else if (t == &any_operand || (d->operand_open() & 1)) ix.free.push_back(d);
         else ix.by_first[t->is_class() ? static_cast<const void*>(t->sd) : t].push_back(d);
     }
     ix.last = all.empty() ? nullptr : all.back();
@@ -2990,7 +2990,7 @@ Expr* Parser::default_arg(Func* f, u32 pos, SrcLoc use) {
         && (toks_[end + 1].kind == Tok::Comma || toks_[end + 1].kind == Tok::RParen);
     bool keep = f->cls
         || (!block_defaults_out_ && any_of(block_defaults_, [&](const BlockDefaults& b) { return b.f == f; }));
-    Type* lex = f->cls ? f->cls : keep ? nullptr : f->friend_of ? f->friend_of : hidden_class(f);
+    Type* lex = f->cls ? f->cls : keep ? nullptr : f->friend_of() ? f->friend_of() : hidden_class(f);
     while (lex && lex->sd->is_closure && lex->sd->closure_of && lex->sd->closure_of->cls) lex = lex->sd->closure_of->cls;
     if (lex) names_nothing ? class_scope_complete(lex) : enter_class_scope(lex);
     if (lex || !keep) cur_class_ = lex, this_var_ = nullptr;

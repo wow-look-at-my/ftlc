@@ -417,6 +417,18 @@ String gxx_display(const Type* t);
 void gxx_anon(String& s, const char* as = "{anonymous}");
 }
 
+// The part of a node that few nodes have. A copy of the node gets its own.
+template <class T>
+struct OwnMore {
+    T* p = nullptr;
+    OwnMore() = default;
+    OwnMore(const OwnMore& o) : p(o.p ? node_arena().make<T>(*o.p) : nullptr) {}
+    OwnMore& operator=(const OwnMore& o) {
+        p = o.p ? node_arena().make<T>(*o.p) : nullptr;
+        return *this;
+    }
+};
+
 struct Var {
     u32 name;
     i32 id = -1;
@@ -490,12 +502,7 @@ struct Var {
     Vec<Reloc> relocs;
 
    private:
-    struct OwnMore {
-        More* p = nullptr;
-        OwnMore() = default;
-        OwnMore(const OwnMore& o) : p(o.p ? node_arena().make<More>(*o.p) : nullptr) {}
-        OwnMore& operator=(const OwnMore& o) { return p = o.p ? node_arena().make<More>(*o.p) : nullptr, *this; }
-    } more_;
+    OwnMore<More> more_;
 };
 
 enum class ExprKind : u8 {
@@ -714,11 +721,11 @@ struct Func {
     u8 constexpr_kind = 0;
     u8 access = 0;
     bool runtime = false;
-    bool user_def = false;
-    bool c_runtime = false;
-    bool hides_rt = false;
+    bool user_def : 1 = false;
+    bool c_runtime : 1 = false;
+    bool hides_rt : 1 = false;
     u8 c_linkage = 0;
-    bool referenced = false;
+    bool referenced : 1 = false;
     bool extern_c : 1 = false;
     bool body_errors : 1 = false;
     bool own_entry : 1 = false;
@@ -730,84 +737,107 @@ struct Func {
     mutable u32 seen_unit = 0;
     bool probe_from : 1 = false;
     bool gated : 1 = false;
-    bool is_static = false, is_virtual = false, is_pure = false, is_ctor = false, is_explicit = false;
-    bool is_override = false;
-    bool is_final = false;
-    bool xobj = false;
-    bool ret_by_auto = false;
+    bool is_static : 1 = false;
+    bool is_virtual : 1 = false;
+    bool is_pure = false;
+    bool is_ctor = false;
+    bool is_explicit = false;
+    bool is_override : 1 = false;
+    bool is_final : 1 = false;
+    bool xobj : 1 = false;
+    bool ret_by_auto : 1 = false;
     u8 written_auto = 0;
-    bool const_method = false;
-    bool vol_method = false;
-    bool mutable_lambda = false;
-    bool static_lambda = false;
-    bool default_assign = false;
+    bool const_method : 1 = false;
+    bool vol_method : 1 = false;
+    bool mutable_lambda : 1 = false;
+    bool static_lambda : 1 = false;
+    bool default_assign : 1 = false;
     u8 default_cmp_fn = 0;
     u8 default_cmp_ok = 0;
-    bool defaulted = false;
-    bool req_unsat = false;
-    bool ineligible = false;
-    bool implicit = false;
-    bool tmpl_inst = false;
-    bool on_placeholders = false;
-    bool spec_declared = false;
+    bool defaulted : 1 = false;
+    bool req_unsat : 1 = false;
+    bool ineligible : 1 = false;
+    bool implicit : 1 = false;
+    bool tmpl_inst : 1 = false;
+    bool on_placeholders : 1 = false;
+    bool spec_declared : 1 = false;
     bool may_throw = false;
-    bool ce_plain = false;
+    bool ce_plain : 1 = false;
     bool exc_checks = false;
-    bool is_noexcept = false;
-    bool strict_noexcept = false;
-    bool noexcept_false = false;
+    bool is_noexcept : 1 = false;
+    bool strict_noexcept : 1 = false;
+    bool noexcept_false : 1 = false;
     u32 nx_defer = 0;
-    bool queued = false;
-    bool body_use = false;
-    bool declared_inline = false;
+    bool queued : 1 = false;
+    bool body_use : 1 = false;
+    bool declared_inline : 1 = false;
     u32 inline_unit = 0;
     u32 unit = 0;
     u32 c_ext_unit = 0;
-    bool inline_out_of_class = false;
-    bool in_class = false;
-    bool dispatcher = false;
-    bool fp_thunk = false;
-    bool vol_locals = false;
-    bool rt_vol = false;
-    bool uses_alloca = false;
-    bool always_inline = false;
-    bool conv_by_name = false;
+    bool inline_out_of_class : 1 = false;
+    bool in_class : 1 = false;
+    bool dispatcher : 1 = false;
+    bool fp_thunk : 1 = false;
+    bool vol_locals : 1 = false;
+    bool rt_vol : 1 = false;
+    bool uses_alloca : 1 = false;
+    bool always_inline : 1 = false;
+    bool conv_by_name : 1 = false;
     u8 lib_nodiscard = 0;
     u16 attrs = 0;
     SrcLoc loc;
     SrcLoc def_loc{};
     Type* ty;
     FuncBody body;
-    Vec<Pair<i64, Func*>> fp_table;
     LazyBody* lazy = nullptr;
     Func* used_from = nullptr;
     Func* queued_by = nullptr;
     Func* sole_user = nullptr;
     Type* first_class = nullptr;
-    // Per operand of an operator: the one enumeration or class that the parameter can take. See Parser::operand_fit.
-    Type* operand_fit[2] = {};
-    // Bit i: the class of operand_fit[i] has a constructor that can convert an operand.
-    u8 operand_open = 0;
+    // What few functions have: more() makes it.
+    struct More {
+        Vec<Pair<i64, Func*>> fp_table;
+        Vec<u32> label_addrs;
+        Type* friend_of = nullptr;
+        Type* hidden_in = nullptr;
+        Func* dispatch_of = nullptr;
+        Var* va = nullptr;
+        // Per operand of an operator: the one enumeration or class that the parameter can take. See Parser::operand_fit.
+        Type* operand_fit[2] = {};
+        // Bit i: the class of operand_fit[i] has a constructor that can convert an operand.
+        u8 operand_open = 0;
+    };
+    [[nodiscard]] const Vec<Pair<i64, Func*>>& fp_table() const { return rare().fp_table; }
+    [[nodiscard]] const Vec<u32>& label_addrs() const { return rare().label_addrs; }
+    [[nodiscard]] Type* friend_of() const { return rare().friend_of; }
+    [[nodiscard]] Type* hidden_in() const { return rare().hidden_in; }
+    [[nodiscard]] Func* dispatch_of() const { return rare().dispatch_of; }
+    [[nodiscard]] Var* va() const { return rare().va; }
+    [[nodiscard]] Type* operand_fit(usize i) const { return rare().operand_fit[i]; }
+    [[nodiscard]] u8 operand_open() const { return rare().operand_open; }
+    More& more() { return more_.p ? *more_.p : *(more_.p = node_arena().make<More>()); }
     Func* link = nullptr;
     Func* next_overload = nullptr;
     TemplateDef* inst_of = nullptr;
     Type* cls = nullptr;
-    Type* friend_of = nullptr;
-    Type* hidden_in = nullptr;
-    Func* dispatch_of = nullptr;
-    Var* va = nullptr;
     Vec<Var*> params;
     Vec<Var*> locals;
     Vec<u32> pack_syms;
     ParamCv param_cv;
     Vec<u32> defaults;
-    Vec<u32> label_addrs;
     void* lower_node = nullptr;
 
     bool defaults_from(usize first) const {
         for (usize i = first; i + hidden < ty->params.size(); ++i)
             if (i >= defaults.size() || !defaults[i]) return false;
         return true;
+    }
+
+   private:
+    OwnMore<More> more_;
+    [[nodiscard]] const More& rare() const {
+        static const More none;
+        return more_.p ? *more_.p : none;
     }
 };
 

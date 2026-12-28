@@ -1880,7 +1880,7 @@ struct ConstEval {
         const Vec<Expr*>& args = e->cargs();
         usize na = args.size(), base = argstack.size();
         for (usize i = 0; i < na; ++i) {
-            bool va_tail = f->va && i + 1 == na && ok, sv_hard = hard;
+            bool va_tail = f->va() && i + 1 == na && ok, sv_hard = hard;
             long sv_steps = steps;
             i64 v = eval(args[i]);
             if (va_tail && !ok) ok = true, hard = sv_hard, steps = sv_steps, v = 0;
@@ -1958,7 +1958,7 @@ struct ConstEval {
         i64 nv;
         if ((f->runtime || !f->body) && !f->ce_plain && native(f, vals(), &nv)) return nv;
         if (!ok) return 0;
-        if (!f->body && f->dispatch_of && !(f = devirtualize(f->dispatch_of, vals()))) return fail(), 0;
+        if (!f->body && f->dispatch_of() && !(f = devirtualize(f->dispatch_of(), vals()))) return fail(), 0;
         if (!f->body && f->constexpr_kind == 1 && !p->defining_.empty()) return fail(), 0;
         if (!f->body) p->parse_lazy_for_eval(f);
         usize nargs = argstack.size() - base;

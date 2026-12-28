@@ -1137,7 +1137,7 @@ bool Parser::declares_operator(Type* t, StringView op) {
     for (const Entry& x : table_[sym])
         if (x.kind == EntryKind::Func) {
             for (Func* f = static_cast<Func*>(x.p); f; f = f->next_overload)
-                if (f->hidden_in && f->hidden_in->is_struct() && f->hidden_in->sd == t->sd) return true;
+                if (f->hidden_in() && f->hidden_in()->is_struct() && f->hidden_in()->sd == t->sd) return true;
         } else if (x.kind == EntryKind::Template && t->sd->tmpl) {
             for (TemplateDef* td = static_cast<TemplateDef*>(x.p); td; td = td->next)
                 if (td->pattern && td->pattern->kind == TypeKind::Func)
@@ -1586,7 +1586,7 @@ Expr* Parser::unary_full() {
                 next();
                 u32 sym = label_sym(next().sym);
                 if (label_fn_ == fn_) body_label_uses_.push_back({sym, loc});
-                Vec<u32>& ls = label_fn_->label_addrs;
+                Vec<u32>& ls = label_fn_->more().label_addrs;
                 auto it = find(ls, sym);
                 if (it == ls.end()) it = ls.insert(ls.end(), sym);
                 return int_lit(it - ls.begin() + 1, ptr(void_type), loc);

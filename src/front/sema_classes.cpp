@@ -1424,7 +1424,7 @@ Func* Parser::access_context() {
         f = f->used_from;
     }
     if (!f || f == global_init_ || f->runtime) return nullptr;
-    if (templated(f->cls) || templated(f->friend_of) || templated(cur_class_) || templated(body_class_)
+    if (templated(f->cls) || templated(f->friend_of()) || templated(cur_class_) || templated(body_class_)
         || templated(friend_class_))
         return nullptr;
     return f;
@@ -1513,7 +1513,7 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
     if (ctx && ctx == trait_fn_) ctx = probe_ctx_.fn, cur = probe_ctx_.cur, body = probe_ctx_.body, fr = probe_ctx_.fr;
     if (ctx && ctx == requires_fn_) ctx = requires_ctx_;
     const void* key[] = {own ? cur : nullptr, own ? body : nullptr, ctx, own ? fr : nullptr,
-                         ctx ? ctx->friend_of : nullptr, ctx ? ctx->cls : nullptr,
+                         ctx ? ctx->friend_of() : nullptr, ctx ? ctx->cls : nullptr,
                          reinterpret_cast<const void*>(ctx ? uptr{ctx->cls ? ctx->method : ctx->name} : 0)};
     bool fresh = out.empty() && ctx;
     if (fresh && access_classes_memo_.epoch == befriend_epoch_ && std::ranges::equal(key, access_classes_memo_.key)) {
@@ -1529,7 +1529,7 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
             if (to) std::copy(key, key + 7, to->key), to->classes = from, to->epoch = epoch;
         }
     } keep{fresh ? &access_classes_memo_ : nullptr, key, out, befriend_epoch_};
-    for (Type* c : {own ? cur : nullptr, own ? body : nullptr, ctx ? ctx->cls : nullptr, ctx ? ctx->friend_of : nullptr,
+    for (Type* c : {own ? cur : nullptr, own ? body : nullptr, ctx ? ctx->cls : nullptr, ctx ? ctx->friend_of() : nullptr,
                     own ? fr : nullptr})
         for (; c && c->is_struct() && c->sd; c = c->sd->outer) {
             add(c->sd);
@@ -3096,8 +3096,8 @@ Type* Parser::class_body(Type* st, u32 name) {
                     if (deferred_rp && f) f->req_pos = u32(deferred_rp), deferred_constraints_[f] = {deferred_rp, params, 0, st};
                     declaration_attrs(f, member_from);
                     add_friend(sd, fname);
-                    if (prog_.funcs.size() > known) f->hidden_in = st;
-                    else if (f && f->hidden_in && f->hidden_in != st && !friend_names_.contains(f)) f->hidden_in = nullptr;
+                    if (prog_.funcs.size() > known) f->more().hidden_in = st;
+                    else if (f && f->hidden_in() && f->hidden_in() != st && !friend_names_.contains(f)) f->more().hidden_in = nullptr;
                     if (nx_at && prog_.funcs.size() > known) defer_nx(f, st, nx_at, params);
                     cur_ns_ = sv_ns;
                     force_global_ = sv;
@@ -3105,7 +3105,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                         friends.push_back({f, params, pos_});
                         if (sd->tmpl && !f->body) {
                             f->lazy = node_arena().make<LazyBody>(pos_, params);
-                            f->friend_of = st;
+                            f->more().friend_of = st;
                         }
                         skip_braces();
                     } else {
@@ -3942,7 +3942,7 @@ Type* Parser::class_body(Type* st, u32 name) {
         fr.f->in_class = true;
         if (sd->tmpl || class_body_depth_ > 1) {
             fr.f->lazy = node_arena().make<LazyBody>(fr.at, fr.params);
-            fr.f->friend_of = st;
+            fr.f->more().friend_of = st;
             continue;
         }
         SavedState s = save();
@@ -7946,7 +7946,7 @@ Func* Parser::dispatcher_of(Func* f) {
         d = node_arena().make<Func>();
         *d = *f;
         d->name = interner().intern(String(interner().name(f->name)) + ".dispatch");
-        d->dispatch_of = f;
+        d->more().dispatch_of = f;
         d->inst_of = nullptr;
         d->constexpr_kind = 0;
         d->lazy = nullptr;
@@ -7964,9 +7964,9 @@ Func* Parser::dispatcher_of(Func* f) {
             d->locals.push_back(v);
         }
         if (packs_varargs(f)) {
-            d->va = new_var(interner().intern("__ftl_va"), ptr(char_type));
-            d->params.push_back(d->va);
-            d->locals.push_back(d->va);
+            d->more().va = new_var(interner().intern("__ftl_va"), ptr(char_type));
+            d->params.push_back(d->va());
+            d->locals.push_back(d->va());
         }
         if (f->ty->base->is_aggregate()) d->params[0]->name = sym_ret_;
         prog_.funcs.push_back(d);

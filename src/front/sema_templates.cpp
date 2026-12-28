@@ -9648,7 +9648,7 @@ void Parser::parse_lazy_body(Func* f) {
         body();
         return;
     }
-    if (f->dispatch_of && !f->lazy) return;
+    if (f->dispatch_of() && !f->lazy) return;
     usize waiting = extern_members_.size();
     if (!f->lazy && !(f->cls && !f->spec_declared && attach_out_of_line(f))) {
         if (extern_members_.size() == waiting && tu_main_lines_ && f->cls && f->cls->is_struct() && f->cls->sd->tmpl && !f->body && !f->spec_declared)
@@ -9695,9 +9695,9 @@ void Parser::parse_lazy_body(Func* f) {
     int sv_body_soft = body_soft_;
     body_soft_ = soft_depth;
     if (f->cls) method_body(f, params, f->cls);
-    else if (f->friend_of) {
-        enter_class_scope(f->friend_of);
-        friend_class_ = f->friend_of;
+    else if (f->friend_of()) {
+        enter_class_scope(f->friend_of());
+        friend_class_ = f->friend_of();
         function_body(f, params);
         friend_class_ = nullptr;
     } else function_body(f, params);

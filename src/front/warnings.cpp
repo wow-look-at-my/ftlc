@@ -309,7 +309,7 @@ void Parser::finish_function_warnings(Func* f, Stmt* body, usize body_start, int
         Vec<u32> names;
         for (usize i = f->hidden; name_at != SIZE_MAX && i < f->params.size(); ++i) {
             Var* p = f->params[i];
-            if (!p || !p->name || p == f->va || p->name == sym_ret_ || p->name == S_this) continue;
+            if (!p || !p->name || p == f->va() || p->name == sym_ret_ || p->name == S_this) continue;
             StringView n = interner().name(p->name);
             if (n.empty() || n[0] == '_' || n.find('#') != StringView::npos) continue;
             if (!contains(names, p->name)) names.push_back(p->name);
@@ -1562,7 +1562,7 @@ void Parser::check_value_params(Func* f, usize name_at) {
         return;
     for (usize i = f->hidden; i < f->params.size(); ++i) {
         Var* p = f->params[i];
-        if (!p || !p->name || p == f->va || p->name == S_this || !p->ty) continue;
+        if (!p || !p->name || p == f->va() || p->name == S_this || !p->ty) continue;
         Type* pt = p->ty->kind == TypeKind::Ref && p->ty->copy_in ? p->ty->base : p->ty;
         if (!costly_copy(pt)) continue;
         usize decl = SIZE_MAX;
@@ -2071,7 +2071,7 @@ void report_unused_functions(const Program& prog, const UnorderedSet<const Func*
     Vec<const Func*> dead;
     for (const Func* f : prog.funcs) {
         if (!f || f->runtime || f->constexpr_kind != 1 || (!f->body && !f->lazy) || f == prog.main || !f->loc.line) continue;
-        if (f->is_virtual || f->is_ctor || f->defaulted || f->dispatch_of || f->inst_depth || reached.contains(f))
+        if (f->is_virtual || f->is_ctor || f->defaulted || f->dispatch_of() || f->inst_depth || reached.contains(f))
             continue;
         if (f->referenced && (!f->sole_user || f->sole_user == sole_user_many)) continue;
         bool tmpl_member = false;
