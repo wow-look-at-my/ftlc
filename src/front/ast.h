@@ -256,6 +256,7 @@ struct StructDef {
     bool shadows_lib = false;
     bool coro_closure = false;
     bool default_eq = false;
+    bool key_twin = false;
     bool deleted_members = false;
     bool no_implicit_eq = false;
     u8 default_cmp_by_value = 0;

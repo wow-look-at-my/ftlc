@@ -1090,6 +1090,9 @@ class Parser {
     String targ_key(const Vec<TArg>& args);
     StringView targ_key_view(const Vec<TArg>& args);
     String key_buf_;
+    UnorderedMap<u64, const StructDef*> class_keys_;
+    bool name_keys_ = false, class_twins_ = false;
+    String type_name_key(Type* t);
     void append_key_id(String& k, const void* entity);
     UnorderedMap<const void*, u32> key_ids_;
     struct InstHit {
@@ -3518,7 +3521,7 @@ class Parser {
     Type* wide_func_type(const Func* f, Type* t) const;
     Type* decayed_type(const Expr* e);
     bool func_has_type(Func* f, Type* fty);
-    String sig_key(Type* fty);
+    String sig_key(Type* fty, bool by_name = true);
     String wrap_key(Type* fty);
     i64 func_id(Func* f, Type* sig);
     Expr* func_address(Func* f, SrcLoc loc);
