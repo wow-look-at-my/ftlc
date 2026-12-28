@@ -409,7 +409,7 @@ static int cgroup_cpus() {
     }
 }
 
-void set_jobs(int n) { job_request = std::clamp(n, 1, 256), job_count = 0; }
+void set_jobs(int n) { job_request = std::clamp(n, 1, 256); }
 static int address_space_jobs() {
     rlimit rl{};
     if (getrlimit(RLIMIT_AS, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY) return 256;

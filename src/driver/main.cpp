@@ -18,7 +18,6 @@
 #include "plugin/load.h"
 #include "front/parser.h"
 #include "ir/lower.h"
-#include "ir/units.h"
 #include "support/parallel.h"
 #include "support/scan.h"
 #include "support/track.h"
@@ -279,8 +278,6 @@ struct Options {
     LinkFlags link;
     bool zmm = false;
     bool plugin_trace = false;
-    enum class FrontEnd : u8 { Auto, Whole, Batched } front_end = FrontEnd::Auto;
-    u32 batch_units = 1;
     enum class Pgo : u8 { None, Generate, Use } pgo = Pgo::None;
 };
 
@@ -416,10 +413,6 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "--cache=off\tdo not use the cache (wins over FTLC_CACHE=1)\n"
      "--cache=stats\tshow where the cache is and how large\n"
      "--cache=clear\tempty the cache\n"
-     "--front-end=<mode>\thow a link compiles its units: whole (one process),\n"
-     "\tbatched (child processes, for a program that does not fit in the\n"
-     "\tmemory), or auto (default: by the size of the program)\n"
-     "--front-end-units=<n>\tthe units of one child process (default: 1)\n"
      "--version, -V\tprint the version\n"},
     {"language",
      "-x <lang>\ttreat the next inputs as c, c++, assembler or\n"
@@ -1127,14 +1120,6 @@ Options parse_args(int argc, char** argv) {
                 if (ch == '\n' || ch == '\r') ch = ' ';
             o.predefs += "#define " + name + " " + val + (val.ends_with('\\') ? "\n\n" : "\n");
         } else if (a == "--time") o.time_phases = true;
-        else if (a == "--front-end=auto") o.front_end = Options::FrontEnd::Auto;
-        else if (a == "--front-end=whole") o.front_end = Options::FrontEnd::Whole;
-        else if (a == "--front-end=batched") o.front_end = Options::FrontEnd::Batched;
-        else if (a.starts_with("--front-end-units=")) {
-            int n = std::atoi(a.c_str() + 18);
-            if (n < 1) option_error("'%s': expected a number of units, at least 1", a.c_str());
-            o.batch_units = u32(n);
-        }
         else if (a == "--time=json") o.time_json = true;
         else if (a.starts_with("--facts=")) o.facts = a.substr(8);
         else if (a.starts_with("--pgo-train=")) o.pgo_train = a.substr(12);
@@ -2801,12 +2786,14 @@ u64 peak_resident_bytes() {
     return at == String::npos ? 0 : u64(std::strtoull(s.c_str() + at + 6, nullptr, 10)) * 1024;
 }
 
-// The names are the undefined functions; the link runs again with the archive members that define them.
-void link_again(const Vec<String>& names, const StringSet& defined) {
+void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& undefined) {
     if (dropped_members.empty()) return;
     UnorderedMap<StringView, usize> member_of;
     for (usize m = 0; m < dropped_members.size(); ++m)
         lines(dropped_members[m].first, [&](StringView n) { member_of.try_emplace(n, m); });
+    StringSet defined;
+    for (const Ftl::Func* f : prog.funcs)
+        if (f->body) defined.insert(String(Ftl::interner().name(f->name))), defined.insert(Ftl::Types::signature(f));
     Vec<String> args;
     Vec<usize> work;
     UnorderedSet<usize> pulled;
@@ -2816,7 +2803,8 @@ void link_again(const Vec<String>& names, const StringSet& defined) {
         if (pulled.insert(it->second).second)
             args.push_back(String(link_want_flag) + String(k)), work.push_back(it->second);
     };
-    for (const String& n : names) want(n);
+    for (const Ftl::IR::UndefinedUse& u : undefined)
+        want(Ftl::interner().name(u.fn->name)), want(Ftl::Types::signature(u.fn));
     while (!work.empty()) lines(dropped_members[take_back(work)].second, want);
     if (args.empty()) return;
     Vec<char*> argv(main_argv, main_argv + main_argc);
@@ -2858,238 +2846,6 @@ Ftl::Backend::CodegenOptions codegen_options(const Options& opt, bool cxx) {
     co.stack_protector = Ftl::stack_protector;
     co.frame_pointer = opt.link.frame_pointer;
     return co;
-}
-
-// What a unit gives to the other units, and what the facts of the unit name.
-void unit_roots(Ftl::Program& prog) {
-    using namespace Ftl;
-    auto of_template = [](const Type* c) {
-        while (c && c->is_struct() && !c->sd->tmpl) c = c->sd->outer;
-        return c && c->is_struct();
-    };
-    UnitFacts& u = *prog.unit;
-    for (Func* f : prog.funcs) {
-        if (!f->body || f->dispatcher || f->dispatch_of) continue;
-        auto n = u.fn_names.find(f);
-        if (n == u.fn_names.end()) continue;
-        if (n->second.bind == UnitBind::Strong || (!f->runtime && !f->implicit && (f->spec_declared || f->inst_of || of_template(f->cls))))
-            prog.roots.push_back(f);
-    }
-    for (const UnitFacts::Init& i : u.inits) prog.roots.push_back(i.fn);
-    for (const UnitFacts::Arm& a : u.arms)
-        if (a.target) prog.roots.push_back(a.target);
-    for (Func* f : u.roots) prog.roots.push_back(f);
-    for (Func* f : u.fn_ids)
-        if (f) prog.roots.push_back(f);
-}
-
-void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& undefined) {
-    if (dropped_members.empty()) return;
-    StringSet defined;
-    for (const Ftl::Func* f : prog.funcs)
-        if (f->body) defined.insert(String(Ftl::interner().name(f->name))), defined.insert(Ftl::Types::signature(f));
-    Vec<String> names;
-    for (const Ftl::IR::UndefinedUse& u : undefined)
-        names.push_back(String(Ftl::interner().name(u.fn->name))), names.push_back(Ftl::Types::signature(u.fn));
-    link_again(names, defined);
-}
-
-// One child of a batched link. It has the flags of the whole program and a part of its units.
-struct BatchChild {
-    String out;
-    u64 isa = 0;
-    int opt_level = 0;
-    LinkFlags link;
-};
-BatchChild* batch_child = nullptr;
-void catch_crashes(const Vec<const char*>& inputs);
-
-bool defines_malloc(StringView src) {
-    for (usize at = 0; (at = src.find("malloc", at)) != StringView::npos; at += 6) {
-        if (at && (std::isalnum(u8(src[at - 1])) || src[at - 1] == '_')) continue;
-        usize k = at + 6;
-        auto space = [&] {
-            while (k < src.size() && std::isspace(u8(src[k]))) ++k;
-        };
-        space();
-        if (k >= src.size() || src[k] != '(') continue;
-        for (int depth = 0; k < src.size(); ++k) {
-            depth += src[k] == '(' ? 1 : src[k] == ')' ? -1 : 0;
-            if (!depth || src[k] == ';' || src[k] == '{') break;
-        }
-        if (k < src.size() && src[k] == ')') {
-            ++k, space();
-            if (src.substr(k).starts_with("noexcept")) k += 8, space();
-            if (k < src.size() && src[k] == '{') return true;
-        }
-    }
-    return false;
-}
-bool program_malloc = false;
-
-// Why this link cannot use child processes. An empty text means that it can.
-String batch_obstacle(const Options& opt, const Vec<Unit>& units) {
-    if constexpr (!Ftl::target_is_x64 || Ftl::target_ptr_size != 8 || Ftl::target_has_host_names) return "this target";
-    if (opt.link.debug) return "-g";
-    if (opt.pgo != Options::Pgo::None) return "a profile";
-    if (opt.assembly) return "-S";
-    if (opt.emit_ir) return "--emit-ir";
-    if (!opt.facts.empty()) return "--facts";
-    if (Ftl::sanitize.checks) return "-fsanitize";
-    if (cache_session) return "--cache";
-    for (const Unit& u : units)
-        if (u.src.find("[[using ") != String::npos && u.src.find("ftlc::plugin") != String::npos) return "a plugin";
-    return {};
-}
-
-constexpr usize batch_text = usize{700} << 20;
-
-int batched_link(Options& opt, Vec<Unit>& units, Clock::time_point start) {
-    using namespace Ftl;
-    String dir_s = Ftl::temp_root() + "/ftlc-units-XXXXXX";
-    if (!mkdtemp(dir_s.data())) fatal("cannot create a temporary directory in '{}': {}", Ftl::temp_root(), std::strerror(errno));
-    struct Batch {
-        Vec<Unit> units;
-        String out, err, name;
-        pid_t pid = 0;
-        int status = -1;
-    };
-    Vec<Batch> batches;
-    IR::MergeOptions mo;
-    mo.call_scan = opt.opt_level == 0;
-    for (Unit& u : units) {
-        bool fresh = batches.empty() || batches.back().units.size() >= opt.batch_units || batches.back().units[0].cxx != u.cxx;
-        if (fresh) {
-            Batch& b = batches.emplace_back();
-            b.name = u.shown.empty() ? u.path : u.shown;
-            b.out = dir_s + "/" + std::to_string(batches.size()) + ".ir", b.err = dir_s + "/" + std::to_string(batches.size()) + ".err";
-        }
-        batches.back().units.push_back(std::move(u));
-    }
-    usize at_once = 4, running = 0, next = 0, failed = 0;
-    if (const char* e = std::getenv("FTLC_JOBS"); e && *e) at_once = usize(std::clamp(std::atoi(e), 1, 64));
-    else at_once = min<usize>(at_once, max(1u, std::thread::hardware_concurrency()));
-    u64 peak = 0;
-    const bool every_error = std::getenv("FTLC_BATCH_ALL") != nullptr;
-    while (next < batches.size() || running) {
-        if (next < batches.size() && running < at_once && (!failed || every_error)) {
-            Batch& b = batches[next++];
-            std::fflush(nullptr);
-            pid_t pid = Ftl::Run::fork_child();
-            if (pid < 0) fatal("cannot start a child process: {}", std::strerror(errno));
-            if (pid == 0) {
-                int fd = ::open(b.err.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
-                if (fd >= 0) dup2(fd, 2), ::close(fd);
-                Ftl::set_jobs(1);
-                static BatchChild child;
-                opt.inputs = {strdup(b.name.c_str())};
-                catch_crashes(opt.inputs);
-                child.out = b.out, child.isa = opt.isa, child.opt_level = opt.opt_level, child.link = opt.link;
-                batch_child = &child;
-                parse_setup.partial = true;
-                parse_setup.user_malloc = program_malloc;
-                parse_setup.unit_salt = std::to_string(&b - batches.data());
-                Vec<Unit> own = std::move(b.units);
-                batches.clear();
-                opt.time_phases = opt.time_json = false;
-                std::exit(compile(opt, &own, nullptr));
-            }
-            b.pid = pid, ++running;
-            Vec<Unit>().swap(b.units);
-            continue;
-        }
-        if (!running) break;
-        int ws = 0;
-        struct rusage use{};
-        pid_t pid = wait4(-1, &ws, 0, &use);
-        if (pid < 0) {
-            if (errno == EINTR) continue;
-            fatal("cannot wait for a child process: {}", std::strerror(errno));
-        }
-        for (Batch& b : batches)
-            if (b.pid == pid) {
-                --running, b.pid = 0;
-                peak = max(peak, u64(use.ru_maxrss) * 1024);
-                b.status = WIFEXITED(ws) ? WEXITSTATUS(ws) : 128 + WTERMSIG(ws);
-                failed += b.status != 0;
-            }
-    }
-    String error;
-    for (Batch& b : batches) {
-        String text;
-        if (Ftl::read_regular_file(b.err, text) && !text.empty()) std::fwrite(text.data(), 1, text.size(), stderr);
-        unlink(b.err.c_str());
-        if (b.status > 0 && error.empty())
-            error = b.status >= 128 ? "the compile of '" + b.name + "' ended with signal " + std::to_string(b.status - 128)
-                : text.empty()      ? "the compile of '" + b.name + "' failed"
-                                    : "-";
-    }
-    auto t1 = Clock::now();
-    Vec<String> files;
-    IR::Merged merged;
-    usize bytes = 0;
-    if (!failed) {
-        for (Batch& b : batches) {
-            String text;
-            if (!Ftl::read_regular_file(b.out, text)) fatal("the compile of '{}' wrote no result", b.name);
-            bytes += text.size();
-            files.push_back(std::move(text));
-            mo.names.push_back(b.name);
-            unlink(b.out.c_str());
-        }
-    }
-    for (Batch& b : batches) unlink(b.out.c_str());
-    rmdir(dir_s.c_str());
-    if (failed) {
-        if (error != "-") fatal("{}", error);
-        return any_of(batches, [](const Batch& b) { return b.status == 4; }) ? 4 : 1;
-    }
-    merged = IR::merge_units(files, mo);
-    Vec<String>().swap(files);
-    for (const String& e : merged.errors) Ftl::diag_driver_message(true, e);
-    if (!merged.errors.empty()) return 1;
-    auto t2 = Clock::now();
-    IR::Module& mod = merged.mod;
-    module_flags(opt, mod);
-    Backend::Executable exe(codegen_options(opt, true));
-    static Backend::FuncMemo memo;
-#if defined(FTL_ARCH_X64)
-    exe.copies = true;
-#endif
-    memo.init();
-    Backend::func_memo = &memo;
-    exe.memo_on = memo.image || !memo.record.empty() || !memo.disk.empty();
-    exe.memo_all = !memo.disk.empty();
-    IR::optimize(mod, opt.opt_level, &exe);
-    if (!dropped_members.empty()) {
-        Vec<String> names;
-        for (const IR::UndefinedSymbol& u : merged.undefined)
-            if (u.fn->undefined_called) names.push_back(u.name), names.push_back(u.name.substr(0, u.name.find('(')));
-        if (!names.empty()) link_again(names, {});
-    }
-    usize undefined = 0;
-    for (const IR::UndefinedSymbol& u : merged.undefined)
-        if (u.fn->undefined_called)
-            Ftl::diag_driver_message(true, "'" + u.name + "' is declared but never defined"
-                                               + (u.user.empty() ? String() : " (used in '" + u.user + "')")),
-                ++undefined;
-    if (undefined) return 1;
-    for (const IR::Function* f : mod.funcs)
-        if (f->asm_impossible_at) fatal("{}: {}", f->name, asm_invalid_message(f->asm_impossible_at));
-    exe.write(opt.output.c_str());
-    if (opt.time_phases) {
-        auto s = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<f64>(b - a).count(); };
-        auto t3 = Clock::now();
-        std::fprintf(stderr, "  %zu batches of units  %9.2f s  %.0f MiB in the largest child, %.1f MB of IR\n", batches.size(),
-                     s(start, t1), f64(peak) / (1 << 20), f64(bytes) / 1e6);
-        std::fprintf(stderr, "  join                 %9.2f s  %zu functions, %zu globals\n", s(t1, t2), merged.stats.functions,
-                     merged.stats.loaded);
-        std::fprintf(stderr, "  optimize + codegen   %9.2f s\n", s(t2, t3));
-        std::fprintf(stderr, "  total                %9.2f s  %.0f MiB at the peak\n", s(start, t3), f64(peak_resident_bytes()) / (1 << 20));
-    }
-    Ftl::diag_summary();
-    if (skip_teardown) std::fflush(nullptr), _exit(0);
-    return 0;
 }
 
 int compile(Options& opt, Vec<Unit>* units, const char* object) {
@@ -3169,27 +2925,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             for (const LinkFlagField& f : link_flag_fields)
                 if (u.link.*f.flag != LinkFlags{}.*f.flag) opt.link.*f.flag = u.link.*f.flag;
         }
-        if (batch_child) {
-            opt.isa |= batch_child->isa, opt.opt_level = max(opt.opt_level, batch_child->opt_level);
-            opt.link = batch_child->link;
-        }
         code_flags(opt);
-        if (!object && !batch_child && opt.front_end != Options::FrontEnd::Whole) {
-            usize text = 0;
-            for (const Unit& u : *units) text += u.src.size();
-            bool large = text > batch_text;
-            if (large || opt.front_end == Options::FrontEnd::Batched) {
-                String why = batch_obstacle(opt, *units);
-                if (why.empty()) {
-                    if (!program_malloc)
-                        program_malloc = any_of(*units, [](const Unit& u) { return defines_malloc(u.src); });
-                    return batched_link(opt, *units, Clock::now());
-                }
-                if (opt.front_end == Options::FrontEnd::Batched) fatal("--front-end=batched does not support {}", why);
-                Ftl::diag_driver_message(false, "the front end uses one process because of " + why
-                                                    + ": the link of this program can need more memory than the machine has");
-            }
-        }
         opt.input = (u0.shown.empty() ? u0.path : u0.shown).c_str();
         every_header = !pull_units(*units, plan, main_lines);
         bool may = any_of(plan.units, [](const auto& u) { return u.intrinsics; });
@@ -3446,7 +3182,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!object && !lx.plugins_used.empty())
         emitters = Plugin::with_hook(lx.plugins_used, true);
     Plugin::whole_program = !object;
-    parse_setup.main_optional = opt.assembly || object || opt.reactor || batch_child;
+    parse_setup.main_optional = opt.assembly || object || opt.reactor;
     Cold::watch_heap(lx.plugins_used.empty());
     Program prog = parse(lx, user_start, cxx);
     if (opt.test_crash == 1) raise(SIGSEGV);
@@ -3509,9 +3245,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             prog.host_names[*it][2] = interner().intern(name) + 1;
             if (!contains(prog.roots, *it)) prog.roots.push_back(*it);
         }
-    if (!prog.main && !opt.assembly && !opt.reactor && !batch_child) fatal("undefined reference to 'main'");
-    if (batch_child) unit_roots(prog);
-    else if (!prog.main)
+    if (!prog.main && !opt.assembly && !opt.reactor) fatal("undefined reference to 'main'");
+    if (!prog.main)
         for (Func* f : prog.funcs)
             if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit) prog.roots.push_back(f);
     Vec<Plugin::Emitted> emitted;
@@ -3547,16 +3282,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (warn_on(Warn::UnusedFunction)) lo.reached = &reached;
     Vec<IR::UndefinedUse> undefined_uses;
     lo.undefined = &undefined_uses;
-    lo.link = !opt.assembly && !batch_child;
+    lo.link = !opt.assembly;
     IR::Module mod = IR::lower(prog, lo);
-    if (batch_child) {
-        if (diag_errors()) diag_finish();
-        IR::UnitWriteStats stats;
-        write_whole(batch_child->out, IR::write_units(prog, mod, stats));
-        diag_summary();
-        std::fflush(nullptr);
-        _exit(0);
-    }
     if (opt.pgo != Options::Pgo::None) {
         String path = opt.profile.empty() ? opt.output + ".ftlprof" : opt.profile;
         if (String cwd = current_dir(); !path.starts_with("/") && !cwd.empty()) path = cwd + "/" + path;
@@ -3884,7 +3611,7 @@ static void on_crash(int sig) {
     Ftl::diag_drain_held();
     _exit(4);
 }
-void catch_crashes(const Vec<const char*>& inputs) {
+static void catch_crashes(const Vec<const char*>& inputs) {
 #if !defined(__SANITIZE_ADDRESS__)
     String s = "ftlc: internal compiler error (signal ";
     crash_at = s.size();
@@ -4125,8 +3852,7 @@ int compile_main(Options& opt) {
             );
         libs_linked |= !lib_units[l].empty();
     }
-    if (opt.inputs.size() == 1 && !is_object_path(opt.input) && !libs_linked && opt.front_end != Options::FrontEnd::Batched
-        && input_lang(opt, opt.input) < Options::Lang::Asm)
+    if (opt.inputs.size() == 1 && !is_object_path(opt.input) && !libs_linked        && input_lang(opt, opt.input) < Options::Lang::Asm)
         return compile(opt, nullptr, nullptr);
     Vec<Unit> units;
     bool sources = false;
@@ -4146,7 +3872,6 @@ int compile_main(Options& opt) {
         else if (first_mention(in)) read_objects(in, units);
     }
     select_members(units);
-    for (const Unit& u : units) lines(u.defs, [&](StringView n) { program_malloc |= n == "malloc"; });
     for (Unit& u : units) {
         String().swap(u.defs), String().swap(u.undefs);
         Vec<String>().swap(u.headers);

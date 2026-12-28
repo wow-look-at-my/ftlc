@@ -1486,8 +1486,6 @@ Type* Parser::struct_spec() {
         usize k = typedef_name_after(closer(pos_));
         if (k) key = interner().intern("typedef " + String(interner().name(toks_[k].sym))), td_anon = true;
     }
-    if (partial_ && anon && cxx() && in_runtime() && is(Tok::LBrace) && pos_ >= 2 && toks_[pos_ - 2].kind == Tok::KwTypedef)
-        if (usize k = typedef_name_after(closer(pos_))) anon_td_ = u64{pos_} << 32 | toks_[k].sym;
     u32 cxx_td_key = 0;
     if (anon && (cxx() || unit_langs_) && depth() == 0 && !nested_outer_ && class_body_depth_ == 0 && is(Tok::LBrace)
         && pos_ >= 2 && toks_[pos_ - 2].kind == Tok::KwTypedef && !in_runtime()) {
@@ -5802,7 +5800,7 @@ void Parser::top_level() {
                     for (auto& [sym, n] : c->sd->nested)
                         if (n->is_struct() && n->sd && n->sd->outer == c) self(self, n);
                 };
-                if ((partial_ || unit_base_files.size() > 1) && t->is_struct() && t->sd && t->sd->tmpl) make(make, t);
+                if (unit_base_files.size() > 1 && t->is_struct() && t->sd && t->sd->tmpl) make(make, t);
             }
         } else if (k == 1 && !in_runtime()) {
             bool made = false;
@@ -5820,14 +5818,14 @@ void Parser::top_level() {
                 return false;
             };
             usize at = pos_;
-            if (partial_ || unit_base_files.size() > 1) made = explicit_member_inst(at);
+            if (unit_base_files.size() > 1) made = explicit_member_inst(at);
             pos_ = at;
             TemplateDef* overloaded = nullptr;
             Vec<TArg> overloaded_args;
             usize ov_end = 0;
             for (usize j = pos_ + 1; !made && toks_[j].kind != Tok::Semi && toks_[j].kind != Tok::Eof && toks_[j].kind != Tok::LParen; ++j) {
                 if (toks_[j].kind == Tok::Ident && toks_[j + 1].kind == Tok::Lt && toks_[j - 1].kind == Tok::ColonColon
-                    && toks_[j - 2].kind == Tok::Ident && (partial_ || unit_base_files.size() > 1))
+                    && toks_[j - 2].kind == Tok::Ident && unit_base_files.size() > 1)
                     if (Type* c = qualified_class_before(j - 2); c && c->is_struct() && c->sd && !c->sd->tmpl) {
                         TemplateDef* mt = nullptr;
                         lazy_named(c->sd, toks_[j].sym);
@@ -5859,7 +5857,7 @@ void Parser::top_level() {
                 for (TemplateDef* t = td; t; t = t->next) n += !t->fwd_decl || t->def;
                 for (TemplateDef* t = td; t && n == 1; t = t->next)
                     if (!t->fwd_decl || t->def) td = t;
-                if (n > 1 && (partial_ || unit_base_files.size() > 1))
+                if (n > 1 && unit_base_files.size() > 1)
                     softly([&] {
                         pos_ = j + 1;
                         overloaded_args = template_args(td, parse_template_arg_list(td));
@@ -5917,7 +5915,7 @@ void Parser::top_level() {
                         use(f), made = true;
                 }
             }
-            if (!made && (partial_ || unit_base_files.size() > 1)) {
+            if (!made && unit_base_files.size() > 1) {
                 pos_ = at + 1;
                 Vec<Pair<TemplateDef*, Vec<TArg>>> picks;
                 Type* ty = nullptr;
@@ -5929,7 +5927,7 @@ void Parser::top_level() {
                     ty = declarator(ds, &name, &ps);
                     const Entry* te = name && !qual_class_ && ty->kind == TypeKind::Func ? lookup(name) : nullptr;
                     Vec<TemplateDef*> tds;
-                    if (Type* c = qual_class_; name && c && c->is_struct() && c->sd && (partial_ || !c->sd->tmpl) && ty->kind == TypeKind::Func) {
+                    if (Type* c = qual_class_; name && c && c->is_struct() && c->sd && !c->sd->tmpl &&ty->kind == TypeKind::Func) {
                         lazy_named(c->sd, name);
                         for (TemplateDef* m : c->sd->member_templates)
                             if (m->name == name && !m->is_class) tds.push_back(m);
@@ -5939,7 +5937,7 @@ void Parser::top_level() {
                         for (auto* td = static_cast<TemplateDef*>(te->p); td; td = td->next) tds.push_back(td);
                     if (tds.empty()) return false;
                     for (TemplateDef* td : tds) {
-                        if (td->is_class || td->is_var || td->is_alias || (td->fwd_decl && !td->def && !(partial_ && td->owner))) continue;
+                        if (td->is_class || td->is_var || td->is_alias || (td->fwd_decl && !td->def)) continue;
                         Vec<TArg> got;
                         deduce_spec_rest(td, got, ty);
                         if (got.size() == td->params.size() && !any_dependent(got)) picks.push_back({td, std::move(got)});
@@ -6337,8 +6335,6 @@ void Parser::top_level() {
             usize code = global_init_ ? global_init_->body->list().size() : 0;
             note_section(g, ds.from, pos_);
             static_member_definition(g, dloc);
-            if (partial_ && ds.is_inline)
-                if (auto it = unit_var_names_.find(g); it != unit_var_names_.end()) it->second.bind = UnitBind::Weak;
             if (attrs.init_prio && global_init_)
                 if (usize end = global_init_->body->list().size(); end > code) init_prio_code_.push_back({attrs.init_prio, code, end});
             pop_scope();
@@ -6992,9 +6988,6 @@ Func* Parser::global_init_func() {
 void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
     bool was_ref = g->referenced;
     usize n_objs = static_objs_.size();
-    if (partial_)
-        if (auto it = unit_var_names_.find(g); it != unit_var_names_.end() && it->second.bind == UnitBind::Tentative)
-            it->second.bind = lazy ? UnitBind::Weak : UnitBind::Strong;
     Override defer(constinit_lazy_, lazy);
     struct TlsRedirect {
         Parser* p;
@@ -7009,7 +7002,6 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
         }
     } redirect{this, g, g->tls && cxx() && !in_runtime(), global_init_, 0};
     if (redirect.on) global_init_ = tls_lazy_func(dloc), redirect.before = global_init_->body->list().size();
-    usize n_code = global_init_ ? global_init_->body->list().size() : 0;
     usize tm = temps_.size();
     Expr* init = nullptr;
     Override saved_fn(fn_, global_init_func());
@@ -7077,7 +7069,6 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
     }
     global_temps(tm, dloc);
     static_dtor_only(g, n_objs, dloc, lazy, was_ref);
-    unit_init_span(global_init_, n_code, g);
 }
 
 bool Parser::constant_initialization(Var* g, Expr*& c) {
@@ -7127,7 +7118,6 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
         guard->tls = true;
         tls_objs_.push_back({g, guard});
     }
-    if (partial_) c = unit_note_static(c, g, guard, loc);
     return c;
 }
 
@@ -7592,16 +7582,6 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         if (tu_main_lines_ && (!ds.is_extern || init || paren) && !ds.is_inline && !decl_internal_) tu_var_definition(g, loc, !init && !paren);
     }
     g->align = u16(max<u32>(g->align, ds.align));
-    if (partial_ && (!decl_internal_ || in_runtime()))
-        name_global(g, name, cxx() ? cur_ns_ : 0, ds.is_extern && !init && !paren,
-                    ds.is_inline || in_runtime() || weak_definition() || pragma_weak(name) || (!cxx() && fcommon && !init));
-    struct InitSpan {
-        Parser* p;
-        Func* f;
-        usize from;
-        Var* g;
-        ~InitSpan() { p->unit_init_span(f, from, g); }
-    } init_span{this, global_init_, global_init_ ? global_init_->body->list().size() : 0, g};
     if (lx_.sections) [[unlikely]]
         add_section(g, var_attrs_->section);
     if (ds.is_constinit) constinit_vars_.insert(g);

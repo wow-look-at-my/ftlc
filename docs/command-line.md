@@ -55,17 +55,6 @@ The link compiles the whole program in one process. A very large program can nee
 
 `FTLC_COLD_MB=<n>` sets another limit in MiB. `ftlc --time` prints the memory after each phase.
 
-A link with more than 700 MB of source text uses child processes. Each child compiles one unit and writes its code to a temporary file in `TMPDIR`. The parent reads an index of the files, keeps the functions that the program can reach, and optimizes them as one program. At most four children run at one time, or `FTLC_JOBS`.
-
-```
---front-end=auto        # default: by the size of the program
---front-end=whole       # one process
---front-end=batched     # child processes
---front-end-units=<n>   # the units of one child, default 1
-```
-
-An error in a child stops the link. The batched mode needs the x86-64 Linux target. It does not support `-g`, `-S`, `-fsanitize`, `--facts`, `--cache` or a profile: with one of them, `auto` prints a warning and uses one process.
-
 ## Language and target
 
 ```sh

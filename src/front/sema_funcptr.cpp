@@ -1227,7 +1227,7 @@ Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
             callables_.push_back(cls);
         }
         if (is_rvalue(c)) c->xvalue = true;
-        id = int_lit(partial_ ? unit_callable_ids + 2 * i64(find(callables_, cls) - callables_.begin()) + !inline_bits : -cid, long_type, loc);
+        id = int_lit(-cid, long_type, loc);
         if (inline_bits) {
             Var* tmp = new_temp(array(long_type, 2), loc);
             Expr* make = copy_into(un(ExprKind::Deref, cls, cast(addr_of(var_ref(tmp, loc)), ptr(cls))), c, loc, true);
@@ -1430,18 +1430,6 @@ bool Parser::build_callable_manager() {
         for (Type* t : d->ty->params) d->params.push_back(new_var(interner().intern("__p"), t));
     }
     SrcLoc loc{};
-    if (partial_) {
-        for (usize k = unit_callables_done_; k < callables_.size(); ++k) {
-            Func* t = unit_callable_arm(callables_[k], d);
-            UnitFacts::Arm& a = unit_arm("callable", nullptr, t);
-            a.fn_id = unit_callable_ids + 2 * i64(k) + !inline_callable(callables_[k]);
-        }
-        unit_callables_done_ = callables_.size();
-        bool fresh = !d->body;
-        d->locals = d->params;
-        d->body = block_of({return_of(int_lit(0, ptr(void_type), loc), loc)}, loc);
-        return fresh || !lazy_queue_.empty();
-    }
     Override in_d(fn_, d);
     d->locals = d->params;
     Stmt* sw = mk_stmt(StmtKind::Switch, loc);
@@ -1581,7 +1569,7 @@ bool Parser::build_fp_wide() {
     SrcLoc loc{};
     for (int sse = 0; sse < 2; ++sse) {
         Func* w = fp_wide_[sse];
-        if (!w || partial_) continue;
+        if (!w) continue;
         Override in_w(fn_, w);
         Stmt* sw = mk_stmt(StmtKind::Switch, loc);
         sw->expr = var_node(w->params[0], long_type, loc);
@@ -1779,22 +1767,17 @@ bool Parser::build_fn_dispatchers() {
                 for (Func* f : addr_taken_[sk])
                     if (!contains(merged, f)) merged.push_back(f);
         }
-        // The parent of a batched link adds the calls. The body here is the answer for an unknown id.
-        static const Vec<Func*> no_fns;
-        const Vec<Func*>& fns = partial_ ? no_fns : !merged.empty() ? merged : open ? info.open_fns : !via_base.empty() ? with_bases : addr_taken_[sk];
+        auto& fns = !merged.empty() ? merged : open ? info.open_fns : !via_base.empty() ? with_bases : addr_taken_[sk];
         auto this_to = [&](Expr* v, Type* cls) {
             u32 off = 0;
             if (Type* b = v->ty->base; b->is_class() && b->sd != cls->sd && is_base_of(b, cls, &off))
                 return cast(bin(ExprKind::Sub, ptr(char_type), cast(v, ptr(char_type)), int_lit(off, long_type)), ptr(cls));
             return upcast(v, cls);
         };
-        const Vec<Type*>& users = wrapper_users_[info.wrapper ? wrap_key(info.fty) : sk];
-        if (partial_ && info.wrapper) unit_wrapper_arms(info.fn, info.fty, users);
-        static const Vec<Type*> no_users;
-        const Vec<Type*>& cls = partial_ ? no_users : users;
+        auto& cls = wrapper_users_[info.wrapper ? wrap_key(info.fty) : sk];
         bool from_data = fp_raw_.contains(sk);
-        bool data_other = !partial_ && data_in && any_of(fp_data_fns_, [&](Func* f) { return vt_key(visible_func_type(f)) != sk; });
-        usize to_wide = open ? partial_ || !fp_wide_fns_.empty() : data_other ? 2 + fp_data_fns_.size() : 0;
+        bool data_other = data_in && any_of(fp_data_fns_, [&](Func* f) { return vt_key(visible_func_type(f)) != sk; });
+        usize to_wide = open ? !fp_wide_fns_.empty() : data_other ? 2 + fp_data_fns_.size() : 0;
         if (info.built_fns == fns.size() && info.built_cls == cls.size() && info.built_raw == from_data
             && info.built_wide == to_wide)
             continue;
@@ -1835,7 +1818,7 @@ bool Parser::build_fn_dispatchers() {
         };
         usize tm0 = temps_.size();
         auto finish = [&](Expr* c, i64 case_value) {
-            if (case_value) add_case(case_value);
+            add_case(case_value);
             Stmt* r = mk_stmt(StmtKind::Return, loc);
             if (temps_.size() > tm0) {
                 if (sret || info.fty->base->kind == TypeKind::Void) {
@@ -1938,7 +1921,7 @@ bool Parser::build_fn_dispatchers() {
             else r->expr = c;
             to->list().push_back(r);
         };
-        bool wide = (open || (data_other && info.fty->variadic)) && !info.noproto && !info.wrapper && (partial_ || !(open ? fp_wide_fns_ : fp_data_fns_).empty())
+        bool wide = (open || (data_other && info.fty->variadic)) && !info.noproto && !info.wrapper && !(open ? fp_wide_fns_ : fp_data_fns_).empty()
             && fp_words(info.fty);
         auto no_function = [&](Stmt* to) {
             if (raw_fn && !wide) return returned(to, fp_raw_call(raw_fn, fn_, info.fty->base, loc));
@@ -2055,7 +2038,7 @@ bool Parser::build_fn_dispatchers() {
         no_function(outer);
         d->body = outer;
     }
-    return changed || (partial_ && !lazy_queue_.empty());
+    return changed;
 }
 
 }

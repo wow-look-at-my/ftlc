@@ -3113,7 +3113,7 @@ void Parser::type_key_to(Type* t, String& k) {
                 k += interner().name(t->sd->name);
             } else if (t->sd->local_id) {
                 k += interner().name(t->sd->name);
-                k += partial_ ? "@!" : "@";
+                k += '@';
                 k += std::to_string(t->sd->local_id);
             } else {
                 StructDef* sd = t->sd;
@@ -3127,10 +3127,7 @@ void Parser::type_key_to(Type* t, String& k) {
                 k += sd->key_text;
             }
             static const u32 anon_sym = interner().intern("__anon_struct");
-            if (t->sd->name == anon_sym) {
-                if (partial_ && t->sd->linkage_name) k += "@{", k += interner().name(t->sd->linkage_name), k += "}";
-                else append_key_id(k, t->sd);
-            }
+            if (t->sd->name == anon_sym) append_key_id(k, t->sd);
             return;
         case TypeKind::String: k += "string"; return;
         case TypeKind::Long:
@@ -3177,7 +3174,7 @@ void Parser::type_key_to(Type* t, String& k) {
         case TypeKind::Dep:
             if (t->tmpl && t->count != Type::ctad_count) {
                 k += "tt:", k += interner().name(t->tmpl->name);
-                append_key_id(k, t->tmpl, 3);
+                append_key_id(k, t->tmpl);
                 k += '<';
                 for (Type* e : t->params) {
                     if (e) type_key_to(e, k);
@@ -3191,22 +3188,8 @@ void Parser::type_key_to(Type* t, String& k) {
     }
 }
 
-void Parser::append_key_id(String& k, const void* entity, u8 kind) {
-    if (partial_) {
-        // An id of one process means nothing in another one.
-        String own, buf = std::move(key_buf_);
-        own = kind == 1 ? unit_key(static_cast<const Var*>(entity))
-            : kind == 2        ? unit_key(static_cast<Func*>(const_cast<void*>(entity)))
-                               : String();
-        if (const auto* t = kind == 3 ? static_cast<const TemplateDef*>(entity) : nullptr) {
-            ns_prefix_to(t->ns, own);
-            if (t->owner) own += type_key(t->owner);
-            own += "::T";
-        }
-        key_buf_ = std::move(buf);
-        k += own.empty() ? "@!" : "@{" + own + "}";
-        if (!own.empty()) return;
-    } else k += '@';
+void Parser::append_key_id(String& k, const void* entity) {
+    k += '@';
     k += std::to_string(key_ids_.try_emplace(entity, u32(key_ids_.size())).first->second);
 }
 
@@ -3215,7 +3198,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
         static const char* hex = "0123456789abcdef";
         if (a.ref) {
             k += "ref:", k += interner().name(o->name);
-            append_key_id(k, o, 1);
+            append_key_id(k, o);
             return;
         }
         type_key_to(o->ty, k);
@@ -3226,7 +3209,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
         }
         for (const Var::Reloc& r : o->relocs) {
             k += ':', k += std::to_string(r.offset), k += ':', k += std::to_string(r.string_index);
-            append_key_id(k, r.target, 1);
+            append_key_id(k, r.target);
             k += '+';
             k += std::to_string(r.addend);
         }
@@ -3235,7 +3218,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
     }
     if (TemplateDef* t = a.tt) {
         k += "tt:", k += interner().name(t->name);
-        append_key_id(k, t, 3);
+        append_key_id(k, t);
         return;
     }
     if (Func* f = a.fn) {
@@ -3244,7 +3227,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
         else k += interner().name(f->name);
         k += ':';
         type_key_to(f->ty, k);
-        if (f->tmpl_inst || (f->attrs & FnAttr::Internal)) append_key_id(k, f, 2);
+        if (f->tmpl_inst || (f->attrs & FnAttr::Internal)) append_key_id(k, f);
         return;
     }
 }
@@ -9589,11 +9572,9 @@ void Parser::parse_lazy_body(Func* f) {
             decl_only_members_.push_back(f);
         return;
     }
-    // A child makes every virtual body. A reference to a class that the unit never completes is valid there.
     if (!lazy_insts_.empty() || !nested_pending_.empty()) {
         complete_grown(f->ty->base);
-        for (Type* p : f->ty->params)
-            if (!partial_ || p->kind != TypeKind::Ref) complete_grown(p);
+        for (Type* p : f->ty->params) complete_grown(p);
     }
     if (f->lazy && f->inst_of && !f->inst_of->owner && f->lazy->pos < tu_start_ && toks_[f->lazy->pos].kind != Tok::Semi
         && link_earlier_unit_instance(f))
@@ -9607,8 +9588,7 @@ void Parser::parse_lazy_body(Func* f) {
     }
     if (f->ty && f->ty->kind == TypeKind::Func) {
         complete_grown(f->ty->base);
-        for (Type* p : f->ty->params)
-            if (!partial_ || p->kind != TypeKind::Ref) complete_grown(p);
+        for (Type* p : f->ty->params) complete_grown(p);
     }
     SavedState s = save();
     bool saved_cxx = prog_.cxx;

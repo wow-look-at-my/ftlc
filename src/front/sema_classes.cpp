@@ -172,7 +172,6 @@ void Parser::define_pending_var_templates() {
             : g->ty->is_scalar()    ? assign(var_ref(g, pv.loc), cast_init(brace ? init->args()[0] : init, g->ty))
                                     : assign(var_ref(g, pv.loc), brace ? init->args()[0] : init);
         global_init_->body->list().push_back(expr_stmt(c, pv.loc));
-        unit_init_span(global_init_, global_init_->body->list().size() - 1, g);
         global_temps(tmark, pv.loc);
         pop_scope();
         restore(st);
@@ -189,18 +188,10 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
               String(interner().name(td->name)));
     auto tkey = [&](const char* kind) { return kind + std::to_string(reinterpret_cast<uptr>(td)) + ":" + targ_key(targs); };
     u32 obj_align = 0;
-    String unit_vt_key;
-    if (partial_) {
-        unit_vt_key = "vt:";
-        ns_prefix_to(td->ns, unit_vt_key);
-        if (td->owner) unit_vt_key += type_key(td->owner) + "::";
-        unit_vt_key += String(interner().name(td->name)) + "<" + targ_key(targs) + ">";
-    }
     auto new_object = [&](Type* t) {
         Var* g = new_global("__vtmpl" + std::to_string(var_tmpl_objects_.size()), t);
         g->loc = loc;
         g->align = u16(max<u32>(g->align, obj_align));
-        if (partial_) name_unit_var(g, unit_vt_key, UnitBind::Weak);
         return g;
     };
     if (vtmpl_any_pending_ && var_init && !any_dependent(targs))
@@ -423,8 +414,7 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
                 Expr* c = class_array_init(var_ref(g, loc), list, loc, list->args().empty());
                 if ((dyn = !const_eval_into(g, c, g->data)))
                     global_init_->body->list().push_back(
-                        expr_stmt(register_static_dtor(g, constinit_dynamic(g, c, loc), loc), loc)),
-                        unit_init_span(global_init_, global_init_->body->list().size() - 1, g);
+                        expr_stmt(register_static_dtor(g, constinit_dynamic(g, c, loc), loc), loc));
             } else if (Expr* chk = check_init(vt, list); constant_init(chk)) {
                 write_const(g, vt, chk, 0);
             } else if (Expr* seq = elementwise_init(var_ref(g, loc), chk, loc); !seq || !const_eval_into(g, seq, g->data))
@@ -496,7 +486,6 @@ parse_init:
             static_dtor_only(g, static_objs_.size(), loc, false, false);
         } else {
             global_init_->body->list().push_back(expr_stmt(register_static_dtor(g, constinit_dynamic(g, c, loc), loc), loc));
-            unit_init_span(global_init_, global_init_->body->list().size() - 1, g);
             g->tls_dyn = g->tls;
         }
         global_temps(tmark, loc);
@@ -2732,7 +2721,6 @@ Type* Parser::class_body(Type* st, u32 name) {
             bool ne = last_noexcept_, strict = last_noexcept_strict_;
             if (is_dtor && !last_noexcept_spec_) ne = strict = implicit_nx_dtor = true;
             Func* f = make_method(st, is_dtor ? S_dtor : name, fty, params, false);
-            if (partial_ && is_inline) unit_inline_.insert(f);
             declaration_attrs(f, member_from);
             f->is_noexcept = ne;
             f->strict_noexcept = strict;
@@ -2865,7 +2853,6 @@ Type* Parser::class_body(Type* st, u32 name) {
             bool xobj = explicit_this_ && !params.empty() && params[0] == explicit_this_;
             explicit_this_ = nullptr;
             Func* f = make_method(st, n, fty, params, xobj);
-            if (partial_ && is_inline) unit_inline_.insert(f);
             declaration_attrs(f, member_from);
             f->strict_noexcept = last_noexcept_strict_ && !in_runtime();
             if (!in_runtime()) f->constexpr_kind = is_consteval ? 3 : is_constexpr ? 2 : 1;
@@ -3095,7 +3082,6 @@ Type* Parser::class_body(Type* st, u32 name) {
                 if (nx_at) defer_nx(f, st, nx_at, params);
                 declaration_attrs(f, member_from);
                 if (ds.is_inline) f->declared_inline = true;
-                if (partial_ && is_inline) unit_inline_.insert(f);
                 if (!in_runtime())
                     f->constexpr_kind = max<u8>(
                         f->constexpr_kind, is_consteval || ds.is_consteval ? 3 : is_constexpr || ds.is_constexpr ? 2 : 1
@@ -3146,9 +3132,6 @@ Type* Parser::class_body(Type* st, u32 name) {
                 };
                 auto add_static = [&] {
                     prog_.globals.push_back(g);
-                    if (partial_)
-                        name_unit_var(g, type_key(st) + "::" + String(interner().name(fname)),
-                                      init || is_inline || ds.is_inline || is_constexpr || ds.is_constexpr ? UnitBind::Weak : UnitBind::Tentative);
                     name_static();
                     note_section(g, member_from, decl_end);
                     if (init || is_inline || ds.is_inline)
@@ -3261,7 +3244,6 @@ Type* Parser::class_body(Type* st, u32 name) {
                     if (Expr* c = static_ref_init(g, init, dloc)) {
                         if (!dyn) fatal(dloc, "static reference member needs dynamic initialization");
                         global_init_->body->list().push_back(expr_stmt(c, dloc));
-                        unit_init_span(global_init_, global_init_->body->list().size() - 1, g);
                     }
                     fn_ = sv_fn;
                     add_static();
@@ -4798,18 +4780,18 @@ bool Parser::subobject_downcast(Type* c, Type* from, u32 s, Type* target, u32* a
 Expr* Parser::store_class_id(Type* cls, Expr* obj) {
     if (!cls->sd->polymorphic) return nullptr;
     if (!cls->sd->has_objects) cls->sd->has_objects = true, object_classes_.push_back(cls->sd);
-    Expr* r = assign(member(obj, cls->sd->cid_offset, int_type), class_id_lit(cls, word_class_id(cls, cls->sd->cid_offset)));
+    Expr* r = assign(member(obj, cls->sd->cid_offset, int_type), int_lit(word_class_id(cls, cls->sd->cid_offset), int_type));
     Vec<u32> offs;
     collect_cid_offsets(cls, 0, offs);
     for (u32 o : offs)
         if (o != cls->sd->cid_offset)
-            r = comma(r, assign(member(obj, o, int_type), class_id_lit(cls, word_class_id(cls, o))));
+            r = comma(r, assign(member(obj, o, int_type), int_lit(word_class_id(cls, o), int_type)));
     for (const VBase& v : cls->sd->vbases) {
         if (!v.ty->sd->polymorphic) continue;
         Vec<u32> vo{v.ty->sd->cid_offset};
         collect_cid_offsets(v.ty, 0, vo);
         for (u32 o : vo) {
-            r = comma(r, assign(member(vbase_lvalue(obj, v), o, int_type), class_id_lit(cls, word_class_id(cls, v.offset + o))));
+            r = comma(r, assign(member(vbase_lvalue(obj, v), o, int_type), int_lit(word_class_id(cls, v.offset + o), int_type)));
             Expr* at = bin(ExprKind::Sub, long_type, cast(addr_of(vbase_lvalue(obj, v)), long_type), cast(addr_of(obj), long_type));
             r = comma(r, assign(member(vbase_lvalue(obj, v), o + 4, int_type), cast(bin(ExprKind::Add, long_type, at, int_lit(o, long_type)), int_type)));
         }
@@ -4821,7 +4803,6 @@ Var* Parser::vb_skip_flag_var() {
     if (!vb_skip_flag_var_) {
         vb_skip_flag_var_ = new_global("__ftl_vb_sub", int_type);
         vb_skip_flag_var_->tls = true;
-        name_unit_var(vb_skip_flag_var_, "C:__ftl_vb_sub", UnitBind::Weak);
     }
     return vb_skip_flag_var_;
 }
@@ -7895,10 +7876,6 @@ void Parser::build_dispatcher(Func* f, Func* d) {
         if (cls->sd != impl->cls->sd) is_base_of(impl->cls, cls, &off_i);
         return dispatch_call(f, d, impl, cls, off_f, off_i);
     };
-    if (partial_) {
-        d->body = f->is_pure ? block_of({expr_stmt(call(rt("__ftl_pure_virtual"), {}, loc), loc)}, loc) : block_of({call_to(f, base)}, loc);
-        return;
-    }
     for (Type* c : poly_family(base)) {
         if (!c->sd->has_objects && !view_on_) continue;
         if (c->sd->poly_repeat) [[unlikely]] {
@@ -8072,7 +8049,6 @@ Expr* Parser::typeid_object(Type* t, SrcLoc loc) {
         g->has_init = true;
         g->relocs.push_back({0, i32(str_literal(m, loc)->ival)});
         prog_.globals.push_back(g);
-        if (!internal) name_unit_var(g, "typeid:" + key, UnitBind::Weak);
     }
     if (sd) class_typeids_[sd] = g;
     return var_ref(g, loc);
@@ -8567,7 +8543,6 @@ Vec<Type*> Parser::poly_family(Type* t) {
 }
 
 void Parser::finish_polymorphism() {
-    if (partial_) return unit_polymorphism();
     SrcLoc loc{};
     list_poly_bases();
     u32 epoch = poly_epoch_;
@@ -8995,18 +8970,14 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
                 var_ref(static_seq_, loc), binary(ExprKind::Add, var_ref(static_seq_, loc), int_lit(1, long_type), loc)
             )
         );
-        seq = comma(seq, assign(var_ref(guard, loc), var_ref(static_seq_, loc)));
-        if (partial_ && observable_dtor) seq = unit_note_static(seq, g, guard, loc);
-        s->body = expr_stmt(seq, loc);
+        s->body = expr_stmt(comma(seq, assign(var_ref(guard, loc), var_ref(static_seq_, loc))), loc);
     } else {
         Stmt* claim = mk_stmt(StmtKind::If, loc);
         claim->expr = rt_call(HookId::rt_guard_acquire, {addr_of(var_ref(guard, loc))}, loc);
         Expr* done = rt_call(
             "__ftl_guard_release", {addr_of(var_ref(guard, loc)), addr_of(var_ref(static_seq_, loc))}, loc
         );
-        done = comma(c, done);
-        if (partial_ && observable_dtor) done = unit_note_static(done, g, guard, loc);
-        claim->body = expr_stmt(done, loc);
+        claim->body = expr_stmt(comma(c, done), loc);
         s->body = claim;
     }
     s->body->likely = -1;
@@ -9018,7 +8989,6 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
 }
 
 void Parser::wrap_main_for_statics() {
-    if (partial_) return unit_main();
     if (static_objs_.empty() || !prog_.main) return;
     for (usize i = 0; i < static_objs_.size(); ++i)
         if (Func* d = full_dtor(static_objs_[i].obj->ty->elem()); d && !d->body) use(d), drain_lazy();

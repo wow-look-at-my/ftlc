@@ -34,7 +34,6 @@
 #include "front/sema_contracts.cpp"
 #include "front/sema_consteval.cpp"
 #include "front/sema_coroutines.cpp"
-#include "front/sema_units.cpp"
 #include "plugin/view.cpp"
 #include "plugin/collect.cpp"
 #include "plugin/load.cpp"
@@ -56,7 +55,6 @@
 #include "ir/host_names.cpp"
 #endif
 #include "ir/lower.cpp"
-#include "ir/units.cpp"
 #include "ir/alias.cpp"
 #include "ir/mem2reg.cpp"
 #include "ir/simplify.cpp"

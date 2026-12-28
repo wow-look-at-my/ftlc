@@ -49,7 +49,6 @@ Func* Parser::internal_func(u32 name, Type* ret, const Vec<Type*>& ps, InitList<
     for (usize i = 0; i < ps.size(); ++i)
         f->params.push_back(new_var(names.size() ? interner().intern(names.begin()[i]) : 0, ps[i]));
     f->locals = f->params;
-    if (partial_) unit_made_.insert(f);
     return f;
 }
 

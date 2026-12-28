@@ -24,10 +24,6 @@ struct ParseSetup {
     const Vec<Vec<String>>* unit_includes = nullptr;
     usize c_lib_begin = 0, c_lib_end = 0;
     bool main_optional = false;
-    // One batch of the units: the parent process makes the tables of the whole program.
-    bool partial = false;
-    bool user_malloc = false;
-    String unit_salt;
 };
 extern ParseSetup parse_setup;
 
