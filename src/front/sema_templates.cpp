@@ -9581,6 +9581,7 @@ void Parser::parse_lazy_body(Func* f) {
         body();
         return;
     }
+    if (f->dispatch_of && !f->lazy) return;
     usize waiting = extern_members_.size();
     if (!f->lazy && !(f->cls && !f->spec_declared && attach_out_of_line(f))) {
         if (extern_members_.size() == waiting && tu_main_lines_ && f->cls && f->cls->is_struct() && f->cls->sd->tmpl && !f->body && !f->spec_declared)

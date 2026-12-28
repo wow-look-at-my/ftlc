@@ -1584,7 +1584,14 @@ bool Parser::ns_view_hides(u64 id) const {
 bool Parser::fn_view_hides(Func* f) {
     if (f->view_exact) [[unlikely]]
         return in_runtime() ? false : unseen_exact(f);
-    if (pos_ < tu_start_ || in_instance() || in_runtime()) return false;
+    if (in_runtime()) return false;
+    if (pos_ < tu_start_ || in_instance()) {
+        // The text can be older than the use: neither the unit of the text nor the present one may see the function.
+        const Vec<Vec<u32>>& all = *parse_setup.unit_reads;
+        usize text = unit_at_pos();
+        auto sees = [&](Pair<u32, u32> e, usize at) { return e.first == at || at >= all.size() || (e.second && reads_have(all[at], e.second)); };
+        return none_of(tu_view_decls_.find(f)->second, [&](Pair<u32, u32> e) { return sees(e, tu_count_) || sees(e, text); });
+    }
     Vec<Pair<u32, u32>>& v = tu_view_decls_.find(f)->second;
     if (v.back().first == tu_count_) return false;
     if (view_hides(f)) return true;

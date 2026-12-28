@@ -467,6 +467,7 @@ class Lowerer {
         lower_host_names(prog, mod,
                          [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; });
 #endif
+        if (debug_env().splits) list_missed_definitions(prog, undefined, undefined_vars);
         if (!undefined_vars.empty() && opts.link) report_undefined_vars(undefined_vars);
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
@@ -542,6 +543,27 @@ class Lowerer {
             || ln.substr(k + n.size(), at - k - n.size()).find_first_of(";{}") != StringView::npos)
             return l;
         return SrcLoc{l.line, u32(k + 1)};
+    }
+    // FTLC_SPLITS=1 also lists each undefined name that some unit defines with other types.
+    static void list_missed_definitions(const Program& prog, const Vec<Pair<Func*, Func*>>& fns, const Vec<Pair<const Var*, Func*>>& vars) {
+        UnorderedMap<u32, Vec<const Func*>> bodies;
+        UnorderedMap<u32, const Var*> globals;
+        for (const Func* f : prog.funcs)
+            if (f->body && !f->runtime && !f->inst_of) bodies[f->name].push_back(f);
+        for (const Var* v : prog.globals)
+            if (!v->undefined) globals.try_emplace(v->name, v);
+        UnorderedSet<const void*> said;
+        auto show = [&](const void* p, const String& what, SrcLoc a, SrcLoc b) {
+            if (said.insert(p).second) std::fputs(("missed " + what + ": " + diag_where(a) + " | " + diag_where(b) + "\n").c_str(), stderr);
+        };
+        for (auto [g, user] : fns)
+            if (auto it = bodies.find(g->name); it != bodies.end())
+                for (const Func* f : it->second)
+                    if (f->ref_qual == g->ref_qual && Types::signature(f) == Types::signature(g)
+                        && std::ranges::equal(f->ty->params, g->ty->params, {}, Types::display, Types::display))
+                        show(g, Types::signature(g), g->loc, f->loc);
+        for (auto [v, user] : vars)
+            if (auto it = globals.find(v->name); it != globals.end()) show(v, String(interner().name(v->name)), v->loc, it->second->loc);
     }
     [[noreturn]] static void report_undefined_vars(const Vec<Pair<const Var*, Func*>>& uses) {
         UnorderedSet<const Var*> said;

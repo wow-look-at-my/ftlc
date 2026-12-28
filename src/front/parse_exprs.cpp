@@ -4393,8 +4393,8 @@ Expr* Parser::primary_full() {
         e = &e_copy;
         if (qns == qual_std && e->kind == EntryKind::Func && static_cast<Func*>(e->p)->hides_rt) [[unlikely]] {
             Func* f = static_cast<Func*>(e->p);
-            while (f && !f->runtime) f = f->next_overload;
-            if (f) e_copy.p = f, e_copy.rt = true;
+            while (f && !f->runtime && f->hides_rt) f = f->next_overload;
+            if (f) e_copy.p = f, e_copy.rt = f->runtime;
         }
     }
     bool type_qual = cxx() && peek(1).kind == Tok::ColonColon && e
@@ -4595,6 +4595,9 @@ Expr* Parser::primary_full() {
                 && !(static_cast<Func*>(e->p)->extern_c && !static_cast<Func*>(e->p)->body)));
     if (!user_qualified && peek(1).kind == Tok::LParen) {
         builtin_std_ = qualified && (qns == qual_std ? !(e && e->rt) || e->kind == EntryKind::Func : qns == 0 && !e);
+        // A program can add an overload for its own class to std.
+        if (builtin_std_ && qns == qual_std && e && !e->rt && !in_runtime() && builtin_name(id.sym))
+            builtin_std_ = none_of(trial(), [](const Expr* x) { return unref(x->ty)->is_class() && !is_sf(x->ty); });
         bool std_directive = !lib_using(id.sym) && using_std_;
         if (!qualified && e && e->kind == EntryKind::Template && !e->rt
             && (lib_using(id.sym)
