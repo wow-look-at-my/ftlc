@@ -8852,7 +8852,7 @@ Expr* Parser::user_alloc(Type* t, const char* op, Vec<Expr*> args, SrcLoc loc, b
 }
 
 void Parser::predeclare_alloc_ops() {
-    if (alloc_scan_done_ || alloc_ops_ || !cxx() || in_runtime() || !fn_) return;
+    if (alloc_scan_done_ || !cxx() || in_runtime() || !fn_) return;
     alloc_scan_done_ = true;
     static const u32 sym_new = interner().intern("new"), sym_delete = interner().intern("delete");
     auto named_op = [&](usize k) {
@@ -8921,9 +8921,11 @@ void Parser::global_cands(u32 sym, Vec<Func*>& cands) {
                                                         : nullptr;
     for (; f; f = f->next_overload)
         if (!f->runtime) cands.push_back(f);
-    if (auto it = cands.empty() ? unit_hidden_funcs_.find(sym) : unit_hidden_funcs_.end(); it != unit_hidden_funcs_.end())
+    // A unit can see a placement form of its own and still use the replacement that another unit defines.
+    if (auto it = unit_hidden_funcs_.find(sym); it != unit_hidden_funcs_.end())
         for (Func* g : it->second)
-            if (!g->cls && g->ns == 0 && !g->runtime) cands.push_back(g);
+            if (!g->cls && g->ns == 0 && !g->runtime && none_of(cands, [&](Func* c) { return c == g || same_signature(c->ty, g->ty); }))
+                cands.push_back(g);
 }
 
 Func* Parser::placement_delete(Type* t, bool global, Func* alloc, const char* op, const Vec<Expr*>& pargs) {
