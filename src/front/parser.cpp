@@ -1556,6 +1556,30 @@ bool Parser::fn_unseen(const Func* f) const {
     if (f->view_kept ? !unseen_exact(f) : decl_seen(f->unit, f->loc.line)) return f->seen_unit = u32(at + 1), false;
     return true;
 }
+void Parser::note_var_view(Var* v, SrcLoc loc) {
+    if (!view_filter_ || !cxx() || in_runtime() || user_extern_c_ || v->header_static) return;
+    Pair<u32, u32> at{u32(tu_count_), read_of_line(loc.line)};
+    Vec<Pair<u32, u32>>& all = var_views_[v];
+    if (all.empty() || all.back() != at) all.push_back(at);
+    v->viewed = true;
+}
+bool Parser::var_unseen(const Var* v) const {
+    if ((!v->viewed && !v->header_static) || !cxx() || in_runtime()) return false;
+    if (v->header_static) return !decl_seen(v->unit, v->loc.line);
+    usize at = unit_at_pos();
+    if (!parse_setup.exact_reads || at >= parse_setup.exact_reads->size()) return false;
+    const Vec<u32>& reads = (*parse_setup.exact_reads)[at];
+    return none_of(var_views_.find(v)->second, [&](Pair<u32, u32> e) { return e.first == at || (e.second && reads_have(reads, e.second)); });
+}
+// A declaration with external linkage names the variable of the earlier units.
+void Parser::show_linked_var(u32 name, SrcLoc loc) {
+    if (!view_filter_ || !cxx() || in_runtime() || decl_internal_ || name >= table_.size()) return;
+    for (const Entry& x : table_[name])
+        if (x.kind == EntryKind::Var && x.depth == 0 && !x.rt && !x.member && x.ns == cur_ns_ && !static_cast<Var*>(x.p)->header_static
+            && var_unseen(static_cast<Var*>(x.p)))
+            note_var_view(static_cast<Var*>(x.p), loc), forget_lookup(name);
+}
+
 // True when the current unit reads no declaration of any function in the chain.
 bool Parser::fns_unseen(const Func* f) const {
     if (!cxx() || in_runtime()) return false;
