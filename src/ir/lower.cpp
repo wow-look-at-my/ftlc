@@ -674,7 +674,7 @@ class Lowerer {
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
-        if (f->body &&f->ty->base->is_aggregate() && !f->ty->params.empty()
+        if (f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
             irf->reg_ret = target_is_x64 && (f->attrs & FnAttr::Naked) ? sysv_ret_pieces(f->ty->base, irf->ret_pieces)
                                                                          : reg_ret_pieces(f->ty->base, irf->ret_pieces, 16);
