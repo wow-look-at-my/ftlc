@@ -10,7 +10,7 @@ namespace Ftl {
 void* AstArena::refill(usize size, usize align) {
     usize chunk = size + align > arena_chunk_size ? size + align : arena_chunk_size;
     void* m = chunk == arena_chunk_size ? new_arena_chunk() : std::malloc(chunk);
-    if (chunk == arena_chunk_size) Cold::add(m, Cold::Phase::Front);
+    if (chunk == arena_chunk_size && this == &ast_arena) Cold::add(m, Cold::Phase::Front);
     chunks.push_back({m, chunk});
     cur = reinterpret_cast<usize>(m);
     end = cur + chunk;
@@ -19,17 +19,19 @@ void* AstArena::refill(usize size, usize align) {
     return reinterpret_cast<void*>(p);
 }
 void release_ast() {
-    for (auto [m, n] : ast_arena.chunks) release_arena_chunk(m, n);
-    ast_arena = AstArena{};
+    for (AstArena* a : {&ast_arena, &body_ast}) {
+        for (auto [m, n] : a->chunks) release_arena_chunk(m, n);
+        *a = AstArena{};
+    }
 }
-Vec<Expr*>* Expr::copy_list(const Vec<Expr*>& v) { return new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>(v); }
+Vec<Expr*>* Expr::copy_list(const Vec<Expr*>& v) { return new_list<Expr*>(v); }
 Vec<Expr*>& Expr::args_slow() {
     if (!has_args(kind)) return no_args();
-    return *(list = new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>());
+    return *(list = new_list<Expr*>());
 }
 Vec<Stmt*>& Stmt::list_slow() {
     if (!has_list(kind)) return no_list();
-    return *(items = new (ast_alloc(sizeof(Vec<Stmt*>), alignof(Vec<Stmt*>))) Vec<Stmt*>());
+    return *(items = new_list<Stmt*>());
 }
 bool Type::empty_class() const {
     if (!is_struct() || sd->polymorphic || sd->is_union || !sd->vbases.empty() || sd->lib_base || sd->is_closure)

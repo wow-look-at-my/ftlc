@@ -179,6 +179,7 @@ void Parser::define_pending_var_templates() {
 }
 
 Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
+    AstInto nodes(ast_arena);
     tree_lossy_ = true;
     usize var_init = td->var_init;
     TemplateDef* ooc = var_init ? nullptr : member_var_template_ooc(td, &var_init);
@@ -2039,6 +2040,7 @@ static bool binds_incomplete(const StructDef* sd, bool lazy_too = false) {
 }
 
 Type* Parser::class_body(Type* st, u32 name) {
+    AstInto nodes(ast_arena);
     StructDef* sd = st->sd;
     u32 incomplete_at = incomplete_param_decls_;
     bool member_of_instance = false;
@@ -7057,6 +7059,7 @@ Expr* Parser::destroy(Expr* obj, bool is_virtual_call) {
 }
 
 void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
+    AstInto nodes(body_arena(f));
     Type* saved_class = cur_class_;
     cur_class_ = cls;
     struct NsRestore {

@@ -11,6 +11,7 @@
 #include "front/lexer.cpp"
 #include "front/libimage.cpp"
 #include "front/types.cpp"
+#include "front/body_pack.cpp"
 #include "arch/x64/att_asm.cpp"
 #include "plugin/derive.cpp"
 #include "front/parser_state.cpp"

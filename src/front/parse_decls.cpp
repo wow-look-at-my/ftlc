@@ -6891,6 +6891,7 @@ void Parser::declare_params(Func* f, const Vec<Var*>& params, const Var* lambda_
 }
 
 void Parser::function_body(Func* f, Vec<Var*>& params) {
+    AstInto nodes(body_arena(f));
     if (!f->def_loc.line) f->def_loc = peek().loc();
     if (f->runtime && !in_runtime()) f->user_def = true;
     if (!f->cls && !in_runtime() && interner().name(f->name) == "malloc") user_malloc_ = true;
@@ -7005,6 +7006,7 @@ Func* Parser::global_init_func() {
 }
 
 void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
+    AstInto nodes(ast_arena);
     bool was_ref = g->referenced;
     usize n_objs = static_objs_.size();
     Override defer(constinit_lazy_, lazy);

@@ -5,7 +5,21 @@
 
 namespace Ftl {
 
+// Tables of the front end can name nodes of a body that ends with the unit.
+void Parser::pack_bodies() {
+    BodyKeep keep;
+    for (const Func* f : {global_init_, tls_lazy_})
+        if (f && f->body) keep.stmts.push_back(f->body);
+    for (const auto& [g, e] : constinit_later_) keep.exprs.push_back(e);
+    for (const ConstexprDyn& d : constexpr_dyn_) keep.exprs.push_back(d.init);
+    for (const auto* list : {&noproto_calls_, &thr_printfs_}) keep.exprs.insert(keep.exprs.end(), list->begin(), list->end());
+    for (const auto* list : {&ld_used_ifs_, &thr_used_ifs_}) keep.stmts.insert(keep.stmts.end(), list->begin(), list->end());
+    for (const WrIf& w : wr_ifs_) keep.stmts.push_back(w.s);
+    pack_unit_bodies(keep);
+}
+
 Program Parser::run() {
+    begin_bodies(tables_late_ && !view_on_);
     if (has_exc_) init_exceptions();
     install_diag_context();
     if (unit_c_std && !unit_c_std->empty()) use_c_std((*unit_c_std)[0]);
@@ -15,6 +29,7 @@ Program Parser::run() {
                 next();
                 usize from = tu_start_;
                 end_translation_unit();
+                if (body_packing) pack_bodies();
                 // Later units read few of these tokens: templates, and definitions that another unit repeats.
                 if (cold_tokens_ >> 24) Cold::pack_range(&toks_[from], (tu_start_ - from) * sizeof(Token));
                 if (unit_c_std && tu_count_ < unit_c_std->size()) use_c_std((*unit_c_std)[tu_count_]);
