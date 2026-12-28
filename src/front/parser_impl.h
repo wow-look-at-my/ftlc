@@ -540,7 +540,9 @@ class Parser {
         token_room_ = 65536 + lx.lazy_bytes / 2 + lx.lib_demand_room + coro_room;
         // The room of a very large program costs address space only. A later growth would copy all tokens.
         usize large = toks_.size() >> 24 ? toks_.size() / 4 : 0;
-        toks_.reserve(toks_.size() + token_room_ + large + min<usize>(lx.plugin_attrs.size() * 16384, usize{1} << 22));
+        usize room = toks_.size() + token_room_ + large + min<usize>(lx.plugin_attrs.size() * 16384, usize{1} << 22);
+        if (room > toks_.capacity()) Cold::remove_range(toks_.data(), toks_.size() * sizeof(Token), true);
+        toks_.reserve(room);
         cold_tokens_ = toks_.size();
         Cold::add_range(toks_.data(), cold_tokens_ * sizeof(Token), Cold::Kind::Tokens);
         prog_end_ = toks_.size();
