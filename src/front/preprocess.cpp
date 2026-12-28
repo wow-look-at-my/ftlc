@@ -1797,6 +1797,7 @@ struct Preprocessor {
     Token stringify(const Vec<Token>& arg, const Token& at) {
         String s;
         for (usize k = 0; k < arg.size(); ++k) {
+            if (from_counter(arg[k])) pin_counter();
             bool suffix = udl_suffix_of(arg, k);
             if (k > 0 && !suffix && arg[k].space) s += ' ';
             if (suffix) {
@@ -1859,6 +1860,14 @@ struct Preprocessor {
         return true;
     }
     Token paste(const Token& a, const Token& b) {
+        Token t = pasted(a, b);
+        if (from_counter(a) || from_counter(b)) {
+            if (t.kind == Tok::Ident) counter_made.insert(t.sym), counter_seen = true;
+            else pin_counter();
+        }
+        return t;
+    }
+    Token pasted(const Token& a, const Token& b) {
         if (b.kind == Tok::StrLit && b.suffix == 0 && a.kind == Tok::Ident) {
             StringView n = interner().name(a.sym);
             if (n == "L" || n == "u" || n == "U" || n == "u8") {
@@ -3472,8 +3481,9 @@ struct Preprocessor {
                                               : include_level(use_line(t));
                 if (t.sym == builtin_syms[BCounter] && !open_reads.empty() && !replaying) {
                     read_log.push_back({0, 0, 4, {}});
-                    if (share) note_dep(t.sym, NoValue);
+                    if (in_condition) pin_counter();
                 }
+                if (t.sym == builtin_syms[BCounter]) counter_seen = true;
                 dst->push_back(c);
                 return true;
             }
@@ -4137,6 +4147,120 @@ struct Preprocessor {
     u32 replaying = 0;
     Vec<u32> def_read;
     static constexpr u32 text_bit = 1u << 31;
+    // A read that uses __COUNTER__ only to make names is good for a unit with another counter. A read that uses the
+    // number, or makes a name that some file spells, is good only for the same counter.
+    UnorderedSet<u32> counter_made, counter_known;
+    UnorderedMap<u32, Vec<u32>> counter_names, counter_inside;
+    // The names in the unit so far, each with the shared read that gave it, or 0.
+    UnorderedMap<u32, u32> counter_here;
+    usize counter_from = 0;
+    bool counter_seen = false;
+    bool from_counter(const Token& t) const {
+        return share && ((t.kind == Tok::IntLit && t.suffix == SufCounter)
+                         || (t.kind == Tok::Ident && !counter_made.empty() && counter_made.contains(t.sym)));
+    }
+    void pin_counter() {
+        if (share && !open_reads.empty() && !replaying) note_dep(builtin_syms[BCounter], NoValue);
+    }
+    // A class can number its members: `static constexpr int Base = __COUNTER__;` and then `__COUNTER__ - Base`. Such a
+    // difference is the same for every start of the counter. No text can use Base in another way.
+    struct CounterBase {
+        u32 read;
+        usize at;
+        i64 depth;
+    };
+    UnorderedMap<u32, Vec<CounterBase>> bases_here;
+    UnorderedMap<u32, bool> base_names;
+    bool base_name(u32 sym) {
+        list_names();
+        u32 f = sym < name_files.size() ? name_files[sym] : 0;
+        if (!f || f == many_files) return false;
+        auto [it, fresh] = base_names.try_emplace(sym, true);
+        if (!fresh) return it->second;
+        counter_known.insert(sym);
+        TokenSpan s = file_span(program_files->id_file[f - 1]);
+        auto is = [&](usize k, Tok t) { return k < s.size() && s[k].kind == t; };
+        bool ok = true;
+        for (usize k = 0; k < s.size() && ok; ++k)
+            if (s[k].kind == Tok::Ident && s[k].sym == sym)
+                ok = (is(k + 1, Tok::Assign) && is(k + 2, Tok::Ident) && s[k + 2].sym == builtin_syms[BCounter])
+                    || (k > 1 && is(k - 1, Tok::Minus) && is(k - 2, Tok::Ident) && ends_operand(k + 1 < s.size() ? s[k + 1].kind : Tok::Eof));
+        return base_names[sym] = ok;
+    }
+    static bool ends_operand(Tok t) {
+        return t == Tok::Gt || t == Tok::Shr || t == Tok::RParen || t == Tok::RBrace || t == Tok::RBrack || t == Tok::Comma
+            || t == Tok::Semi || t == Tok::Plus || t == Tok::Minus || t == Tok::Hash || t == Tok::Eof;
+    }
+    // The token is a direct member of a class.
+    bool in_class_body(usize k) const {
+        const Vec<Token>& d = *dst;
+        for (usize depth = 0, end = k - min<usize>(k, 65536); k-- > end;) {
+            if (d[k].kind == Tok::RBrace) ++depth;
+            if (d[k].kind != Tok::LBrace || depth-- != 0) continue;
+            while (k-- > end && d[k].kind != Tok::Semi && d[k].kind != Tok::LBrace && d[k].kind != Tok::RBrace)
+                if (d[k].kind == Tok::KwStruct || d[k].kind == Tok::KwClass) return true;
+            return false;
+        }
+        return false;
+    }
+    bool counts_from_base(usize k, u32 n) {
+        Vec<Token>& d = *dst;
+        auto is = [&](usize j, Tok t) { return j < d.size() && d[j].kind == t; };
+        if (k > 1 && is(k + 1, Tok::Semi) && d[k - 1].kind == Tok::Assign && d[k - 2].kind == Tok::Ident && base_name(d[k - 2].sym)
+            && in_class_body(k)) {
+            bases_here[d[k - 2].sym].push_back({n, k, 0});
+            return true;
+        }
+        if (!k || !is(k + 1, Tok::Minus) || !is(k + 2, Tok::Ident) || k + 3 >= d.size() || !ends_operand(d[k + 3].kind)
+            || !base_name(d[k + 2].sym))
+            return false;
+        Tok before = d[k - 1].kind;
+        if (before != Tok::LParen && before != Tok::Comma && before != Tok::Assign && before != Tok::Lt && before != Tok::LBrace
+            && before != Tok::LBrack && before != Tok::KwReturn)
+            return false;
+        Vec<CounterBase>& here = bases_here[d[k + 2].sym];
+        while (!here.empty()) {
+            CounterBase& b = here.back();
+            for (; b.at < k && b.depth >= 0; ++b.at) b.depth += d[b.at].kind == Tok::LBrace ? 1 : d[b.at].kind == Tok::RBrace ? -1 : 0;
+            if (b.depth >= 0) return b.read == n;
+            here.pop_back();
+        }
+        return false;
+    }
+    void note_counter() {
+        usize from = min(exchange(counter_from, dst->size()), dst->size());
+        if (!share || !exchange(counter_seen, false)) return;
+        u32 n = open_reads.empty() ? 0 : open_reads.back().n;
+        for (usize k = from; k < dst->size(); ++k) {
+            Token& t = (*dst)[k];
+            if (!from_counter(t)) continue;
+            if (t.kind == Tok::IntLit) {
+                if (!counts_from_base(k, n)) pin_counter();
+                continue;
+            }
+            if (spelled(t.sym)) {
+                pin_counter();
+                continue;
+            }
+            if (auto it = counter_here.find(t.sym); it != counter_here.end() && it->second) {
+                t.sym = interner().intern(String(interner().name(t.sym)) + ".u" + std::to_string(unit_at));
+                lx.pasted_syms.push_back(t.sym);
+            }
+            counter_here.try_emplace(t.sym, 0), counter_known.insert(t.sym);
+            if (n)
+                if (Vec<u32>& v = counter_names[n]; !std::ranges::contains(v, t.sym)) v.push_back(t.sym);
+        }
+    }
+    bool counter_hold(u32 n) {
+        auto it = counter_inside.find(n);
+        return it == counter_inside.end() || std::ranges::all_of(it->second, [&](u32 m) {
+            return (m != n && has_read(m, read_guard_sym[m]))
+                || std::ranges::none_of(counter_names[m], [&](u32 sym) {
+                       auto at = counter_here.find(sym);
+                       return at != counter_here.end() && at->second != m;
+                   });
+        });
+    }
     void set_def_read(u32 sym, u32 n) {
         if (sym >= def_read.size()) def_read.resize(sym + 256, 0);
         def_read[sym] = n;
@@ -4310,7 +4434,9 @@ struct Preprocessor {
         u32 d = sym < def_read.size() ? def_read[sym] : 0;
         bool cond_value = conditional_of[value] != 0;
         if (earlier && (value == GuardedDefine ? is_defined(sym) : value != Defined && !cond_value && value_of(sym) != value)) d = 0;
-        if (u32 m = d & ~text_bit; m && !via && m != open_reads.back().n && value != Undefined && value != GuardedDefine)
+        // A unit that has the read m also has the reads inside m.
+        auto inside = [&](u32 m) { return any_of(open_reads, [&](const OpenRead& r) { return r.n == m; }); };
+        if (u32 m = d & ~text_bit; m && !via && value != Undefined && value != GuardedDefine && !inside(m))
             if (auto [at, fresh] = used_at.try_emplace(u64{m} << 32 | sym, 0); fresh || used_from[m][at->second].value != value)
                 at->second = u32(used_from[m].size()), used_from[m].push_back({value, sym, serial_of(sym)});
         auto own = [&](const OpenRead& r) {
@@ -4350,6 +4476,11 @@ struct Preprocessor {
             if (in[j].kind != Tok::Ident) continue;
             if (in[j].sym == sym_defined) {
                 after_defined = true;
+                continue;
+            }
+            // The expansion pins the counter itself.
+            if (in[j].sym == builtin_syms[BCounter]) {
+                after_defined = false;
                 continue;
             }
             u32 v = value_of(in[j].sym);
@@ -4502,21 +4633,32 @@ struct Preprocessor {
             u32 sym = s[k].sym;
             if (sym >= name_files.size()) name_files.resize(sym + 1 + sym / 2, 0);
             u32& at = name_files[sym];
+            u32 was = at;
             if (!at || at == id + 1) at = id + 1;
             else if (at != many_files) {
                 at = many_files;
                 if (lone_prototypes.contains(sym)) file_reads.clear();
             }
+            if (at != was && counter_known.contains(sym)) {
+                file_reads.clear();
+                if (at == many_files) base_names[sym] = false;
+            }
         }
     }
+    bool spelled(u32 sym) {
+        list_names();
+        return sym < name_files.size() && name_files[sym];
+    }
     // No unit can define a static prototype when one file alone has its name, so units can share the read.
+    void list_names() {
+        if (!name_files.empty()) return;
+        name_files.resize(1024, 0);
+        for (u32 f = 0; f + 1 < program_files->tok_begin.size(); ++f) note_name_files(file_span(f), program_files->id[f]);
+        for (usize k = 0; k < late.size(); ++k)
+            note_name_files(TokenSpan(late[k]), program_files->id[program_files->tok_begin.size() - 1 + k]);
+    }
     bool lone_prototype(u32 sym) {
-        if (name_files.empty()) {
-            name_files.resize(1024, 0);
-            for (u32 f = 0; f + 1 < program_files->tok_begin.size(); ++f) note_name_files(file_span(f), program_files->id[f]);
-            for (usize k = 0; k < late.size(); ++k)
-                note_name_files(TokenSpan(late[k]), program_files->id[program_files->tok_begin.size() - 1 + k]);
-        }
+        list_names();
         bool lone = sym && sym < name_files.size() && name_files[sym] && name_files[sym] != many_files;
         if (lone) lone_prototypes.insert(sym);
         return lone;
@@ -4766,6 +4908,7 @@ struct Preprocessor {
         }
     }
     void note_types() {
+        note_counter();
         u32 n = open_reads.empty() ? 0 : open_reads.back().n;
         for (types_from = min(types_from, dst->size()); types_from < dst->size(); ++types_from) type_token((*dst)[types_from], n);
     }
@@ -4805,18 +4948,25 @@ struct Preprocessor {
     void have_read(u32 n, bool shared = false) {
         SrcLoc after = dst->empty() ? SrcLoc{} : dst->back().loc();
         Vec<u32> work{n};
+        auto add_inside = [&](u32 m) {
+            if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
+        };
         while (!work.empty()) {
             u32 m = take_back(work);
             if (auto u = unit_read_of.find(read_file[m]); m != n && u != unit_read_of.end() && u->second != m) continue;
             if (m != n && own_ctx.contains(m)) {
-                if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
+                add_inside(m);
                 continue;
             }
             if (!unit_reads_all.insert(m).second) continue;
-            if (shared) read_at.push_back({m, after});
+            if (shared) {
+                read_at.push_back({m, after});
+                if (auto it = counter_names.find(m); it != counter_names.end())
+                    for (u32 sym : it->second) counter_here[sym] = m;
+            }
             if (auto it = types_in.find(m); it != types_in.end())
                 for (const TypeDecl& d : it->second) see_type(d, m);
-            if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
+            add_inside(m);
         }
     }
     void share_read(u32 n) {
@@ -4893,8 +5043,8 @@ struct Preprocessor {
         if (!skip && (g || po || bg))
             if (auto it = file_reads.find(id); it != file_reads.end())
                 for (const FileRead& r : it->second)
-                    if (r.ctx == include_ctx && deps_hold(r.n) && nested_hold(r.n) && plain_hold(r.n)
-                        && types_hold(r.n)) {
+                    if (r.ctx == include_ctx && deps_hold(r.n) && nested_hold(r.n) && counter_hold(r.n)
+                        && plain_hold(r.n) && types_hold(r.n)) {
                         same = r.n;
                         break;
                     }
@@ -4982,26 +5132,32 @@ struct Preprocessor {
         }
         read_kept[r.n] = r.kept;
         read_deps[r.n] = std::move(r.deps);
-        Vec<u32> inside;
+        Vec<u32> inside, named;
+        if (counter_names.contains(r.n)) named.push_back(r.n);
         if (auto it = reads_inside.find(r.n); it != reads_inside.end())
             for (u32 c : it->second) {
+                if (auto s = counter_inside.find(c); s != counter_inside.end()) add_statics(named, s->second);
                 if (used_from.contains(c)) inside.push_back(c);
                 if (auto s = used_inside.find(c); s != used_inside.end()) inside.insert(inside.end(), s->second.begin(), s->second.end());
             }
         sort(inside);
         inside.erase(std::unique(inside.begin(), inside.end()), inside.end());
         if (!inside.empty()) used_inside[r.n] = std::move(inside);
+        if (!named.empty()) counter_inside[r.n] = std::move(named);
         Vec<FileRead>& fr = file_reads[read_file[r.n]];
         if (fr.size() < 32 && r.kept && !r.own) fr.push_back({std::move(r.ctx), r.n});
     }
     bool sharing() const { return share && (!unit_langs || (*unit_langs)[unit]); }
     void end_sharing() {
         file_reads.clear(), read_deps.clear(), read_nested.clear(), reads_inside.clear(), read_guards.clear();
+        counter_names.clear(), counter_inside.clear();
         types_in.clear(), type_keys.clear(), type_uses.clear(), unsure_uses.clear(), type_used_at.clear();
         statics_in.clear(), own_ctx.clear();
         used_from.clear(), used_at.clear(), used_inside.clear(), same_value.clear(), plain_in.clear();
     }
     void note_unit_reads() {
+        note_counter();
+        counter_made.clear(), counter_here.clear(), bases_here.clear();
         UnorderedSet<u32> files(unit_files.begin(), unit_files.end());
         for (u32 m : unit_reads_all) files.insert(read_file[m]);
         Vec<u32>& s = program_files->unit_read_sets.emplace_back();

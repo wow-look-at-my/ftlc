@@ -421,8 +421,11 @@ bool Parser::explicit_reading(Type* c, usize at) {
         all.push_back(std::move(own));
         own.marks.clear();
         sd->method_index = nullptr, sd->acc_paths = 0;
-        for (Func* f : prog_.funcs)
+        for (Func* f : prog_.funcs) {
             if (f->first_class && f->first_class->sd == sd) f->first_class = nullptr;
+            for (Type*& t : f->operand_fit)
+                if (t && t->is_class() && t->sd == sd) t = nullptr;
+        }
     }
     // The first reading lists every member that varies.
     for (const ReadingMark& m : own.marks)

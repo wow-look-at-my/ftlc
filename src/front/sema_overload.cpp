@@ -2422,6 +2422,42 @@ bool Parser::pick_memo_key(const Vec<Func*>& cands, const Vec<Expr*>& args, cons
     return true;
 }
 
+// Thousands of operators can share one name, and most take another enumeration or class than the operands have.
+static Type any_operand;
+
+// The type of an operand that converts to no other enumeration or class but its bases.
+Parser::OperandKeys Parser::operand_keys(const Expr* o) {
+    if (o->kind == ExprKind::InitList || o->kind == ExprKind::FuncRef || o->kind == ExprKind::Desig || o->kind == ExprKind::Str) return {};
+    Type* t = Types::unqual(unref(o->ty));
+    if (t->is_class() ? is_rt_scalar(t) || is_function_wrapper(t) || !lacks_conversions(t) : !t->is_arith() && !t->is_ptr()) return {};
+    return {false, t};
+}
+
+Type* Parser::operand_fit(Func* f, usize i) {
+    if (Type* t = f->operand_fit[i]) return t;
+    usize at = sret_count(f) + i;
+    Type* p = has_this(f) || f->runtime || at >= f->ty->params.size() ? nullptr : f->ty->params[at];
+    if (!p || p->mem_of || p->nullp) return f->operand_fit[i] = &any_operand;
+    Type* t = Types::unqual(unref(p));
+    if (t->is_enum) return f->operand_fit[i] = t;
+    if (!t->is_class() || !t->sd->user_class || is_rt_scalar(t) || is_function_wrapper(t)) return f->operand_fit[i] = &any_operand;
+    const MethodIndex* bits = conversion_bits(t->sd);
+    // An incomplete class can get a converting constructor later.
+    if (!bits) return &any_operand;
+    return f->operand_fit[i] = bits->closed ? t : &any_operand;
+}
+
+bool Parser::operands_fit(Func* f, const OperandKeys* keys, usize n) {
+    for (usize i = 0; i < n; ++i) {
+        if (keys[i].any) continue;
+        Type *want = operand_fit(f, i), *t = keys[i].t;
+        if (want == &any_operand || want == t) continue;
+        if (want->is_enum || !t->is_class()) return false;
+        if (want->sd != t->sd && (t->sd->bases.empty() || !is_base_of(want, t, nullptr))) return false;
+    }
+    return true;
+}
+
 bool Parser::narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& args, Vec<Func*>& out) {
     if (args.empty() || !cxx() || args[0]->kind == ExprKind::InitList || args[0]->kind == ExprKind::Desig) return false;
     Type* a = unref(args[0]->ty);
@@ -4426,8 +4462,11 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
     auto add = [&](Func* f) {
         if (!contains(cands, f)) cands.push_back(f);
     };
+    OperandKeys keys[2];
+    usize n_keys = cxx() && !in_runtime() && operands.size() <= 2 ? operands.size() : 0;
+    for (usize i = 0; i < n_keys; ++i) keys[i] = operand_keys(operands[i]);
     auto add_chain = [&](Func* f) {
-        if (!lean) append_chain(cands, f, [](const Func*) { return true; });
+        if (!lean) append_chain(cands, f, [&](Func* g) { return operands_fit(g, keys, n_keys); });
     };
     auto add_entry = [&](const Entry* x) {
         if (x && x->kind == EntryKind::Func) {
@@ -4456,6 +4495,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
     };
     if (nss_.size() > 1 || !friend_tmpls_.empty() || in_runtime() || (e && !e->rt && any_of(operands, befriends)))
         adl_cands(sym, operands, e, nullptr, cands);
+    if (n_keys) erase_if(cands, [&](Func* f) { return !operands_fit(f, keys, n_keys); });
     if (std::all_of(operands.begin(), operands.end(), [&](Expr* o) { return library_type(o->ty); })) {
         if (sym < table_.size())
             for (usize i = table_[sym].size(); i-- > 0;)

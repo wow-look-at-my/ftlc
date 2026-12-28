@@ -753,6 +753,13 @@ class Parser {
                       bool obj_first, bool copy_init);
     bool pick_memo_key(const Vec<Func*>& cands, const Vec<Expr*>& args, const char* what, bool obj_first,
                        bool copy_init, String& key);
+    struct OperandKeys {
+        bool any = true;
+        Type* t = nullptr;
+    };
+    OperandKeys operand_keys(const Expr* o);
+    Type* operand_fit(Func* f, usize i);
+    bool operands_fit(Func* f, const OperandKeys* keys, usize n);
     bool narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& args, Vec<Func*>& out);
     UnorderedMap<String, Func*> pick_memo_;
     static constexpr char op_what[] = "operator";
@@ -3192,6 +3199,13 @@ class Parser {
     u32 poly_epoch_ = 1, polished_epoch_ = 0;
     usize dispatch_checked_ = 0;
     usize ids_classes_ = 0, ids_subs_ = 0;
+    // While units follow, a dispatch table has no body: its size grows with the program. Each unit makes the functions
+    // that the tables need from it, in the scope of that unit. The bodies come after the last unit.
+    bool tables_late_ = parse_setup.main_lines != nullptr;
+    usize late_dispatch_ = 0, late_objects_ = 0, late_typeids_ = 0;
+    UnorderedMap<StructDef*, Vec<Func*>> dispatched_;
+    void use_overriders();
+    void begin_tables();
     UnorderedMap<Func*, u32> ids_built_;
     void list_poly_bases();
     Vec<Type*> poly_family(Type* t);

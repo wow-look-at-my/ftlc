@@ -3103,6 +3103,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     else lex(src, lx, false, from_image ? place_library_tokens : nullptr, &load);
     if (lex_options.files) {
         lex_options.files = nullptr;
+        if (front_units) inc.exists_cache = {}, inc.canon_cache = {};
         if (opt.deps || object) {
             for (u32 f : plan.pushed) {
                 deps.push_back(plan.paths[f]);

@@ -713,6 +713,8 @@ struct Func {
     Func* queued_by = nullptr;
     Func* sole_user = nullptr;
     Type* first_class = nullptr;
+    // Per operand of an operator: the one enumeration or class that the parameter can take. See Parser::operand_fit.
+    Type* operand_fit[2] = {};
     Func* link = nullptr;
     Func* next_overload = nullptr;
     TemplateDef* inst_of = nullptr;
