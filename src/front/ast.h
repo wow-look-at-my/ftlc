@@ -498,14 +498,26 @@ inline const Vec<Stmt*> no_stmts;
 struct AstArena {
     usize cur = 0, end = 0;
     Vec<Pair<void*, usize>> chunks;
+    // The argument and statement lists of the arena. Each one owns heap memory.
+    Vec<void*> lists;
     void* refill(usize size, usize align);
+    void* alloc(usize size, usize align) {
+        usize p = (cur + align - 1) & ~(align - 1);
+        if (p + size > end) return refill(size, align);
+        cur = p + size;
+        return reinterpret_cast<void*>(p);
+    }
 };
-inline AstArena ast_arena;
-inline void* ast_alloc(usize size, usize align) {
-    usize p = (ast_arena.cur + align - 1) & ~(align - 1);
-    if (p + size > ast_arena.end) return ast_arena.refill(size, align);
-    ast_arena.cur = p + size;
-    return reinterpret_cast<void*>(p);
+// The nodes of function bodies have their own arena when units follow. See front/body_pack.h.
+inline AstArena ast_arena, body_ast;
+inline AstArena* ast_at = &ast_arena;
+inline bool body_packing = false;
+inline void* ast_alloc(usize size, usize align) { return ast_at->alloc(size, align); }
+template <class T, class... A>
+Vec<T>* new_list(A&&... from) {
+    auto* v = new (ast_alloc(sizeof(Vec<T>), alignof(Vec<T>))) Vec<T>(std::forward<A>(from)...);
+    if (ast_at == &body_ast) ast_at->lists.push_back(v);
+    return v;
 }
 void release_ast();
 
@@ -553,7 +565,7 @@ struct Expr {
     const Vec<Expr*>& args() const { return has_args(kind) && list ? *list : no_exprs; }
     const Vec<Expr*>& cargs() const { return args(); }
     void set_args(Vec<Expr*>&& v) {
-        list = new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>(std::move(v));
+        list = new_list<Expr*>(std::move(v));
     }
     Expr* third() const { return kind == ExprKind::Cond ? c : nullptr; }
     Stmt* body_stmt() const { return kind == ExprKind::StmtExpr ? stmt : nullptr; }
@@ -623,6 +635,34 @@ inline i64 Stmt::case_hi() const { return kind == StmtKind::Case && expr ? expr-
 static_assert(sizeof(Stmt) == (sizeof(void*) == 8 ? 56 : 40));
 
 struct LazyBody;
+
+// The body of a function: nodes, or their packed form. A reader of the nodes unpacks them; a test for a body does not.
+class FuncBody {
+   public:
+    FuncBody() = default;
+    FuncBody(const FuncBody& o) : v_(o.v_) { note(); }
+    FuncBody& operator=(const FuncBody& o) { return v_ = o.v_, note(), *this; }
+    FuncBody& operator=(Stmt* s) { return v_ = reinterpret_cast<uptr>(s), note(), *this; }
+    explicit operator bool() const { return v_ != 0; }
+    operator Stmt*() const {
+        if (v_ & 1) [[unlikely]] unpack();
+        return reinterpret_cast<Stmt*>(v_);
+    }
+    Stmt* operator->() const { return *this; }
+    [[nodiscard]] bool packed() const { return v_ & 1; }
+    [[nodiscard]] Stmt* nodes() const { return reinterpret_cast<Stmt*>(v_); }
+    [[nodiscard]] const u8* bytes() const { return reinterpret_cast<const u8*>(v_ & ~uptr{1}); }
+    void set_packed(const u8* p) { v_ = reinterpret_cast<uptr>(p) | 1; }
+
+   private:
+    void note();
+    void unpack() const;
+    uptr v_ = 0;
+};
+void note_body(FuncBody* b);
+inline void FuncBody::note() {
+    if (body_packing && v_ && !(v_ & 1)) note_body(this);
+}
 
 using ParamCv = SmallVec<u8, 8>;
 struct Func {
@@ -707,7 +747,7 @@ struct Func {
     SrcLoc loc;
     SrcLoc def_loc{};
     Type* ty;
-    Stmt* body = nullptr;
+    FuncBody body;
     Vec<Pair<i64, Func*>> fp_table;
     LazyBody* lazy = nullptr;
     Func* used_from = nullptr;
