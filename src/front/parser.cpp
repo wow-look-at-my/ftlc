@@ -2109,10 +2109,12 @@ bool Parser::link_earlier_unit_instance(Func* f) {
         named.push_back(prog_.funcs[i]);
     if (named.empty()) return false;
     reverse(named);
-    String sig = Types::signature(f), fk = key(f);
+    // The key of an instance takes a walk over all instances of its template.
+    Optional<String> fk;
     for (Func* g : named)
         if (g != f && g->name == f->name && g->inst_of && g->inst_of != f->inst_of && g->body && !g->runtime
-            && same_type(g->ty, f->ty) && Types::signature(g) == sig && key(g) == fk) {
+            && same_type(g->ty, f->ty) && Types::signature(g) == Types::signature(f)
+            && key(g) == (fk ? *fk : fk.emplace(key(f)))) {
             f->link = g;
             f->lazy = nullptr;
             use(g);
@@ -2164,10 +2166,10 @@ void Parser::define_decl_only_instances() {
             if (const Entry* e = lookup_in(td->ns, td->name); e && e->kind == EntryKind::Template)
                 for (int alike = 1; alike >= 0 && !td->def; --alike)
                     for (auto* t = static_cast<TemplateDef*>(e->p); t && !td->def; t = t->next)
-                        if (t != td && t->params.size() == td->params.size() && t->sig_params == td->sig_params
+                        if (t != td && t->pos >= tu_start_ && !t->runtime && t->ns == td->ns
+                            && t->params.size() == td->params.size() && t->sig_params == td->sig_params
                             && (alike ? param_spelling(t) == param_spelling(td) : t->sig_shape == td->sig_shape)
-                            && t->constraints() == td->constraints()
-                            && t->ns == td->ns && !t->runtime && t->pos >= tu_start_)
+                            && t->constraints() == td->constraints())
                             td->def = t->def ? t->def : t->fwd_decl ? nullptr : t;
         f->lazy = lazy;
         // Another overload can have the same shape: its parameters need not even form with these arguments.
