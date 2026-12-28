@@ -2,8 +2,9 @@ static_assert(__COUNTER__ == 0);
 static_assert(__COUNTER__ == 1);
 #include "two.h"
 namespace {
-struct Own : One {
-    static constexpr int after = __COUNTER__ - Base;
+struct Own {
+    static constexpr int Start = __COUNTER__;
+    static constexpr int after = __COUNTER__ - Start;
 };
 struct Mine {
     NUMBERED();
