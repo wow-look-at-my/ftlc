@@ -529,7 +529,8 @@ void Parser::finish_exceptions() {
             Override no_check(no_exc_check_, true);
             (void)destroy_any(deref(cast(var_ref(exc_free_->params[0], SrcLoc{}), ptr(t)), SrcLoc{}));
         }
-        drain_lazy();
+        // Most objects need nothing new.
+        if (!lazy_queue_.empty() || (k == static_objs_.size() && a == exc_types_.size())) drain_lazy();
     }
     auto fnptr_conv = [&](Type* f, Type* g) {
         if (f->kind != TypeKind::Func || g->kind != TypeKind::Func || !f->nx || g->nx || f->variadic != g->variadic
