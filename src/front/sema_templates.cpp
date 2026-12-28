@@ -929,6 +929,7 @@ bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, Src
     for (const Entry& x : table_[td->name])
         if (other(x) && x.p != td && same(static_cast<const TemplateDef*>(x.p))) known = static_cast<TemplateDef*>(x.p);
     if (!known) td->class_fwd = fwd;
+    if (!known && old) note_split(old->pos, td->pos, td->name);
     declare(td->name, EntryKind::Template, known ? known : td, 0, loc);
     return true;
 }

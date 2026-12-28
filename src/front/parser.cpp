@@ -1651,7 +1651,11 @@ bool Parser::names_differ(usize a, usize b, usize n) const {
     for (usize k = 0; k < n; ++k) {
         if (toks_[a + k].kind != Tok::Ident || !names_differ_.contains(toks_[a + k].sym)) continue;
         const NameMeaning *x = meaning(a + k, toks_[a + k].sym), *y = meaning(b + k, toks_[b + k].sym);
-        if (x && y && !same_meaning(*x, *y)) return true;
+        if (x && y && !same_meaning(*x, *y)) {
+            if (debug_env().splits)
+                std::fprintf(stderr, "names %s: %s | %s\n", String(interner().name(toks_[a + k].sym)).c_str(), diag_where(toks_[x->at].loc()).c_str(), diag_where(toks_[y->at].loc()).c_str());
+            return true;
+        }
     }
     return false;
 }

@@ -3076,6 +3076,7 @@ class Parser {
     UnorderedMap<Type*, usize> tu_tag_pos_;
     UnorderedMap<u32, TuTag> tu_prev_tags_;
     usize tu_first_difference(usize a, usize b, bool to_semi = false) const;
+    void note_split(usize a, usize b, u32 name) const;
     struct NameMeaning {
         usize at;
         u32 ns, unit, line;
@@ -3116,14 +3117,30 @@ class Parser {
     UnorderedMap<u64, CNode> c_nodes_;
     Vec<Pair<Var*, Type*>> c_viewed_;
     bool c_unit_ready_ = false;
+    // A member with an `explicit` or an access that depends on the unit.
+    struct ReadingMark {
+        enum What : u8 { Explicit, Access };
+        Func* f;
+        TemplateDef* t;
+        What what;
+        u8 value;
+    };
     struct ExplicitReading {
         u32 unit, read;
-        Vec<Pair<Func*, bool>> fns;
+        Vec<ReadingMark> marks;
     };
+    // The token `at` of the first text is `explicit` in one text only, or an access label that differs.
+    struct ReadingDiff {
+        usize at;
+        ReadingMark::What what;
+        u8 first, second;
+    };
+    bool same_class_text(usize a, usize b, Vec<ReadingDiff>& diffs) const;
     UnorderedMap<StructDef*, Vec<ExplicitReading>> explicit_readings_;
     usize explicit_at_ = SIZE_MAX;
     u32 explicit_epoch_ = 0;
-    void set_explicit(Func* f, bool on);
+    void set_mark(const ReadingMark& m);
+    static bool marked(const ExplicitReading& r, const ReadingMark& m);
     void fresh_memos(TemplateDef* td) {
         if (exchange(td->memo_epoch, explicit_epoch_) == explicit_epoch_) [[likely]]
             return;

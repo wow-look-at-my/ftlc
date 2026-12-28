@@ -322,6 +322,7 @@ struct DebugEnv {
     const char* libimage = std::getenv("FTLC_LIBIMAGE");
     const char* demand_all = std::getenv("FTLC_DEMAND_ALL");
     const char* syms = std::getenv("FTLC_SYMS");
+    const char* splits = std::getenv("FTLC_SPLITS");
     bool verify_memo = [] {
         const char* v = std::getenv("FTLC_VERIFY_MEMO");
         return v && *v && *v != '0';
