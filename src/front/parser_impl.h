@@ -1091,8 +1091,7 @@ class Parser {
     void member_class_template(Type* cls, TemplateDef* td);
     void inherit_template_defaults(Vec<TParamDef>& to, const Vec<TParamDef>& from);
     // The names of the class templates that have several definitions in the program.
-    UnorderedSet<u32> several_templates_;
-    bool other_class_template(const Entry* e, TemplateDef* td, bool fwd, SrcLoc loc);
+    bool other_class_template(const Entry*& e, TemplateDef* td, bool fwd, SrcLoc loc);
     void define_forward_template(TemplateDef* old, Vec<TParamDef> params, usize pos);
     void add_member_templates(Type* cls, u32 name, Vec<Expr*>& args, Vec<Func*>& out, bool with_obj);
     bool deduce(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out);
