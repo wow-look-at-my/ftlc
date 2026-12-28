@@ -6455,7 +6455,7 @@ void Parser::top_level() {
                             td = static_cast<TemplateDef*>(te->p);
                     if (td && !spec_args_.empty()) {
                         Func* f = declare_func(decl_name, ty, dloc, params);
-                        td->func_inst[targ_key(template_args(td, spec_args_))] = f, ++td->func_epoch, forget_func_hits();
+                        td->unit_state = 1, td->func_inst[targ_key(template_args(td, spec_args_))] = f, ++td->func_epoch, forget_func_hits();
                         f->tmpl_inst = true;
                         deleted_specs_.insert(f);
                         deleted_templates_ = true;
@@ -6523,6 +6523,7 @@ void Parser::top_level() {
                     if (te && te->kind == EntryKind::Template) td = static_cast<TemplateDef*>(te->p);
                 }
                 if (td && !spec_args_.empty()) {
+                    td->unit_state = 1;
                     Func*& inst = td->func_inst[targ_key(template_args(td, spec_args_))];
                     if (inst && inst != f && !inst->body && !inst->lazy && !inst->link && inst->tmpl_inst) inst->link = f;
                     inst = f, ++td->func_epoch, forget_func_hits();

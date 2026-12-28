@@ -893,9 +893,29 @@ bool Parser::member_var_template_def(TemplateDef* td) {
 }
 
 // Two units can define class, alias or variable templates of one name with different texts. Each unit then sees its own.
+bool Parser::unit_state_template(TemplateDef* td) const {
+    if (td->unit_state) return td->unit_state == 2;
+    if (td->fwd_decl || td->owner || td->runtime) return false;
+    td->unit_state = 1;
+    usize i = td->pos;
+    bool internal = false;
+    for (; toks_[i].kind != Tok::LBrace; ++i) {
+        if (toks_[i].kind == Tok::Eof || toks_[i].kind == Tok::Semi) return false;
+        internal |= toks_[i].kind == Tok::KwStatic;
+    }
+    for (usize end = internal ? closer(i) : i; i < end; ++i)
+        if (toks_[i].kind == Tok::KwStatic && toks_[i + 1].kind != Tok::KwConstexpr) return td->unit_state = 2, true;
+    return false;
+}
+
 // Two places in the source with internal linkage are two templates, also with the same text.
 bool Parser::internal_place(const TemplateDef* td, const TemplateDef* old) const {
     bool internal = false;
+    // The position can be that of the type: the specifiers come before it.
+    for (usize i = td->pos; i-- > 0 && !internal
+             && (toks_[i].kind == Tok::KwConstexpr || toks_[i].kind == Tok::KwInline || toks_[i].kind == Tok::KwStatic
+                 || (toks_[i].kind == Tok::Ident && toks_[i].sym == S_constinit));)
+        internal = toks_[i].kind == Tok::KwStatic;
     for (usize i = td->pos; !internal && toks_[i].kind != Tok::Eof; ++i) {
         if (toks_[i].kind == Tok::LBrace || toks_[i].kind == Tok::Semi || toks_[i].kind == Tok::Assign
             || (toks_[i].kind == Tok::Ident && toks_[i].sym == td->name))
@@ -6443,6 +6463,11 @@ bool Parser::names_incomplete(const Vec<TArg>& args) const {
 
 Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     if (args.size() > td->params.size()) return nullptr;
+    if (view_filter_ && td->unit_state != 1 && td->inst_unit != tu_count_ && unit_state_template(td)) {
+        td->inst_unit = u32(tu_count_);
+        td->func_inst.clear();
+        ++td->func_epoch, forget_func_hits();
+    }
     InstHit& hit = inst_hit(func_hits_, inst_hash(td, args));
     if (hit.td == td && same_targs(hit.args, args)) return hit.f;
     StringView kv = targ_key_view(args);

@@ -170,6 +170,9 @@ struct TemplateDecl {
     u8 access = 0;
     bool is_var = false;
     bool class_fwd = false;
+    // 2: a function template with internal linkage and a static local variable, so each unit has its own instances.
+    u8 unit_state = 0;
+    u32 inst_unit = 0;
     bool ttp_exact = false;
     bool ttp_pack = false;
     u16 sig_required = 0;
@@ -1091,6 +1094,7 @@ class Parser {
     void member_class_template(Type* cls, TemplateDef* td);
     void inherit_template_defaults(Vec<TParamDef>& to, const Vec<TParamDef>& from);
     // The names of the class templates that have several definitions in the program.
+    bool unit_state_template(TemplateDef* td) const;
     bool internal_place(const TemplateDef* td, const TemplateDef* old) const;
     bool other_class_template(const Entry*& e, TemplateDef* td, bool fwd, SrcLoc loc);
     void define_forward_template(TemplateDef* old, Vec<TParamDef> params, usize pos);
