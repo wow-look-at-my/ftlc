@@ -1392,6 +1392,21 @@ u64 Parser::arg_type_key(Type* t) {
     return u64(t->kind) << 1 | 1;
 }
 
+// Zero: the result has no memo.
+u64 Parser::ctor_memo_key(StructDef* sd, Expr* a) {
+    Type* t = unref(a->ty);
+    if (conv_ctor_depth_ || a->kind == ExprKind::InitList || a->kind == ExprKind::FuncRef || a->kind == ExprKind::Str
+        || a->kind == ExprKind::Desig || verifying_unrelated_ || sd->lazy || !sd->complete || explicit_readings_.contains(sd)
+        || (t->is_class() ? t->sd->lazy || !t->sd->complete || explicit_readings_.contains(t->sd)
+            : t->is_ptr() ? t->nullp || t->mem_of != nullptr : !t->is_arith() || t->mem_of || zero_literal(a) || a->bit_width))
+        return 0;
+    u64 shape = u64{in_runtime()} | u64{decltype_depth_ != 0} << 1 | u64{is_rvalue(a)} << 2 | u64{a->xvalue} << 3
+        | u64{a->is_lvalue()} << 4 | u64{plain_rvalue(a)} << 5 | u64{obj_const(a)} << 6 | u64{obj_vol(a)} << 7
+        | u64{arg_obj_cv(a)} << 8 | u64{sfinae_ != 0} << 16 | u64{t->is_ptr() && points_to_const(a)} << 17;
+    u64 h = (reinterpret_cast<uptr>(sd) * 0x9E3779B97F4A7C15ull ^ reinterpret_cast<uptr>(a->ty)) * 0x9E3779B97F4A7C15ull;
+    return (h ^ h >> 29) * 0x100000001B3ull + shape * 0xBF58476D1CE4E5B9ull | 1;
+}
+
 MethodIndex* Parser::index_ctors(StructDef* sd) {
     const Vec<Func*>& all = methods_named(sd, sd->name);
     MethodIndex* ix = method_index(sd);
@@ -1912,92 +1927,106 @@ class_ref:
                 return conversion_fn();
             if (const MethodIndex* bits = conversion_bits(b->sd); bits && bits->closed && !verifying)
                 return conversion_fn();
-            complete_lazy(b);
-            // A check of one constructor can make an instance of another.
-            usize plain = 0, inst = 0;
-            u64 akey = arg_type_key(a->ty);
-            auto next_ctor = [&]() -> Func* {
-                MethodIndex* ix = index_ctors(b->sd);
-                if (plain < ix->ctors.size()) return ix->ctors[plain++];
-                auto it = ix->ctor_instances.find(akey);
-                return it != ix->ctor_instances.end() && inst < it->second.size() ? it->second[inst++] : nullptr;
-            };
-            while (Func* c = next_ctor()) {
-                if (c->is_explicit) continue;
-                usize first = (c->ty->base->kind == TypeKind::Void ? 0 : sret_count(c)) + 1;
-                if (c->ty->params.size() <= first) return seq(ConvSeq::User, ConvSeq::Exact);
-                Type* cp = c->ty->params[first];
-                if (c->tmpl_inst && !same_type(Types::unqual(unref(cp)), Types::unqual(unref(a->ty)))) continue;
-                if (conv_ctor_depth_ > 3) continue;
-                ++conv_ctor_depth_;
-                bool std = conv_seq(nullptr, cp, a, false, true).kind == ConvSeq::Standard;
-                --conv_ctor_depth_;
-                if (std) return seq(ConvSeq::User, ConvSeq::Exact);
-            }
-            Vec<Type*> from;
-            if (b->sd->inherit_ctors && b->sd->inherit_ctors->sd != b->sd) from.push_back(b->sd->inherit_ctors);
-            from.insert(from.end(), b->sd->inherit_more.begin(), b->sd->inherit_more.end());
-            for (Type* ib : from) {
-                complete_lazy(ib);
-                for (usize k = 0; k < methods_named(ib->sd, ib->sd->name).size(); ++k) {
-                    Func* c = methods_named(ib->sd, ib->sd->name)[k];
+            auto by_ctor = [&] {
+                complete_lazy(b);
+                // A check of one constructor can make an instance of another.
+                usize plain = 0, inst = 0;
+                u64 akey = arg_type_key(a->ty);
+                auto next_ctor = [&]() -> Func* {
+                    MethodIndex* ix = index_ctors(b->sd);
+                    if (plain < ix->ctors.size()) return ix->ctors[plain++];
+                    auto it = ix->ctor_instances.find(akey);
+                    return it != ix->ctor_instances.end() && inst < it->second.size() ? it->second[inst++] : nullptr;
+                };
+                while (Func* c = next_ctor()) {
+                    if (c->is_explicit) continue;
                     usize first = (c->ty->base->kind == TypeKind::Void ? 0 : sret_count(c)) + 1;
-                    if (c->is_explicit || !c->is_ctor || c->ty->params.size() != first + 1 || conv_ctor_depth_ > 3) continue;
+                    if (c->ty->params.size() <= first) return true;
                     Type* cp = c->ty->params[first];
-                    if (cp->kind == TypeKind::Ref && cp->base->is_class() && cp->base->sd == ib->sd) continue;
+                    if (c->tmpl_inst && !same_type(Types::unqual(unref(cp)), Types::unqual(unref(a->ty)))) continue;
+                    if (conv_ctor_depth_ > 3) continue;
                     ++conv_ctor_depth_;
                     bool std = conv_seq(nullptr, cp, a, false, true).kind == ConvSeq::Standard;
                     --conv_ctor_depth_;
-                    if (std) return seq(ConvSeq::User, ConvSeq::Exact);
+                    if (std) return true;
                 }
-            }
-            Vec<Expr*> one;
-            Vec<TArg> bound;
-            from.insert(from.begin(), b);
-            for (Type* owner : from)
-            for (usize k = 0; k < index_ctors(owner->sd)->ctor_templates.size(); ++k) {
-                TemplateDef* td = index_ctors(owner->sd)->ctor_templates[k];
-                if (td->always_explicit) continue;
-                auto fixed_takes = [&] {
-                    if (conv_ctor_depth_ > 3) return false;
-                    ++conv_ctor_depth_;
-                    bool std = conv_seq(nullptr, td->pattern->params[0], a, false, true).kind == ConvSeq::Standard;
-                    --conv_ctor_depth_;
-                    return std;
-                };
-                bool fixed = fixed_param(td, 0);
-                if (fixed && !fixed_takes()) continue;
-                if (a->ty->kind == TypeKind::Array && td->pattern && td->pattern->kind == TypeKind::Func
-                    && !td->pattern->params.empty()) {
-                    Type* p0 = td->pattern->params[0];
-                    if (p0->kind == TypeKind::Ref) p0 = p0->base;
-                    if (p0->kind == TypeKind::Array && !is_dependent(p0->base)
-                        && !same_type(Types::unqual(p0->base), Types::unqual(a->ty->base)))
-                        continue;
-                }
-                one.clear();
-                one.push_back(a);
-                bound.clear();
-                if (!deduce(td, one, bound)) continue;
-                if (!fixed && fixed_param(td, 0) && !fixed_takes()) continue;
-                Type* p0 = td->pattern && td->pattern->kind == TypeKind::Func && !td->pattern->params.empty()
-                    ? Types::unqual(unref(td->pattern->params[0])) : nullptr;
-                bool of_class = !fixed && !in_runtime() && p0 && p0->kind == TypeKind::Dep && !(at->is_class() && at->sd->tmpl);
-                if (td->has_explicit || of_class) {
-                    Func* f = nullptr;
-                    softly([&] { return (f = instantiate_func(td, bound)) != nullptr; }, true);
-                    if (!f || f->is_explicit) continue;
-                    // The parameter takes the argument by a standard conversion only.
-                    if (of_class && f->ty->params.size() > f->hidden) {
-                        if (conv_ctor_depth_ > 3) continue;
+                Vec<Type*> from;
+                if (b->sd->inherit_ctors && b->sd->inherit_ctors->sd != b->sd) from.push_back(b->sd->inherit_ctors);
+                from.insert(from.end(), b->sd->inherit_more.begin(), b->sd->inherit_more.end());
+                for (Type* ib : from) {
+                    complete_lazy(ib);
+                    for (usize k = 0; k < methods_named(ib->sd, ib->sd->name).size(); ++k) {
+                        Func* c = methods_named(ib->sd, ib->sd->name)[k];
+                        usize first = (c->ty->base->kind == TypeKind::Void ? 0 : sret_count(c)) + 1;
+                        if (c->is_explicit || !c->is_ctor || c->ty->params.size() != first + 1 || conv_ctor_depth_ > 3) continue;
+                        Type* cp = c->ty->params[first];
+                        if (cp->kind == TypeKind::Ref && cp->base->is_class() && cp->base->sd == ib->sd) continue;
                         ++conv_ctor_depth_;
-                        bool std = conv_seq(nullptr, f->ty->params[f->hidden], a, false, true).kind == ConvSeq::Standard;
+                        bool std = conv_seq(nullptr, cp, a, false, true).kind == ConvSeq::Standard;
                         --conv_ctor_depth_;
-                        if (!std) continue;
+                        if (std) return true;
                     }
                 }
-                return seq(ConvSeq::User, ConvSeq::Exact);
+                Vec<Expr*> one;
+                Vec<TArg> bound;
+                from.insert(from.begin(), b);
+                for (Type* owner : from)
+                for (usize k = 0, n = index_ctors(owner->sd)->ctor_templates.size(); k < n; ++k) {
+                    TemplateDef* td = owner->sd->method_index->ctor_templates[k];
+                    if (td->always_explicit) continue;
+                    auto fixed_takes = [&] {
+                        if (conv_ctor_depth_ > 3) return false;
+                        ++conv_ctor_depth_;
+                        bool std = conv_seq(nullptr, td->pattern->params[0], a, false, true).kind == ConvSeq::Standard;
+                        --conv_ctor_depth_;
+                        return std;
+                    };
+                    bool fixed = fixed_param(td, 0);
+                    if (fixed && !fixed_takes()) continue;
+                    if (a->ty->kind == TypeKind::Array && td->pattern && td->pattern->kind == TypeKind::Func
+                        && !td->pattern->params.empty()) {
+                        Type* p0 = td->pattern->params[0];
+                        if (p0->kind == TypeKind::Ref) p0 = p0->base;
+                        if (p0->kind == TypeKind::Array && !is_dependent(p0->base)
+                            && !same_type(Types::unqual(p0->base), Types::unqual(a->ty->base)))
+                            continue;
+                    }
+                    one.clear();
+                    one.push_back(a);
+                    bound.clear();
+                    if (!deduce(td, one, bound)) continue;
+                    if (!fixed && fixed_param(td, 0) && !fixed_takes()) continue;
+                    Type* p0 = td->pattern && td->pattern->kind == TypeKind::Func && !td->pattern->params.empty()
+                        ? Types::unqual(unref(td->pattern->params[0])) : nullptr;
+                    bool of_class = !fixed && !in_runtime() && p0 && p0->kind == TypeKind::Dep && !(at->is_class() && at->sd->tmpl);
+                    if (td->has_explicit || of_class) {
+                        Func* f = nullptr;
+                        softly([&] { return (f = instantiate_func(td, bound)) != nullptr; }, true);
+                        if (!f || f->is_explicit) continue;
+                        // The parameter takes the argument by a standard conversion only.
+                        if (of_class && f->ty->params.size() > f->hidden) {
+                            if (conv_ctor_depth_ > 3) continue;
+                            ++conv_ctor_depth_;
+                            bool std = conv_seq(nullptr, f->ty->params[f->hidden], a, false, true).kind == ConvSeq::Standard;
+                            --conv_ctor_depth_;
+                            if (!std) continue;
+                        }
+                    }
+                    return true;
+                }
+                return false;
+            };
+            if (u64 key = ctor_memo_key(b->sd, a)) {
+                auto it = ctor_memo_.find(key);
+                if (it == ctor_memo_.end() || it->second.sd != b->sd || it->second.from != a->ty) {
+                    bool ok = by_ctor();
+                    it = ctor_memo_.insert_or_assign(key, CtorMemo{b->sd, a->ty, ok}).first;
+                } else if (verify_memos() && by_ctor() != it->second.ok) [[unlikely]] {
+                    fatal(a->loc, "internal: ctor_memo");
+                }
+                return it->second.ok ? seq(ConvSeq::User, ConvSeq::Exact) : conversion_fn();
             }
+            if (by_ctor()) return seq(ConvSeq::User, ConvSeq::Exact);
             return conversion_fn();
         }
         if (Type* lb = lib_base_type(at); lb && (b->is_string() || b->is_vector()) && same_type(lb, b))
@@ -2847,6 +2876,27 @@ void Parser::deleted_overload_check(const Vec<Func*>& cands, Func* best, const V
     }
 }
 
+Vec<Func*> Parser::deleted_for(u32 sym, const Vec<Func*>& all, Type* cls) {
+    DeletedIndex& ix = deleted_index_[sym];
+    if (ix.n > all.size() || (ix.n && all[ix.n - 1] != ix.last)) ix = {};
+    for (; ix.n < all.size(); ++ix.n) (all[ix.n]->cls ? ix.by_class[all[ix.n]->cls->sd] : ix.free).push_back(all[ix.n]);
+    ix.last = all.empty() ? nullptr : all.back();
+    Vec<Func*> r = ix.free;
+    Vec<const StructDef*> work;
+    if (cls->is_struct() && cls->sd) work.push_back(cls->sd);
+    for (usize i = 0; i < work.size(); ++i) {
+        if (auto it = ix.by_class.find(work[i]); it != ix.by_class.end()) r.insert(r.end(), it->second.begin(), it->second.end());
+        auto add = [&](const Type* b) {
+            if (b && b->is_struct() && b->sd && !contains(work, b->sd)) work.push_back(b->sd);
+        };
+        const StructDef* sd = work[i];
+        for (const BaseSpec& b : sd->bases) add(b.ty);
+        for (const VBase& v : sd->vbases) add(v.ty);
+        if (sd->lib_base) add(sd->lib_base);
+    }
+    return r;
+}
+
 void Parser::deleted_operator_check(u32 sym, const Vec<Expr*>& operands, SrcLoc loc) {
     auto it = deleted_fns_.find(sym);
     if (it == deleted_fns_.end() || in_deleted_check_) return;
@@ -2856,7 +2906,7 @@ void Parser::deleted_operator_check(u32 sym, const Vec<Expr*>& operands, SrcLoc 
     OperandKeys keys[2];
     usize n_keys = operands.size() <= 2 ? operands.size() : 0;
     for (usize i = 0; i < n_keys; ++i) keys[i] = operand_keys(operands[i]);
-    for (Func* d : seen_deleted(it->second))
+    for (Func* d : seen_deleted(deleted_for(sym, it->second, o0)))
         if (!operands_fit(d, keys, n_keys)) continue;
         else if (d->cls ? o0->is_struct() && (d->cls->sd == o0->sd || is_base_of(d->cls, o0, nullptr))
                    : ns_rank(d->ns) >= 0 || contains(adl, d->ns))
@@ -4519,8 +4569,18 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
     OperandKeys keys[2];
     usize n_keys = cxx() && !in_runtime() && operands.size() <= 2 ? operands.size() : 0;
     for (usize i = 0; i < n_keys; ++i) keys[i] = operand_keys(operands[i]);
+    auto fits = [&](Func* g) {
+        if (operands_fit(g, keys, n_keys)) return true;
+        if (verify_memos()) [[unlikely]] {
+            bool takes = sret_count(g) + operands.size() <= g->ty->params.size();
+            for (usize i = 0; takes && i < operands.size(); ++i)
+                takes = conv_seq(g, g->ty->params[sret_count(g) + i], operands[i], false).kind != ConvSeq::Bad;
+            if (takes) fatal(loc, "internal: operands_fit ({})", Types::signature(g));
+        }
+        return false;
+    };
     auto add_chain = [&](Func* f) {
-        if (!lean) append_chain(cands, f, [&](Func* g) { return operands_fit(g, keys, n_keys); });
+        if (!lean) append_chain(cands, f, fits);
     };
     auto add_entry = [&](const Entry* x) {
         if (x && x->kind == EntryKind::Func) {
@@ -4549,7 +4609,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
     };
     if (nss_.size() > 1 || !friend_tmpls_.empty() || in_runtime() || (e && !e->rt && any_of(operands, befriends)))
         adl_cands(sym, operands, e, nullptr, cands);
-    if (n_keys) erase_if(cands, [&](Func* f) { return !operands_fit(f, keys, n_keys); });
+    if (n_keys) erase_if(cands, [&](Func* f) { return !fits(f); });
     if (std::all_of(operands.begin(), operands.end(), [&](Expr* o) { return library_type(o->ty); })) {
         if (sym < table_.size())
             for (usize i = table_[sym].size(); i-- > 0;)

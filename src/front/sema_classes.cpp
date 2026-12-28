@@ -1488,9 +1488,11 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
     };
     auto befriended = [&](u32 name, Type* cls = nullptr) {
         auto it = befrienders_.find(plain_name(name));
-        if (it != befrienders_.end())
-            for (StructDef* d : it->second)
-                if (!cls || friend_spec_ok(d, cls)) add(d);
+        if (it == befrienders_.end()) return;
+        // One name can have thousands of friend declarations.
+        usize before = out.size();
+        for (StructDef* d : it->second)
+            if (!std::ranges::contains(out.begin(), out.begin() + before, d) && (!cls || friend_spec_ok(d, cls))) out.push_back(d);
     };
     bool own = !default_arg_fn_;
     Type *cur = cur_class_, *body = body_class_, *fr = friend_class_;

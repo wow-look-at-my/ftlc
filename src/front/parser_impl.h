@@ -1194,6 +1194,14 @@ class Parser {
     MethodIndex* index_methods(StructDef* sd);
     MethodIndex* index_ctors(StructDef* sd);
     static u64 arg_type_key(Type* t);
+    // Whether a constructor of a class converts an operand, for the current unit.
+    struct CtorMemo {
+        StructDef* sd;
+        Type* from;
+        bool ok;
+    };
+    UnorderedMap<u64, CtorMemo> ctor_memo_;
+    u64 ctor_memo_key(StructDef* sd, Expr* a);
     bool ctor_takes(StructDef* sd, Type* from);
     const Vec<Func*>& methods_named(StructDef* sd, u32 name);
     void drop_base_copy_assigns(Type* cls, Vec<Func*>& cands) const;
@@ -4076,6 +4084,15 @@ class Parser {
     UnorderedSet<const StructDef*> deleted_default_ctors_;
     UnorderedMap<const StructDef*, Vec<Func*>> deleted_dflt_;
     UnorderedMap<u32, Vec<Func*>> deleted_fns_;
+    struct DeletedIndex {
+        usize n = 0;
+        Func* last = nullptr;
+        Vec<Func*> free;
+        UnorderedMap<const StructDef*, Vec<Func*>> by_class;
+    };
+    UnorderedMap<u32, DeletedIndex> deleted_index_;
+    // The deleted functions with this name that are members of the class or of its bases, or of no class.
+    Vec<Func*> deleted_for(u32 sym, const Vec<Func*>& all, Type* cls);
     Vec<Func*> deleted_sms_;
     UnorderedSet<const Func*> deleted_specs_;
     UnorderedSet<const Func*> kept_specs_;
