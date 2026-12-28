@@ -2513,6 +2513,12 @@ Type* Parser::operand_fit(Func* f, usize i) {
 
 // The class can have a constructor that converts an object of `from`, a class without conversion functions.
 bool Parser::ctor_takes(StructDef* sd, Type* from) {
+    u64 key = reinterpret_cast<uptr>(sd) * 0x9E3779B97F4A7C15ull ^ reinterpret_cast<uptr>(from->sd);
+    auto [it, fresh] = takes_memo_.try_emplace(key, true);
+    return fresh ? takes_memo_[key] = ctor_takes_now(sd, from) : it->second;
+}
+
+bool Parser::ctor_takes_now(StructDef* sd, Type* from) {
     if ((sd->inherit_ctors && sd->inherit_ctors->sd != sd) || !sd->inherit_more.empty()) return true;
     const MethodIndex* ix = index_ctors(sd);
     return !ix->ctor_templates.empty() || any_of(ix->ctors, [&](const Func* c) {
@@ -2876,16 +2882,29 @@ void Parser::deleted_overload_check(const Vec<Func*>& cands, Func* best, const V
     }
 }
 
-Vec<Func*> Parser::deleted_for(u32 sym, const Vec<Func*>& all, Type* cls) {
+Vec<Func*> Parser::deleted_for(u32 sym, const Vec<Func*>& all, Type* cls, const OperandKeys& first) {
     DeletedIndex& ix = deleted_index_[sym];
     if (ix.n > all.size() || (ix.n && all[ix.n - 1] != ix.last)) ix = {};
-    for (; ix.n < all.size(); ++ix.n) (all[ix.n]->cls ? ix.by_class[all[ix.n]->cls->sd] : ix.free).push_back(all[ix.n]);
+    for (; ix.n < all.size(); ++ix.n) {
+        Func* d = all[ix.n];
+        Type* t = d->cls ? nullptr : operand_fit(d, 0);
+        if (d->cls) ix.by_class[d->cls->sd].push_back(d);
+        else if (t == &any_operand || (d->operand_open & 1)) ix.free.push_back(d);
+        else ix.by_first[t->is_class() ? static_cast<const void*>(t->sd) : t].push_back(d);
+    }
     ix.last = all.empty() ? nullptr : all.back();
     Vec<Func*> r = ix.free;
+    auto takes = [&](const void* t) {
+        if (auto it = ix.by_first.find(t); it != ix.by_first.end()) r.insert(r.end(), it->second.begin(), it->second.end());
+    };
+    if (first.any)
+        for (auto& [t, fs] : ix.by_first) r.insert(r.end(), fs.begin(), fs.end());
+    else if (!first.t->is_class()) takes(first.t);
     Vec<const StructDef*> work;
     if (cls->is_struct() && cls->sd) work.push_back(cls->sd);
     for (usize i = 0; i < work.size(); ++i) {
         if (auto it = ix.by_class.find(work[i]); it != ix.by_class.end()) r.insert(r.end(), it->second.begin(), it->second.end());
+        if (!first.any) takes(work[i]);
         auto add = [&](const Type* b) {
             if (b && b->is_struct() && b->sd && !contains(work, b->sd)) work.push_back(b->sd);
         };
@@ -2906,7 +2925,7 @@ void Parser::deleted_operator_check(u32 sym, const Vec<Expr*>& operands, SrcLoc 
     OperandKeys keys[2];
     usize n_keys = operands.size() <= 2 ? operands.size() : 0;
     for (usize i = 0; i < n_keys; ++i) keys[i] = operand_keys(operands[i]);
-    for (Func* d : seen_deleted(deleted_for(sym, it->second, o0)))
+    for (Func* d : seen_deleted(deleted_for(sym, it->second, o0, keys[0])))
         if (!operands_fit(d, keys, n_keys)) continue;
         else if (d->cls ? o0->is_struct() && (d->cls->sd == o0->sd || is_base_of(d->cls, o0, nullptr))
                    : ns_rank(d->ns) >= 0 || contains(adl, d->ns))

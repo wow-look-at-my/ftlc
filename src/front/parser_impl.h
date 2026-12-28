@@ -1203,6 +1203,7 @@ class Parser {
     UnorderedMap<u64, CtorMemo> ctor_memo_;
     u64 ctor_memo_key(StructDef* sd, Expr* a);
     bool ctor_takes(StructDef* sd, Type* from);
+    bool ctor_takes_now(StructDef* sd, Type* from);
     const Vec<Func*>& methods_named(StructDef* sd, u32 name);
     void drop_base_copy_assigns(Type* cls, Vec<Func*>& cands) const;
     const Vec<TemplateDef*>& member_templates_named(StructDef* sd, u32 name);
@@ -1268,6 +1269,13 @@ class Parser {
         const StructDef* target;
     };
     using AccessClasses = SmallVec<StructDef*, 8>;
+    // The last answer of access_classes: one function asks many times in a row.
+    struct AccessClassesMemo {
+        const void* key[7] = {};
+        u32 epoch = 0;
+        AccessClasses classes;
+    } access_classes_memo_;
+    u32 befriend_epoch_ = 1;
     u8 hierarchy_access(StructDef* sd);
     struct AccessMemo {
         const StructDef* sd;
@@ -4089,10 +4097,13 @@ class Parser {
         Func* last = nullptr;
         Vec<Func*> free;
         UnorderedMap<const StructDef*, Vec<Func*>> by_class;
+        // The functions of no class by the one enumeration or class that the first parameter takes.
+        UnorderedMap<const void*, Vec<Func*>> by_first;
     };
+    UnorderedMap<u64, bool> takes_memo_;
     UnorderedMap<u32, DeletedIndex> deleted_index_;
     // The deleted functions with this name that are members of the class or of its bases, or of no class.
-    Vec<Func*> deleted_for(u32 sym, const Vec<Func*>& all, Type* cls);
+    Vec<Func*> deleted_for(u32 sym, const Vec<Func*>& all, Type* cls, const OperandKeys& first);
     Vec<Func*> deleted_sms_;
     UnorderedSet<const Func*> deleted_specs_;
     UnorderedSet<const Func*> kept_specs_;

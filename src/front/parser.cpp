@@ -1775,7 +1775,7 @@ void Parser::end_translation_unit() {
             }))
             outer_var(h.sym, h.ns, h.ty, h.tls, h.is_const, SrcLoc{}, true);
     tu_hdr_externs_.clear();
-    ctor_memo_.clear();
+    ctor_memo_.clear(), takes_memo_.clear(), ++befriend_epoch_;
     for (auto& [key, t] : tu_tags_) {
         if (auto it = tags_.find(key); it != tags_.end() && it->second == t) tags_.erase(it);
         auto p = tu_tag_pos_.find(t);
