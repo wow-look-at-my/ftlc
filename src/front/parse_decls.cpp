@@ -6994,6 +6994,7 @@ void Parser::leave_bodies(usize n) {
 
 Func* Parser::global_init_func() {
     if (!global_init_) {
+        AstInto nodes(ast_arena);
         global_init_ = node_arena().make<Func>();
         global_init_->name = interner().intern("__ftl_global_init");
         global_init_->ty = func(void_type, {}, false);
