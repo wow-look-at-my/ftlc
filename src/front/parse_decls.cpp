@@ -1538,7 +1538,8 @@ Type* Parser::struct_spec() {
         && !is(Tok::Colon) && slot->is_struct() && slot->sd->complete && !slot->sd->tmpl && slot->sd->def_pos >= user_start_
         && slot->sd->def_unit != tu_count_ && pos_ >= tu_start_ && unit_redefines(key, slot->sd))
         slot = nullptr;
-    if (view_filter_ && slot && cxx() && !anon && depth() == 0 && class_body_depth_ == 0 && !in_runtime())
+    // Every unit sees a class of the library.
+    if (view_filter_ && slot && cxx() && !anon && depth() == 0 && class_body_depth_ == 0 && !in_runtime() && (slot->sd->user_class || !slot->sd->complete))
         tu_view_decls_[slot].push_back({static_cast<u32>(tu_count_), read_of_line(loc.line)});
     CVariant* c_type = nullptr;
     if (!cxx() && unit_c_std && (!anon || td_anon) && depth() == 0 && !in_runtime() && (!slot || slot->is_struct())) {

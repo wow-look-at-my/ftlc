@@ -1,4 +1,5 @@
 #include "q.h"
+#include <sys/stat.h>
 // The operator of this unit is found although another unit has a hidden friend with the name.
 inline __attribute__((always_inline)) bool operator<(const FBox& a, const FBox& b) { return a.o < b.o; }
 struct S {
@@ -11,4 +12,5 @@ int S::f() {
         return l.b < r.b;
     });
 }
-int second() { return S().f(); }
+namespace { int links() { struct stat s{}; return stat("/", &s) == 0 && s.st_nlink > 0; } }
+int second() { return S().f() + links(); }
