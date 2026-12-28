@@ -3235,7 +3235,10 @@ class Parser {
     bool fn_view_hides(Func* f);
     static const void* ns_view_key(u64 id) { return reinterpret_cast<const void*>(uptr(id) * 2 + 1); }
     mutable Vec<u32> ns_view_seen_;
+    // The names that two namespaces have, or a namespace and an entity of another unit.
     Vec<bool> ns_dup_syms_;
+    void note_ns_twin(u32 sym) { ns_dup_syms_.resize(max<usize>(ns_dup_syms_.size(), sym + 1)), ns_dup_syms_[sym] = true; }
+    bool ns_has_twin(u32 sym) const { return view_filter_ && sym < ns_dup_syms_.size() && ns_dup_syms_[sym]; }
     bool ns_view_hides(u64 id) const;
     void unit_usings_end();
     void unit_header_statics();

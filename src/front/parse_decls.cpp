@@ -1948,6 +1948,8 @@ Type* Parser::enum_spec(StructDef* owner) {
             }
         } else {
             String k = scope_prefix() + String(interner().name(name));
+            if (debug_env().splits && !in_runtime() && !owner && depth() == 0 && class_body_depth_ == 0 && enum_key_used_.contains(k) && !diag_quiet())
+                std::fprintf(stderr, "split enum %s: %s\n", k.c_str(), diag_where(name_at).c_str());
             enum_ty = new_enum(enum_key_used_.contains(k) ? k + "#" + std::to_string(enum_count_) : k);
         }
         if (EnumDef& d = enums_[enum_ty]; (scoped || fixed) && enum_ty->is_enum)
@@ -6047,9 +6049,8 @@ void Parser::top_level() {
                     && !in_runtime())
                     error(toks_[pos_ - 1].loc(), "redefinition of '{}' as a different kind of entity: a namespace",
                           interner().name(n));
-                auto is_ns = [](const Entry& x) { return x.kind == EntryKind::Namespace; };
-                if (n < table_.size() && any_of(table_[n], is_ns))
-                    ns_dup_syms_.resize(max<usize>(ns_dup_syms_.size(), n + 1)), ns_dup_syms_[n] = true;
+                auto twin = [&](const Entry& x) { return x.kind == EntryKind::Namespace || (x.depth == 0 && !x.rt && !x.member && x.ns == cur_ns_); };
+                if (n < table_.size() && any_of(table_[n], twin)) note_ns_twin(n);
                 nss_.push_back({n, cur_ns_, inl, false, {}, {}, toks_[pos_ - 1].loc()});
                 inline_nss_ |= inl;
                 u32 id = u32(nss_.size() - 1);
