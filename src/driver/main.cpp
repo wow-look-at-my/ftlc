@@ -2801,14 +2801,12 @@ u64 peak_resident_bytes() {
     return at == String::npos ? 0 : u64(std::strtoull(s.c_str() + at + 6, nullptr, 10)) * 1024;
 }
 
-void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& undefined) {
+// The names are the undefined functions; the link runs again with the archive members that define them.
+void link_again(const Vec<String>& names, const StringSet& defined) {
     if (dropped_members.empty()) return;
     UnorderedMap<StringView, usize> member_of;
     for (usize m = 0; m < dropped_members.size(); ++m)
         lines(dropped_members[m].first, [&](StringView n) { member_of.try_emplace(n, m); });
-    StringSet defined;
-    for (const Ftl::Func* f : prog.funcs)
-        if (f->body) defined.insert(String(Ftl::interner().name(f->name))), defined.insert(Ftl::Types::signature(f));
     Vec<String> args;
     Vec<usize> work;
     UnorderedSet<usize> pulled;
@@ -2818,8 +2816,7 @@ void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& unde
         if (pulled.insert(it->second).second)
             args.push_back(String(link_want_flag) + String(k)), work.push_back(it->second);
     };
-    for (const Ftl::IR::UndefinedUse& u : undefined)
-        want(Ftl::interner().name(u.fn->name)), want(Ftl::Types::signature(u.fn));
+    for (const String& n : names) want(n);
     while (!work.empty()) lines(dropped_members[take_back(work)].second, want);
     if (args.empty()) return;
     Vec<char*> argv(main_argv, main_argv + main_argc);
@@ -2884,6 +2881,17 @@ void unit_roots(Ftl::Program& prog) {
     for (Func* f : u.roots) prog.roots.push_back(f);
     for (Func* f : u.fn_ids)
         if (f) prog.roots.push_back(f);
+}
+
+void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& undefined) {
+    if (dropped_members.empty()) return;
+    StringSet defined;
+    for (const Ftl::Func* f : prog.funcs)
+        if (f->body) defined.insert(String(Ftl::interner().name(f->name))), defined.insert(Ftl::Types::signature(f));
+    Vec<String> names;
+    for (const Ftl::IR::UndefinedUse& u : undefined)
+        names.push_back(String(Ftl::interner().name(u.fn->name))), names.push_back(Ftl::Types::signature(u.fn));
+    link_again(names, defined);
 }
 
 // One child of a batched link. It has the flags of the whole program and a part of its units.
@@ -3049,6 +3057,12 @@ int batched_link(Options& opt, Vec<Unit>& units, Clock::time_point start) {
     exe.memo_on = memo.image || !memo.record.empty() || !memo.disk.empty();
     exe.memo_all = !memo.disk.empty();
     IR::optimize(mod, opt.opt_level, &exe);
+    if (!dropped_members.empty()) {
+        Vec<String> names;
+        for (const IR::UndefinedSymbol& u : merged.undefined)
+            if (u.fn->undefined_called) names.push_back(u.name), names.push_back(u.name.substr(0, u.name.find('(')));
+        if (!names.empty()) link_again(names, {});
+    }
     usize undefined = 0;
     for (const IR::UndefinedSymbol& u : merged.undefined)
         if (u.fn->undefined_called)

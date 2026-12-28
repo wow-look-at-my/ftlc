@@ -728,7 +728,16 @@ class Merger {
             auto it = undefined_vars_.find(id);
             String name = it != undefined_vars_.end() ? it->second : String("?");
             g.name = name, g.size = 8;
-            if (s.weak_ref) weak_vars_.insert(s.index);
+            bool stop = name.starts_with("__stop_");
+            String sec = stop || name.starts_with("__start_") ? name.substr(stop ? 7 : 8) : String();
+            bool found = false;
+            for (const Section& x : sections_) found |= !sec.empty() && x.name == sec;
+            if (found) {
+                bounds_.push_back({vars_[id].index, sec, stop});
+                if (open_sections_.insert(sec).second)
+                    for (usize k = 0; k < sections_.size(); ++k)
+                        if (sections_[k].name == sec) reach_var(sections_[k].var, user);
+            } else if (s.weak_ref) weak_vars_.insert(s.index);
             else bad_vars_.push_back({name, user});
         }
         if (s.is_id) live(u64(ArmVar) << 32 | id);
@@ -1334,7 +1343,53 @@ class Merger {
     }
 
     // The objects of one named section stand side by side, and __start_ and __stop_ are its ends.
-    void place_sections() {}
+    void place_sections() {
+        if (open_sections_.empty()) return;
+        UnorderedMap<String, i32> object;
+        UnorderedMap<i32, Pair<i32, i64>> moved;
+        for (const Section& s : sections_) {
+            i32 v = vars_[s.var].index;
+            if (v < 0 || !open_sections_.contains(s.name) || moved.contains(v)) continue;
+            auto [it, first] = object.try_emplace(s.name, v);
+            Global &g = m_.globals[usize(v)], &obj = m_.globals[usize(it->second)];
+            if (first) {
+                obj.name = "__start_" + s.name, obj.align = s.align;
+                obj.data.resize(obj.size, 0);
+                moved[v] = {v, 0};
+                continue;
+            }
+            u32 at = (obj.size + s.align - 1) / s.align * s.align;
+            obj.data.resize(at, 0);
+            obj.data.insert(obj.data.end(), g.data.begin(), g.data.end());
+            obj.size = at + g.size;
+            obj.data.resize(obj.size, 0);
+            obj.align = max(obj.align, s.align);
+            obj.zero &= g.zero, obj.readonly &= g.readonly;
+            for (const Global::Reloc& r : g.relocs) obj.relocs.push_back({r.offset + at, r.string_index, r.global_index, r.addend});
+            g.relocs.clear();
+            moved[v] = {it->second, at};
+        }
+        for (const auto& [v, name, stop] : bounds_)
+            if (auto it = object.find(name); it != object.end())
+                moved[v] = {it->second, stop ? i64(m_.globals[usize(it->second)].size) : 0};
+        for (Global& g : m_.globals)
+            for (Global::Reloc& r : g.relocs)
+                if (auto it = moved.find(r.global_index); it != moved.end()) r.addend += it->second.second, r.global_index = it->second.first;
+        for (Function* f : m_.funcs)
+            for (Block* b : f->blocks)
+                for (usize k = 0; k < b->insts.size(); ++k) {
+                    Inst* i = b->insts[k];
+                    auto it = i->op == Op::GlobalAddr ? moved.find(i32(i->imm)) : moved.end();
+                    if (it == moved.end()) continue;
+                    i->imm = it->second.first;
+                    if (!it->second.second) continue;
+                    IRBuilder at = IRBuilder(*f, b).at(b, k);
+                    Inst* base = at.make(Op::GlobalAddr, ptr_ty);
+                    base->imm = i->imm;
+                    Inst* off = at.constant(ptr_ty, it->second.second);
+                    i->op = Op::Add, i->imm = 0, i->ops = {base, off};
+                }
+    }
 
     const Vec<String>& files_;
     const MergeOptions& opts_;
@@ -1372,6 +1427,13 @@ class Merger {
         u32 align;
     };
     Vec<Section> sections_;
+    struct Bound {
+        i32 var;
+        String name;
+        bool stop;
+    };
+    Vec<Bound> bounds_;
+    StringSet open_sections_;
     u32 main_ = 0;
     UnorderedSet<u64> live_;
     u32 open_unit_ = ~0u;

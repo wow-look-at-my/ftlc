@@ -729,7 +729,13 @@ void Parser::unit_names_done() {
             && any_of(g->data, [](u8 b) { return b != 0; }))
             ids_in(ids_in, g, Types::unqual(g->ty), 0);
     for (auto [v, s] : prog_.section_vars)
-        if (!v->undefined && !v->weak_undef) u.sections.push_back({v, String(interner().name(s)), max<u32>(v->ty->align, v->align)});
+        if (!v->undefined && !v->weak_undef) {
+            bool agg = v->ty->kind == TypeKind::Array
+                    || (v->ty->is_struct() && !interner().name(v->ty->sd->name).starts_with("__ftl_"));
+            usize size = max<usize>(v->ty->size, v->data.size());
+            u32 by_size = agg ? (size >= 32 ? 32 : size >= 16 ? 16 : size >= 8 ? 8 : 1) : 1;
+            u.sections.push_back({v, String(interner().name(s)), max<u32>(v->ty->align, v->align ? v->align : by_size)});
+        }
     for (Type* c : callables_) {
         String k = type_key(c);
         u.callables.push_back({unit_local_text(k) ? String() : "callable:" + k, inline_callable(c)});

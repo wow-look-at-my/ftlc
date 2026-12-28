@@ -385,7 +385,7 @@ class Lowerer {
             if (!prog.unit && weak_undef(f)) std::fill(g->data.begin(), g->data.end(), 0);
         for (auto& [g, off, f] : prog.weak_inits)
             if (!prog.unit && weak_undef(f)) std::fill_n(g->data.begin() + off, target_ptr_size, 0);
-        Vec<Pair<Var*, u32>> bounds = prog.section_vars.empty() ? Vec<Pair<Var*, u32>>{} : section_bounds(prog);
+        Vec<Pair<Var*, u32>> bounds = prog.section_vars.empty() || prog.unit ? Vec<Pair<Var*, u32>>{} : section_bounds(prog);
         mod.globals.reserve(prog.globals.size());
         for (Var* g : prog.globals) {
             Global& gl = mod.globals.emplace_back();
