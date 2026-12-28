@@ -3863,7 +3863,7 @@ void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* 
                 for (Func* f = first->plain; f; f = f->next_overload)
                     if (f->runtime || own(f->ns)) cands.push_back(f);
             for (TemplateDef* td = first; td; td = td->next) {
-                if ((!latest && td->fwd_decl && !td->def) || (!td->runtime && !own(td->ns))) continue;
+                if ((!latest && td->fwd_decl && !td->def) || (!td->runtime && !own(td->ns)) || tmpl_unseen(td)) continue;
                 Vec<TArg> bound = explicit_args ? *explicit_args : Vec<TArg>{};
                 if (adl_lib_soft_ && td->runtime) {
                     Func* fi = nullptr;

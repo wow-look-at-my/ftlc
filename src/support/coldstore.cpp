@@ -175,9 +175,13 @@ void unpack(const u8* in, uptr at, u64* words) {
 #include <unistd.h>
 
 #if defined(__FTLC__)
-// FTLC's own allocator keeps the size class of each KiB that is in a run of small blocks.
-extern "C" __attribute__((weak)) unsigned char* __ftl_cls_map[8192];
-extern "C" __attribute__((weak)) void __ftl_heap_retire(void);
+// FTLC's own allocator: the owner of each 4 MiB of its heap chunks, and the reservations of large vectors.
+extern "C" {
+__attribute__((weak)) void** __ftl_owner_map[8192];
+__attribute__((weak)) char* __ftl_reserved[256];
+__attribute__((weak)) void (*__ftl_reserved_gone)(void*, long);
+__attribute__((weak)) void __ftl_heap_retire(void);
+}
 #endif
 
 namespace Ftl::Cold {
@@ -497,6 +501,12 @@ bool start() {
     }
     // A huge page keeps its memory while any part of it is open.
     prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+#if defined(__FTLC__)
+    if (&__ftl_reserved_gone)
+        __ftl_reserved_gone = [](void* p, long n) {
+            for (uptr at = reinterpret_cast<uptr>(p), end = at + usize(n); at < end; at += arena_chunk_size) remove(reinterpret_cast<void*>(at));
+        };
+#endif
     struct sigaction sa{};
     sa.sa_sigaction = on_fault;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
@@ -530,21 +540,33 @@ bool enroll(uptr base, Phase phase, const u8* state) {
     return true;
 }
 
-// A run of small blocks marks a piece of a heap chunk. The allocator never unmaps a heap chunk, and it never assumes
-// that a used block is zero. Calls f with the base of each piece until f returns false.
+// The allocator never unmaps a heap chunk, and it never assumes that a used block is zero. Calls f with the base of
+// each piece until f returns false.
 void each_heap_piece(auto f) {
 #if defined(__FTLC__)
-    if (!&__ftl_cls_map) return;
-    constexpr usize top_kib = usize{1} << 24, chunk_kib = arena_chunk_size >> 10;
-    for (usize top = 0; top < 8192; ++top) {
-        const u8* runs = __atomic_load_n(&__ftl_cls_map[top], __ATOMIC_ACQUIRE);
-        for (usize at = 0; runs && at < top_kib; at += chunk_kib)
-            if (std::any_of(runs + at, runs + at + chunk_kib, [](u8 cls) { return cls != 0; })
-                && !f(uptr(top) << 34 | uptr(at) << 10))
-                return;
-    }
+    if (!&__ftl_owner_map) return;
+    constexpr usize piece = usize{4} << 20;
+    for (usize top = 0; top < 8192; ++top)
+        if (void** owner = __atomic_load_n(&__ftl_owner_map[top], __ATOMIC_ACQUIRE))
+            for (usize k = 0; k < 4096; ++k)
+                for (usize at = 0; owner[k] && at < piece; at += arena_chunk_size)
+                    if (!f((uptr(top) << 34 | uptr(k) * piece) + at)) return;
 #else
     static_cast<void>(f);
+#endif
+}
+// A large vector has a reservation that it fills from the start, and it stays there until it goes away.
+void scan_vectors() {
+#if defined(__FTLC__)
+    if (!&__ftl_reserved) return;
+    for (char* v : __ftl_reserved)
+        for (uptr at = reinterpret_cast<uptr>(v); at; at += arena_chunk_size) {
+            if (const Chunk* c = find_chunk(at); c && c->live) continue;
+            unsigned char in[arena_chunk_size / 4096];
+            if (mincore(reinterpret_cast<void*>(at), arena_chunk_size, in) != 0 || none_of(in, [](unsigned char x) { return x & 1; })) break;
+            u8 state[chunk_blocks] = {};
+            if (!enroll(at, Phase::Back, state)) return;
+        }
 #endif
 }
 void scan_heap() {
@@ -590,7 +612,7 @@ void add(void* chunk, Phase phase) {
         if (const Chunk* c = find_chunk(base); c && c->live) return;
         u8 state[chunk_blocks] = {};
         if (!enroll(base, phase, state)) return;
-        if (s.started && s.heap && ++s.since_scan >= 32) s.since_scan = 0, scan_heap();
+        if (s.started && s.heap && ++s.since_scan >= 32) s.since_scan = 0, scan_heap(), scan_vectors();
         if (!measure()) return;
         if (!s.started) {
             s.started = true;

@@ -194,6 +194,9 @@ struct __ftl_owner {
   int dead;
 };
 struct __ftl_owner** __ftl_owner_map[8192];
+// Where each reservation of a large vector starts, and what to call before one goes away.
+char* __ftl_reserved[256];
+void (*__ftl_reserved_gone)(void* p, long n);
 __thread struct __ftl_owner* __ftl_me;
 struct __ftl_owner* __ftl_dead_owners;
 struct __ftl_owner* __ftl_owner_block;
@@ -597,6 +600,10 @@ void __ftl_free_slow(char* c, long w) {
         c = e;
         sz = __ftl_big_size(e);
       }
+    }
+    if (sz + 16 >= 1L << 32) {
+      for (int i = 0; i < 256; i++) if (__ftl_reserved[i] == c - 16) __ftl_reserved[i] = 0;
+      if (__ftl_reserved_gone) __ftl_reserved_gone(c - 16, sz + 16);
     }
     __builtin_syscall(__FTL_NR_munmap, (long)(c - 16), sz + 16);
   } else if (cls == 254) {

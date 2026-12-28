@@ -27,7 +27,7 @@ void pack_range(const void* p, usize bytes);
 // Gives the free pages inside the heap back, and later blocks do not use the holes. The store has no heap block yet.
 void trim_heap();
 
-// While this is on, the store also takes the heap chunks of FTLC's own allocator: strings, vectors, tables. A system
+// While this is on, the store also takes the heap of FTLC's own allocator: strings, vectors, tables. A system
 // call then cannot use such a block, because the kernel does not wait for the fault handler. The end of it also ends
 // the packing. use() makes a buffer safe for a system call after that.
 void watch_heap(bool on);

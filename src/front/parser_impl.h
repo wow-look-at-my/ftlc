@@ -564,13 +564,11 @@ class Parser {
     }
 
     Program run();
-    ~Parser() { Cold::remove_range(table_.data(), table_.size() * sizeof(table_[0]), true); }
 
    private:
     LexResult& lx_;
     Vec<Token>& toks_;
     usize cold_tokens_ = 0;
-    void cold_tables();
     usize user_start_;
     usize user_pos_ = 0;
     usize pos_ = 0;
@@ -3321,6 +3319,7 @@ class Parser {
     u32 read_of_line(u32 line) const;
     bool reads_have(const Vec<u32>& reads, u32 read) const;
     bool unseen_exact(const void* p) const;
+    bool tmpl_unseen(const TemplateDef* td) const;
     bool view_home_ = false;
     Vec<Func*> seen_deleted(Vec<Func*> fs) const {
         erase_if(fs, [&](const Func* d) { return d->file_local && !decl_seen(d->unit, d->loc.line); });

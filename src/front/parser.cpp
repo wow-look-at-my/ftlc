@@ -24,17 +24,6 @@ void Parser::pack_bodies() {
     pack_unit_bodies(keep);
 }
 
-// The large tables that have one entry per symbol or per string: most entries belong to units that are over.
-void Parser::cold_tables() {
-    // A smaller buffer moves when it grows.
-    auto add = [](const void* p, usize bytes, Cold::Phase phase) {
-        if (bytes >> 25) Cold::add_range(p, bytes, phase);
-    };
-    add(table_.data(), table_.size() * sizeof(table_[0]), Cold::Phase::Front);
-    add(lx_.strings.data(), lx_.strings.size() * sizeof(String), Cold::Phase::Back);
-    auto [names, hashes] = interner().memory();
-    add(names.data(), names.size(), Cold::Phase::Back), add(hashes.data(), hashes.size(), Cold::Phase::Back);
-}
 
 Program Parser::run() {
     begin_bodies(tables_late_ && !view_on_);
@@ -50,10 +39,7 @@ Program Parser::run() {
                 if (body_packing) pack_bodies();
                 held_entries_.clear();
                 // Later units read few of these tokens: templates, and definitions that another unit repeats.
-                if (cold_tokens_ >> 24) {
-                    Cold::pack_range(&toks_[from], (tu_start_ - from) * sizeof(Token));
-                    if (tu_count_ % 32 == 1) cold_tables();
-                }
+                if (cold_tokens_ >> 24) Cold::pack_range(&toks_[from], (tu_start_ - from) * sizeof(Token));
                 if (unit_c_std && tu_count_ < unit_c_std->size()) use_c_std((*unit_c_std)[tu_count_]);
                 if (unit_langs_) set_lang(lang_at(pos_));
                 continue;
@@ -1578,6 +1564,15 @@ bool Parser::decl_seen(u32 unit, u32 line) const {
     if (unit == at || !parse_setup.exact_reads || at >= parse_setup.exact_reads->size()) return true;
     u32 r = read_of_line(line);
     return r && reads_have((*parse_setup.exact_reads)[at], r);
+}
+// True when neither the unit of the text nor, for an instance, the present unit reads a declaration of the template.
+bool Parser::tmpl_unseen(const TemplateDef* td) const {
+    if (!cxx() || in_runtime() || td->runtime || td->owner || !unseen_exact(td)) return false;
+    if (!in_instance()) return true;
+    const Vec<u32>& reads = (*parse_setup.exact_reads)[tu_count_];
+    return none_of(tu_view_decls_.find(td)->second, [&](Pair<u32, u32> e) {
+        return e.first == tu_count_ || (e.second && reads_have(reads, e.second));
+    });
 }
 bool Parser::tmpls_unseen(const TemplateDef* td) const {
     if (!cxx() || in_runtime() || td->is_class || td->is_var || (td->plain && !fns_unseen(td->plain))) return false;
