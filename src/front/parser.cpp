@@ -176,6 +176,9 @@ Program Parser::run() {
         prog_.roots.push_back(rt(HookId::rt_sincos2));
         drain_lazy();
     }
+    // A late return type can change a signature.
+    dispatchers_settled_ = 0;
+    drain_lazy();
     if (cxx() || unit_langs_) check_template_names();
     if (diag_errors()) diag_finish();
     lint_end();
