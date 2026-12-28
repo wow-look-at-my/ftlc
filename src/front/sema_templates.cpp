@@ -902,7 +902,7 @@ bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, Src
             // The class parser moves `friend` to the front of a declaration.
             while (toks_[i].kind == Tok::Ident && toks_[i].sym == S_friend) ++i;
             while (toks_[j].kind == Tok::Ident && toks_[j].sym == S_friend) ++j;
-            if (toks_[i].kind == Tok::Eof || !c_same_text(i, j, 1)) {
+            if (toks_[i].kind == Tok::Eof || !same_but_counter(i, j)) {
                 if (one_place) std::fputs("merged template, ", stderr), note_split(i, j, td->name);
                 return one_place;
             }

@@ -25,6 +25,11 @@ bool Parser::c_same_text(usize a, usize b, usize n) const {
     return true;
 }
 
+bool Parser::same_but_counter(usize a, usize b) const {
+    const Token &x = toks_[a], &y = toks_[b];
+    return c_same_text(a, b, 1) || (x.kind == Tok::IntLit && y.kind == Tok::IntLit && x.suffix == SufCounter && y.suffix == SufCounter);
+}
+
 // A macro can paste __COUNTER__ into a name: `Event_15` in one unit is `Event_19` in the next.
 bool Parser::same_paste(const Token& x, const Token& y) const {
     if (x.kind != Tok::Ident || y.kind != Tok::Ident || !(x.suffix & y.suffix & SufCounter)) return false;
@@ -346,7 +351,7 @@ bool Parser::same_class_text(usize a, usize b, Vec<ReadingDiff>& diffs) const {
         }
         if (int x = depth == 1 ? label(i) : -1, y = x >= 0 ? label(j) : -1; y >= 0 && x != y)
             diffs.push_back({i, ReadingMark::Access, u8(x), u8(y)});
-        else if (!c_same_text(i, j, 1))
+        else if (!same_but_counter(i, j))
             return false;
         if (toks_[i].kind == Tok::LBrace) ++depth;
         if (toks_[i].kind == Tok::RBrace && --depth == 0) return true;
