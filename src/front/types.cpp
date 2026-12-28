@@ -304,14 +304,16 @@ Type* settled(Type* r) {
 Type* pack(Vec<Type*> elems) {
     u64 h = 0;
     for (const Type* e : elems) h = (h ^ reinterpret_cast<uptr>(e)) * 0x9E3779B97F4A7C15ull, h ^= h >> 29;
-    if (shared)
+    // Several places tell two empty packs apart by their addresses.
+    const bool share = shared && !elems.empty();
+    if (share)
         for (Type* t : shared->packs[h])
             if (t->params == elems) return t;
     Type* t = basic(TypeKind::TParam, 0);
     t->pack = true;
     t->count = Type::unknown_count;
     t->params = std::move(elems);
-    if (shared) shared->packs[h].push_back(t);
+    if (share) shared->packs[h].push_back(t);
     return t;
 }
 
