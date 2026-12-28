@@ -4162,13 +4162,16 @@ class Parser {
         Func* last = nullptr;
         Vec<Func*> free;
         UnorderedMap<const StructDef*, Vec<Func*>> by_class;
-        // The functions of no class by the one enumeration or class that the first parameter takes.
+        // The friends that a class defines as deleted: only an operand that has the class among its associated ones finds them.
+        UnorderedMap<const StructDef*, Vec<Func*>> by_friend;
+        // The other functions of no class by the one enumeration or class that the first parameter takes.
         UnorderedMap<const void*, Vec<Func*>> by_first;
     };
     UnorderedMap<u64, bool> takes_memo_;
     UnorderedMap<u32, DeletedIndex> deleted_index_;
-    // The deleted functions with this name that are members of the class or of its bases, or of no class.
-    Vec<Func*> deleted_for(u32 sym, const Vec<Func*>& all, Type* cls, const OperandKeys& first);
+    // The deleted functions with this name that are members of the class or of its bases, or of no class. A friend must
+    // belong to one of the associated classes.
+    Vec<Func*> deleted_for(u32 sym, const Vec<Func*>& all, Type* cls, const OperandKeys& first, const Vec<Type*>& associated);
     Vec<Func*> deleted_sms_;
     UnorderedSet<const Func*> deleted_specs_;
     UnorderedSet<const Func*> kept_specs_;

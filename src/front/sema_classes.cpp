@@ -3069,6 +3069,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                         d->name = fname;
                         d->ns = friend_ns >= 0 ? u32(friend_ns) : cur_ns_;
                         d->ty = ft;
+                        d->more().hidden_in = st;
                         deleted_fns_[fname].push_back(d);
                     }
                     pos_ += 2;

@@ -2852,7 +2852,28 @@ void Parser::deleted_overload_check(const Vec<Func*>& cands, Func* best, const V
             if (Type* t = unref(x->ty); best->inst_of && t->is_class() && t->sd && !t->sd->outer && t->sd->ns == ns) return true;
         return false;
     };
-    for (Func* d : seen_deleted(it->second))
+    const Vec<Type*>& associated = adl_set(args).classes;
+    Vec<Func*> named;
+    if (best->cls && best->is_static) {
+        named = it->second;
+        erase_if(named, [&](Func* d) { return d->hidden_in() && !contains(associated, d->hidden_in()->sd, &Type::sd); });
+    } else {
+        OperandKeys any;
+        any.any = true;
+        named = deleted_for(it->first, it->second, args.empty() ? void_type : unref(args[0]->ty), any, associated);
+        const DeletedIndex& ix = deleted_index_[it->first];
+        Vec<const StructDef*> from;
+        auto add_class = [&](const Type* c) {
+            if (!c || contains(from, c->sd)) return;
+            from.push_back(c->sd);
+            if (auto own = ix.by_class.find(c->sd); own != ix.by_class.end())
+                for (Func* d : own->second)
+                    if (!contains(named, d)) named.push_back(d);
+        };
+        add_class(best->cls);
+        for (const Func* c : cands) add_class(c->cls);
+    }
+    for (Func* d : seen_deleted(named))
         if (d->cls == best->cls ? d->cls || d->ns == best->ns || arg_ns(d->ns)
                                 : d->cls && (any_of(cands, [&](Func* c) { return c->cls == d->cls; })
                                              || (best->cls && contains(d->cls->sd->using_members, d->method)
@@ -2886,13 +2907,14 @@ void Parser::deleted_overload_check(const Vec<Func*>& cands, Func* best, const V
     }
 }
 
-Vec<Func*> Parser::deleted_for(u32 sym, const Vec<Func*>& all, Type* cls, const OperandKeys& first) {
+Vec<Func*> Parser::deleted_for(u32 sym, const Vec<Func*>& all, Type* cls, const OperandKeys& first, const Vec<Type*>& associated) {
     DeletedIndex& ix = deleted_index_[sym];
     if (ix.n > all.size() || (ix.n && all[ix.n - 1] != ix.last)) ix = {};
     for (; ix.n < all.size(); ++ix.n) {
         Func* d = all[ix.n];
-        Type* t = d->cls ? nullptr : operand_fit(d, 0);
+        Type* t = d->cls || d->hidden_in() ? nullptr : operand_fit(d, 0);
         if (d->cls) ix.by_class[d->cls->sd].push_back(d);
+        else if (d->hidden_in()) ix.by_friend[d->hidden_in()->sd].push_back(d);
         else if (t == &any_operand || (d->operand_open() & 1)) ix.free.push_back(d);
         else ix.by_first[t->is_class() ? static_cast<const void*>(t->sd) : t].push_back(d);
     }
@@ -2901,6 +2923,9 @@ Vec<Func*> Parser::deleted_for(u32 sym, const Vec<Func*>& all, Type* cls, const 
     auto takes = [&](const void* t) {
         if (auto it = ix.by_first.find(t); it != ix.by_first.end()) r.insert(r.end(), it->second.begin(), it->second.end());
     };
+    if (!ix.by_friend.empty())
+        for (const Type* t : associated)
+            if (auto it = ix.by_friend.find(t->sd); it != ix.by_friend.end()) r.insert(r.end(), it->second.begin(), it->second.end());
     if (first.any)
         for (auto& [t, fs] : ix.by_first) r.insert(r.end(), fs.begin(), fs.end());
     else if (!first.t->is_class()) takes(first.t);
@@ -2924,12 +2949,13 @@ void Parser::deleted_operator_check(u32 sym, const Vec<Expr*>& operands, SrcLoc 
     auto it = deleted_fns_.find(sym);
     if (it == deleted_fns_.end() || in_deleted_check_) return;
     Type* o0 = unref(operands[0]->ty);
-    const Vec<u32>& adl = adl_set(operands).nss;
+    const AdlSet& as = adl_set(operands);
+    const Vec<u32>& adl = as.nss;
     Vec<Func*> found;
     OperandKeys keys[2];
     usize n_keys = operands.size() <= 2 ? operands.size() : 0;
     for (usize i = 0; i < n_keys; ++i) keys[i] = operand_keys(operands[i]);
-    for (Func* d : seen_deleted(deleted_for(sym, it->second, o0, keys[0])))
+    for (Func* d : seen_deleted(deleted_for(sym, it->second, o0, keys[0], as.classes)))
         if (!operands_fit(d, keys, n_keys)) continue;
         else if (d->cls ? o0->is_struct() && (d->cls->sd == o0->sd || is_base_of(d->cls, o0, nullptr))
                    : ns_rank(d->ns) >= 0 || contains(adl, d->ns))
