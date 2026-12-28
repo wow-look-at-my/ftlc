@@ -1424,6 +1424,7 @@ bool Parser::build_callable_manager() {
     if (!e || e->kind != EntryKind::Func) return false;
     Func* d = static_cast<Func*>(e->p);
     callable_mgr_ = d;
+    usize fresh = tables_late_ ? built_callables_ : 0;
     built_callables_ = callables_.size();
     if (d->params.size() != d->ty->params.size()) {
         d->params.clear();
@@ -1435,6 +1436,11 @@ bool Parser::build_callable_manager() {
     Stmt* sw = mk_stmt(StmtKind::Switch, loc);
     sw->expr = var_ref(d->params[0], loc);
     Stmt* body = mk_stmt(StmtKind::Block, loc);
+    if (tables_late_) {
+        for (usize k = fresh; k < built_callables_; ++k) callable_action(callables_[k], d);
+        d->locals = d->params;
+        return true;
+    }
     for (Type* c : callables_) {
         Stmt* cs = mk_stmt(StmtKind::Case, loc);
         cs->case_value = -callable_ids_[c->sd];
@@ -1675,11 +1681,11 @@ bool Parser::build_fn_dispatchers() {
         if (fresh) it->second = sig_key(vt);
         return it->second;
     };
-    if (unit_langs_)
+    if (unit_langs_ && !tables_late_)
         for (auto& [k, fs] : addr_taken_)
             if (auto f = find_if(fs, [](Func* f) { return !f->cls || f->is_static; }); f != fs.end())
                 by_bare[bare(visible_func_type(*f))].push_back(k);
-    changed |= build_fp_wide();
+    if (!tables_late_) changed |= build_fp_wide();
     bool cands_checked = false;
     // A cast pointer can name a function of another signature, but no call makes one class into another.
     auto same_classes = [](const Type* a, const Type* b) {
@@ -1689,7 +1695,9 @@ bool Parser::build_fn_dispatchers() {
         return fits(a->base, b->base) && std::ranges::equal(a->params, b->params, fits);
     };
     auto data_sigs = fp_to_data_ ? fp_cast_from_.find(String()) : fp_cast_from_.end();
+    static const Vec<Func*> no_fns;
     for (auto& [key, info] : fp_dispatchers_) {
+        if (tables_late_ && !info.wrapper) continue;
         auto plain = [&] {
             Type t = *info.fty;
             if (info.wrapper) t.fn_const = false, t.mref = 0;
@@ -1778,12 +1786,17 @@ bool Parser::build_fn_dispatchers() {
         bool from_data = fp_raw_.contains(sk);
         bool data_other = data_in && any_of(fp_data_fns_, [&](Func* f) { return vt_key(visible_func_type(f)) != sk; });
         usize to_wide = open ? !fp_wide_fns_.empty() : data_other ? 2 + fp_data_fns_.size() : 0;
+        usize fresh_cls = 0;
+        if (tables_late_) {
+            if (info.built_cls == cls.size()) continue;
+            if (info.built_cls != SIZE_MAX) fresh_cls = info.built_cls;
+        }
         if (info.built_fns == fns.size() && info.built_cls == cls.size() && info.built_raw == from_data
             && info.built_wide == to_wide)
             continue;
         bool data_arms = data_other && !info.fty->variadic && !info.wrapper && fp_words(info.fty);
         Vec<Func*> ext;
-        const Vec<Func*>* all = &fns;
+        const Vec<Func*>* all = tables_late_ ? &no_fns : &fns;
         if (data_arms) {
             ext = fns;
             for (Func* f : fp_data_fns_)
@@ -2027,7 +2040,12 @@ bool Parser::build_fn_dispatchers() {
             finish(call_func(f, std::move(a), loc), func_ids_[f]);
         }
         if (info.wrapper) {
-            for (Type* c : cls) finish(wrapper_call(c, info.fty, d, first, make_args()), -callable_ids_[c->sd]);
+            for (usize k = fresh_cls; k < cls.size(); ++k)
+                finish(wrapper_call(cls[k], info.fty, d, first, make_args()), -callable_ids_[cls[k]->sd]);
+        }
+        if (tables_late_) {
+            d->locals.resize(d->params.size());
+            continue;
         }
         sw->body = body;
         Stmt* outer = block_of({sw}, loc);

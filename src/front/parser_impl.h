@@ -3169,6 +3169,13 @@ class Parser {
     u32 poly_epoch_ = 1, polished_epoch_ = 0;
     usize dispatch_checked_ = 0;
     usize ids_classes_ = 0, ids_subs_ = 0;
+    // While units follow, a dispatch table has no body: its size grows with the program. Each unit makes the functions
+    // that the tables need from it, in the scope of that unit. The bodies come after the last unit.
+    bool tables_late_ = parse_setup.main_lines != nullptr;
+    usize late_dispatch_ = 0, late_objects_ = 0, late_typeids_ = 0;
+    UnorderedMap<StructDef*, Vec<Func*>> dispatched_;
+    void use_overriders();
+    void begin_tables();
     UnorderedMap<Func*, u32> ids_built_;
     void list_poly_bases();
     Vec<Type*> poly_family(Type* t);

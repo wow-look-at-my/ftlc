@@ -32,6 +32,7 @@ Program Parser::run() {
         else top_level();
     }
     lib_prefix_ = false;
+    begin_tables();
     if (debug_env().demand_all && lx_.lib_load) [[unlikely]] {
         Vec<u32> keys;
         library_demand_keys(lx_.lib_load, keys);

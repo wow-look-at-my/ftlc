@@ -8542,6 +8542,52 @@ Vec<Type*> Parser::poly_family(Type* t) {
     return r;
 }
 
+void Parser::use_overriders() {
+    auto use_in = [&](Func* f, Type* c) {
+        if (!c->sd->has_objects && !view_on_) return;
+        Override in_d(fn_, dispatchers_[f]);
+        if (c->sd->poly_repeat) [[unlikely]] {
+            Vec<Pair<i32, u32>> views;
+            class_views(c, f->cls, views);
+            for (auto& [id, at] : views) {
+                u32 io = 0;
+                if (Func* impl = subobject_overrider(c, at, f, &io); !impl->is_pure) use(impl);
+            }
+        } else if (Func* impl = final_overrider(c, f); !impl->is_pure) use(impl);
+    };
+    for (; late_dispatch_ < dispatch_order_.size(); ++late_dispatch_) {
+        Func* f = dispatch_order_[late_dispatch_];
+        dispatched_[f->cls->sd].push_back(f);
+        for (Type* c : poly_family(f->cls)) use_in(f, c);
+        Override in_d(fn_, dispatchers_[f]);
+        if (!f->is_pure) use(f);
+    }
+    for (; late_objects_ < objects_listed_; ++late_objects_) {
+        StructDef* sd = object_classes_[late_objects_];
+        Type* c = poly_classes_[usize(sd->class_id) - 1];
+        Vec<StructDef*> seen{sd};
+        auto add = [&](StructDef* b) {
+            if (!contains(seen, b)) seen.push_back(b);
+        };
+        for (usize i = 0; i < seen.size(); ++i) {
+            StructDef* s = seen[i];
+            for (const BaseSpec& b : s->bases) add(b.ty->sd);
+            for (const VBase& v : s->vbases) add(v.ty->sd);
+        }
+        for (StructDef* b : seen)
+            if (auto it = dispatched_.find(b); it != dispatched_.end())
+                for (Func* f : it->second) use_in(f, c);
+    }
+}
+
+void Parser::begin_tables() {
+    tables_late_ = false;
+    ids_built_.clear();
+    for (auto& [key, info] : fp_dispatchers_) info.built_fns = info.built_cls = SIZE_MAX;
+    built_callables_ = 0;
+    callable_mgr_ = nullptr;
+}
+
 void Parser::finish_polymorphism() {
     SrcLoc loc{};
     list_poly_bases();
@@ -8555,8 +8601,9 @@ void Parser::finish_polymorphism() {
         if (f->body && same && !subs) return nullptr;
         fam = poly_family(t);
         u32& n = ids_built_[f];
-        if (f->body && !subs && n == fam.size()) return nullptr;
-        n = u32(fam.size());
+        if ((f->body || (tables_late_ && n)) && !subs && n == fam.size()) return nullptr;
+        if (tables_late_) fam.erase(fam.begin(), fam.begin() + n), n += u32(fam.size());
+        else n = u32(fam.size());
         return &fam;
     };
     auto when_id = [&](Func* f, i64 k, Expr* then, Expr*& r) {
@@ -8572,9 +8619,11 @@ void Parser::finish_polymorphism() {
         return ids;
     };
     auto return_body = [&](Func* f, Expr* r) {
-        f->body = block_of({return_of(r, loc)}, loc);
+        if (tables_late_) f->locals.resize(f->params.size());
+        else f->body = block_of({return_of(r, loc)}, loc);
     };
     for (const DynamicCastOffset& d : dynamic_cast_offsets_) {
+        if (tables_late_) break;
         Vec<Type*>* cs = family(d.f, d.from);
         if (!cs) continue;
         Expr* r = int_lit(d.target ? LONG_MIN : 0, long_type, loc);
@@ -8664,6 +8713,7 @@ void Parser::finish_polymorphism() {
         return_body(f, r);
     }
     for (auto& [t, f] : dsize_funcs_) {
+        if (tables_late_) break;
         Vec<Type*>* cs = family(f, t);
         if (!cs) continue;
         Expr* r = int_lit(t->size, ulong_type, loc);
@@ -8671,6 +8721,13 @@ void Parser::finish_polymorphism() {
             if (c->sd != t->sd && c->size != t->size)
                 for (i32 id : ids_of(c)) when_id(f, id, int_lit(c->size, ulong_type, loc), r);
         return_body(f, r);
+    }
+    if (tables_late_) {
+        if (dyn_typeid_)
+            for (; late_typeids_ < poly_classes_.size(); ++late_typeids_) typeid_object(poly_classes_[late_typeids_], loc);
+        list_poly_bases();
+        use_overriders();
+        return;
     }
     if (dyn_typeid_ && (!dyn_typeid_->body || all)) {
         Type* rt = dyn_typeid_->ty->base;
