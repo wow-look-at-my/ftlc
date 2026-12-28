@@ -1,3 +1,4 @@
+#define OTHER 1
 #include <cstdio>
 
 #include "derived.h"

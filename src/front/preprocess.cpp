@@ -4036,9 +4036,23 @@ struct Preprocessor {
         program_files->taken.push_back({loc.line, file});
         u32 twin = program_files->id_file[program_files->id[file]];
         once.resize(program_files->id_file.size()), guards.resize(program_files->id.size(), ~u32{0});
-        if (sharing() && !shared_include(file, twin)) return;
+        if (sharing() && !shared_include(file, twin)) return next_pending();
         if (once[program_files->id[file]] || (guard_of(twin) && macros.contains(guards[twin]))) return;
         if (frames.size() >= 200) fatal(loc, "#include nested too deeply (200 levels)");
+        push_file(file);
+    }
+    // Starts the next file with static objects of a shared read.
+    void next_pending() {
+        if (pending.empty() || pending.back().frames != frames.size()) return;
+        u32 file = take_back(pending).file, id = program_files->id[file];
+        if (u32 g = guard_of(file)) unit_change(g), macros.erase(g), set_def_read(g, 0);
+        once[id] = 0, no_new_read = false;
+        note_types();
+        include_ctx = ns_context();
+        for (OpenRead& r : open_reads) r.included.insert(id);
+        push_file(file);
+    }
+    void push_file(u32 file) {
         if (sharing()) open_read(file);
         frames.push_back({in, i, cur_file, open_ifs.size(), std::move(own)});
         program_files->pushed.push_back(file);
@@ -4062,6 +4076,7 @@ struct Preprocessor {
         frames.pop_back();
         saving_target = saving_target && !frames.empty();
         next_rank(i ? min(in[i].line, in[i - 1].line + 1) : in[i].line);
+        next_pending();
         return true;
     }
     void run() {
@@ -4201,7 +4216,22 @@ struct Preprocessor {
         i64 counter;
         u32 n, log_from, prototypes;
         bool kept;
+        // own: the text of the file itself has a static object. fns: it defines a static function.
+        bool own = false, fns = false;
+        Vec<u32> statics;
     };
+    // A unit that shares a read still reads the files in it that hold static objects, because it owns those objects.
+    UnorderedMap<u32, Vec<u32>> statics_in;
+    UnorderedMap<u32, Vec<u32>> own_ctx;
+    struct Pending {
+        usize frames;
+        u32 file;
+    };
+    Vec<Pending> pending;
+    static void add_statics(Vec<u32>& to, const Vec<u32>& from) {
+        for (u32 f : from)
+            if (!std::ranges::contains(to, f)) to.push_back(f);
+    }
     UnorderedMap<u32, Vec<FileRead>> file_reads;
     Vec<OpenRead> open_reads;
     Vec<u32> read_file{0}, read_parent{0};
@@ -4303,11 +4333,17 @@ struct Preprocessor {
             after_defined = false;
         }
     }
+    // Reads share their nested reads, so the search enters each of them once.
     String first_value(u32 n, u32 sym) const {
+        UnorderedSet<u32> seen;
+        return first_value(n, sym, seen);
+    }
+    String first_value(u32 n, u32 sym, UnorderedSet<u32>& seen) const {
+        if (!seen.insert(n).second) return "\x04";
         auto it = reads.find(n);
         for (u32 k = it == reads.end() ? 0 : it->second.first; it != reads.end() && k < it->second.second; ++k)
             if (const UnitChange& c = read_log[k]; c.kind == 2) {
-                if (String v = first_value(c.read, sym); v != "\x04") return v;
+                if (String v = first_value(c.read, sym, seen); v != "\x04") return v;
             } else if (c.kind < 2 && c.sym == sym) {
                 return c.kind ? macro_value(&c.m) : "\x01";
             }
@@ -4469,11 +4505,10 @@ struct Preprocessor {
             else if (f == StaticScan::Prototype) {
                 if (!statics.sure || !lone_prototype(statics.ended)) static_prototypes.push_back({statics.ended, ++static_prototype_count});
             }
-            else if (f == StaticScan::Definition && !static_prototypes.empty()) 
+            else if (f == StaticScan::Definition && !open_reads.empty() && (open_reads.back().fns = true) && !static_prototypes.empty())
                 erase_if(static_prototypes, [&](const Pair<u32, u32>& p) { return p.first == statics.ended; });
         }
-        if (found)
-            for (OpenRead& r : open_reads) r.kept = false;
+        if (found && !open_reads.empty()) open_reads.back().own = true;
     }
     // The braces that are open around an #include. A read is good only for the same ones: the namespace, extern "C".
     Vec<u32> ns_context() {
@@ -4745,6 +4780,10 @@ struct Preprocessor {
         while (!work.empty()) {
             u32 m = take_back(work);
             if (auto u = unit_read_of.find(read_file[m]); m != n && u != unit_read_of.end() && u->second != m) continue;
+            if (m != n && own_ctx.contains(m)) {
+                if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
+                continue;
+            }
             if (!unit_reads_all.insert(m).second) continue;
             if (shared) read_at.push_back({m, after});
             if (auto it = types_in.find(m); it != types_in.end())
@@ -4755,6 +4794,7 @@ struct Preprocessor {
     void share_read(u32 n) {
         if (!read_kept[n])
             for (OpenRead& r : open_reads) r.kept = false;
+        if (auto s = statics_in.find(n); s != statics_in.end() && !open_reads.empty()) add_statics(open_reads.back().statics, s->second);
         if (!open_reads.empty()) reads_inside[open_reads.back().n].push_back(n);
         have_read(n, true);
         if (auto d = read_deps.find(n); d != read_deps.end())
@@ -4835,6 +4875,10 @@ struct Preprocessor {
         if (auto u = unit_read_of.find(id); !n && u != unit_read_of.end() && !reread) n = u->second;
         u32 guard = g ? g : po ? ~0u : bg ? bg : ~0u;
         u8 had = once[id];
+        if (hit)
+            if (auto s = statics_in.find(n); s != statics_in.end())
+                for (usize k = s->second.size(); k-- > 0;)
+                    if (u32 f = s->second[k]; !unit_read_of.contains(program_files->id[f])) pending.push_back({frames.size(), f});
         if (n) {
             reuse(n, guard);
             share_read(n);
@@ -4842,10 +4886,6 @@ struct Preprocessor {
         if (hit) {
             once[id] = 1;
             unit_read_of[id] = n;
-
-
-
-
             return false;
         }
         if (same && !hit) {
@@ -4892,6 +4932,26 @@ struct Preprocessor {
         open_reads.pop_back();
         reads[r.n] = {r.log_from, u32(read_log.size())};
         r.kept &= none_of(static_prototypes, [&](const Pair<u32, u32>& p) { return p.second > r.prototypes; });
+        // A shared static function would use the static objects of the first unit.
+        r.own |= r.fns && !r.statics.empty();
+        if (r.own || !r.statics.empty()) {
+            ReadGuard& rg = read_guard_of(program_files->id_file[read_file[r.n]]);
+            r.kept &= rg.plain || has_pragma_once(program_files->id_file[read_file[r.n]]);
+            // The unit that shares this read gets the static objects after it, so their text must mean the same there.
+            for (u32 f : r.statics) {
+                auto c = unit_read_of.find(program_files->id[f]);
+                auto x = c == unit_read_of.end() ? own_ctx.end() : own_ctx.find(c->second);
+                r.kept = r.kept && x != own_ctx.end() && x->second == r.ctx && deps_hold(read_deps[c->second], c->second) && nested_hold(c->second)
+                    && plain_hold(c->second);
+            }
+        }
+        if (!r.kept)
+            for (OpenRead& o : open_reads) o.kept = false;
+        if (r.own) add_statics(r.statics, {program_files->id_file[read_file[r.n]]}), own_ctx[r.n] = r.ctx;
+        if (!r.statics.empty()) {
+            if (!open_reads.empty()) add_statics(open_reads.back().statics, r.statics);
+            statics_in[r.n] = std::move(r.statics);
+        }
         read_kept[r.n] = r.kept;
         read_deps[r.n] = r.deps;
         Vec<u32> inside;
@@ -4904,12 +4964,13 @@ struct Preprocessor {
         inside.erase(std::unique(inside.begin(), inside.end()), inside.end());
         if (!inside.empty()) used_inside[r.n] = std::move(inside);
         Vec<FileRead>& fr = file_reads[read_file[r.n]];
-        if (fr.size() < 32 && r.kept) fr.push_back({std::move(r.ctx), std::move(r.deps), r.n});
+        if (fr.size() < 32 && r.kept && !r.own) fr.push_back({std::move(r.ctx), std::move(r.deps), r.n});
     }
     bool sharing() const { return share && (!unit_langs || (*unit_langs)[unit]); }
     void end_sharing() {
         file_reads.clear(), read_deps.clear(), read_nested.clear(), reads_inside.clear(), read_guards.clear();
         types_in.clear(), type_keys.clear(), type_uses.clear(), unsure_uses.clear(), type_used_at.clear();
+        statics_in.clear(), own_ctx.clear();
         used_from.clear(), used_at.clear(), used_inside.clear(), same_value.clear(), plain_in.clear();
     }
     void note_unit_reads() {

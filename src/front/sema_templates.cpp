@@ -8250,6 +8250,7 @@ bool Parser::check_constraints_impl(TemplateDef* td, const Vec<TArg>& args, Dedu
 }
 
 bool Parser::constraint_value(usize at, usize end) {
+    Override constraint(in_constraint_, true);
     ScopeConstTemps st(*this);
     auto value = [&](usize s, usize e, bool* clean) {
         if (toks_[s].kind == Tok::LParen && skip_group(toks_, s) == e) {

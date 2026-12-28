@@ -101,8 +101,10 @@ i64 Parser::func_id(Func* f, Type* sig) {
     if (!id) {
         id = first_func_id + i64(func_by_id_.size());
         func_by_id_.push_back(f);
+        if (in_constraint_) constraint_ids_.insert(f);
         addr_taken_[sig_key(view != f ? visible_func_type(f) : sig)].push_back(f);
     }
+    if (!in_constraint_ && !constraint_ids_.empty()) constraint_ids_.erase(f);
     i64 r = id;
     if (view != f && func_ids_.try_emplace(view, r).second) addr_taken_[sig_key(sig)].push_back(view);
     return r;

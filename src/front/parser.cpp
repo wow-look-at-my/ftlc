@@ -1492,15 +1492,23 @@ bool Parser::read_later(u32 read) const {
     if (read_pos_unit_ != tu_count_ + 1) {
         read_pos_unit_ = tu_count_ + 1;
         read_pos_.clear();
+        const auto& all = (*parse_setup.read_at)[tu_count_];
+        auto place = [](SrcLoc l) { return u64{l.line} << 32 | l.col; };
+        // One pass finds the tokens of every place. A unit can have thousands of reads.
+        UnorderedMap<u64, Vec<usize>> found;
+        for (const auto& [r, loc] : all) found.try_emplace(place(loc));
+        for (usize k = tu_start_;; ++k) {
+            if (auto f = found.find(place(toks_[k].loc())); f != found.end()) f->second.push_back(k);
+            if (toks_[k].kind == Tok::Eof || (toks_[k].kind == Tok::Ident && toks_[k].sym == sym_tu_end_)) break;
+        }
         usize at = tu_start_;
-        for (const auto& [r, loc] : (*parse_setup.read_at)[tu_count_]) {
-            auto here = [&](usize k) { return toks_[k].loc().line == loc.line && toks_[k].loc().col == loc.col; };
+        for (const auto& [r, loc] : all) {
+            auto here = [&](usize k) { return place(toks_[k].loc()) == place(loc); };
             if (at == tu_start_ || !here(at - 1)) {
-                usize k = at;
-                while (toks_[k].kind != Tok::Eof && !here(k) && !(toks_[k].kind == Tok::Ident && toks_[k].sym == sym_tu_end_)) ++k;
-                if (!here(k)) continue;
-                while (here(k)) ++k;
-                at = k;
+                const Vec<usize>& ks = found.find(place(loc))->second;
+                auto k = std::ranges::lower_bound(ks, at);
+                if (k == ks.end()) continue;
+                for (at = *k; here(at);) ++at;
             }
             read_pos_.push_back({r, at});
         }
@@ -1694,9 +1702,14 @@ void Parser::end_translation_unit() {
         for (; statics_unit_start_ < static_objs_.size(); ++statics_unit_start_)
             if (Func* d = full_dtor(static_objs_[statics_unit_start_].obj->ty->elem())) use(d);
         more = lazy_queue_.size() > queued;
+        auto need = [&](Func* f) {
+            if (!f->body && !f->queued && f->lazy && !f->runtime) f->queued = more = true, lazy_queue_.push_back(f);
+        };
         for (usize k = fid_unit_start_; k < func_by_id_.size(); ++k)
-            if (Func* f = func_by_id_[k]; !f->body && !f->queued && f->lazy && !f->runtime)
-                f->queued = more = true, lazy_queue_.push_back(f);
+            if (constraint_ids_.contains(func_by_id_[k])) constraint_only_.push_back(func_by_id_[k]);
+            else need(func_by_id_[k]);
+        erase_if(constraint_only_, [&](Func* f) { return !constraint_ids_.contains(f) && (need(f), true); });
+        fid_unit_start_ = func_by_id_.size();
         if (more) drain_lazy();
     }
     fid_unit_start_ = func_by_id_.size();

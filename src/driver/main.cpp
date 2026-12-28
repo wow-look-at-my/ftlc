@@ -3335,6 +3335,16 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!undefined_uses.empty()) {
         erase_if(undefined_uses, [](const IR::UndefinedUse& u) { return !u.irf->undefined_called; });
         if (!undefined_uses.empty() && !opt.assembly) {
+            // The link stops here, before the table of the phases.
+            if (opt.time_phases) {
+                stamp();
+                const char* phases[] = {"lex + preprocess", "parse + sema", "lower to IR", "optimize + codegen"};
+                Clock::time_point ends[] = {t0, t1, t2, t3, Clock::now()};
+                for (usize k = 0; k < 4; ++k)
+                    std::fprintf(stderr, "  %-18s %9.1f us  %6.0f MiB\n", phases[k],
+                                 std::chrono::duration<f64, std::micro>(ends[k + 1] - ends[k]).count(), f64(resident[k + 1]) / (1 << 20));
+                std::fprintf(stderr, "  %.0f MiB at the peak\n", f64(peak_resident_bytes()) / (1 << 20));
+            }
             link_again(prog, undefined_uses);
             IR::report_undefined(prog, undefined_uses, lo.units);
         }

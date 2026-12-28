@@ -6721,9 +6721,31 @@ void Parser::odr_differs(usize prev, usize k, u32 name, SrcLoc loc) {
     warning(Warn::Odr, loc, "class '{}' is defined differently in two files (the one-definition rule)", String(interner().name(name)));
 }
 
+// `Ref<class X> f();` in a class declares X in the namespace around it. The unit sees X although the body is skipped.
+void Parser::names_of_skipped(usize from, usize to) {
+    u32 read = read_of_line(peek().loc().line);
+    for (usize k = from; k + 2 < to; ++k) {
+        if (toks_[k].kind != Tok::KwStruct && toks_[k].kind != Tok::KwClass && !(toks_[k].kind == Tok::Ident && toks_[k].sym == S_union)) continue;
+        Tok after = toks_[k + 2].kind;
+        if (toks_[k + 1].kind != Tok::Ident || after == Tok::LBrace || after == Tok::Colon || after == Tok::ColonColon || after == Tok::Semi)
+            continue;
+        u32 name = toks_[k + 1].sym;
+        for (u32 ns = cur_ns_;; ns = nss_[ns].parent) {
+            auto t = tags_.find(ns ? interner().intern(ns_prefix(ns) + String(interner().name(name))) : name);
+            if (t != tags_.end() && t->second) {
+                if (auto v = tu_view_decls_.find(t->second); v != tu_view_decls_.end()) v->second.push_back({u32(tu_count_), read});
+                break;
+            }
+            if (!ns) break;
+        }
+    }
+}
+
 void Parser::skip_class_body() {
     while (!is(Tok::LBrace) && !is(Tok::Eof)) next();
-    if (usize e = is(Tok::LBrace) ? closer(pos_) : pos_; toks_[e].kind != Tok::Eof) skip_to(e);
+    usize e = is(Tok::LBrace) ? closer(pos_) : pos_;
+    if (view_filter_ && cxx() && !in_runtime()) names_of_skipped(pos_, e);
+    if (toks_[e].kind != Tok::Eof) skip_to(e);
     else skip_to(e - 1);
     for (;;) {
         while (is_ident(S___ftl_packed)) next();

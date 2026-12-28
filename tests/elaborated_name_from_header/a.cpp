@@ -1,4 +1,3 @@
-#include "fwd.h"
 #include "base.h"
 #include "late.h"
 

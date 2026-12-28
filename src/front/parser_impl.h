@@ -3145,6 +3145,7 @@ class Parser {
     void odr_differs(usize prev, usize k, u32 name, SrcLoc loc);
     bool class_redefined(Type* st, SrcLoc loc);
     void skip_class_body();
+    void names_of_skipped(usize from, usize to);
     bool unit_defines_tag(u32 name);
     bool tu_unit_defines_same(u32 name, usize pos);
     struct TuEnum {
@@ -3439,6 +3440,10 @@ class Parser {
         return k < func_by_id_.size() ? func_by_id_[k] : nullptr;
     }
     usize fid_unit_start_ = 0;
+    // `requires (&X::f != nullptr)` takes an address, but it does not use X::f.
+    bool in_constraint_ = false;
+    UnorderedSet<const Func*> constraint_ids_;
+    Vec<Func*> constraint_only_;
     UnorderedMap<String, Vec<Func*>> addr_taken_;
     StringSet fp_open_;
     StringSet fp_raw_;
