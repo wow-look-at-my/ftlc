@@ -813,6 +813,8 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     bool large = lex_options.files && !lex_options.files->units.empty() && in.size() >> 22;
     out.tokens.reserve(base + in.size() * (large ? 3 : 1));
     prefault(out.tokens.data() + base, in.size() * sizeof(Token));
+    // The raw tokens stay until the end of the last unit. This and the output of past units can go to the cold store.
+    if (large) Cold::add_range(in.p, in.size() * sizeof(Token), Cold::Kind::Tokens);
     if (ProgramFiles* pf = lex_options.files; pf && !lazy_bodies) {
         auto* t = const_cast<Token*>(in.p);
         pf->tok_begin.assign(1, 0);
@@ -855,6 +857,7 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     } else {
         out.tokens.insert(out.tokens.end(), in.p, in.p + in.size());
     }
+    if (large) Cold::remove_range(in.p, in.size() * sizeof(Token), keep_raw);
     if (out.providers && lex_options.cxx && (interner().find("__import") >= 0 || interner().find("__import_type") >= 0))
         out.providers(out.providers_arg, out, base);
     if (out.preprocessed && out.preprocessed(out.preprocessed_arg, out, base)) return;
