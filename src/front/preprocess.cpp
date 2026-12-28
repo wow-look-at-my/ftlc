@@ -4630,12 +4630,13 @@ struct Preprocessor {
             u32 sym = s[k].sym;
             if (sym >= name_files.size()) name_files.resize(sym + 1 + sym / 2, 0);
             u32& at = name_files[sym];
+            u32 was = at;
             if (!at || at == id + 1) at = id + 1;
             else if (at != many_files) {
                 at = many_files;
                 if (lone_prototypes.contains(sym)) file_reads.clear();
             }
-            if (counter_known.contains(sym)) {
+            if (at != was && counter_known.contains(sym)) {
                 file_reads.clear();
                 if (at == many_files) base_names[sym] = false;
             }

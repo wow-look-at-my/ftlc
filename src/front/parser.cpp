@@ -13,7 +13,10 @@ Program Parser::run() {
         if (tu_main_lines_) {
             if (peek().kind == Tok::Ident && peek().sym == sym_tu_end_) {
                 next();
+                usize from = tu_start_;
                 end_translation_unit();
+                // Later units read few of these tokens: templates, and definitions that another unit repeats.
+                if (cold_tokens_ >> 24) Cold::pack_range(&toks_[from], (tu_start_ - from) * sizeof(Token));
                 if (unit_c_std && tu_count_ < unit_c_std->size()) use_c_std((*unit_c_std)[tu_count_]);
                 if (unit_langs_) set_lang(lang_at(pos_));
                 continue;

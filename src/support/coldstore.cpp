@@ -528,6 +528,31 @@ void add_range(const void* p, usize bytes, Phase phase) {
         add(reinterpret_cast<void*>(at), phase);
 }
 
+void pack_range(const void* p, usize bytes) {
+    Store& s = store();
+    if (!s.table) return;
+    {
+        SpinGuard g(s.adding);
+        if (s.off || s.paused) return;
+        if (!s.started) {
+            s.started = true;
+            measure();
+            if (!start()) {
+                s.off = true;
+                return;
+            }
+        }
+    }
+    uptr at = (reinterpret_cast<uptr>(p) + block_size - 1) & ~uptr(block_size - 1), end = reinterpret_cast<uptr>(p) + bytes;
+    for (; at + block_size <= end; at += block_size) {
+        Chunk* c = find_chunk(at & ~uptr(arena_chunk_size - 1));
+        if (!c) continue;
+        SpinGuard g(c->lock);
+        usize b = (at - c->base) / block_size;
+        if (c->live && (c->state[b] == Open || c->state[b] == Watched)) store_block(*c, b);
+    }
+}
+
 void remove_range(const void* p, usize bytes, bool keep) {
     uptr at = reinterpret_cast<uptr>(p), end = (at + bytes) & ~uptr(arena_chunk_size - 1);
     for (at = (at + arena_chunk_size - 1) & ~uptr(arena_chunk_size - 1); at < end; at += arena_chunk_size) {
@@ -556,6 +581,7 @@ void watch_heap(bool) {}
 void use(const void*, usize) {}
 void remove(void*) {}
 void add_range(const void*, usize, Phase) {}
+void pack_range(const void*, usize) {}
 void remove_range(const void*, usize, bool) {}
 bool active() { return false; }
 Stats stats() { return {}; }

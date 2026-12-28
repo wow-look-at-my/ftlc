@@ -19,6 +19,9 @@ void remove(void* chunk);
 void add_range(const void* p, usize bytes, Phase phase);
 void remove_range(const void* p, usize bytes, bool keep);
 
+// Compresses the blocks of a registered buffer now, whatever the memory limit is.
+void pack_range(const void* p, usize bytes);
+
 // While this is on, the store also takes the small blocks of FTLC's own allocator: strings, vectors, tables. A system
 // call then cannot use such a block, because the kernel does not wait for the fault handler. The end of it also ends
 // the packing. use() makes a buffer safe for a system call after that.
