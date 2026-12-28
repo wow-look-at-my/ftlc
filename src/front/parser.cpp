@@ -102,13 +102,14 @@ Program Parser::run() {
             for (auto& [g, off, f] : prog_.weak_inits)
                 if (f == wf) std::memcpy(g->data.data() + off, &id, target_ptr_size);
         }
+    UnorderedSet<u32> defined;
+    for (const Func* f : prog_.funcs)
+        if (f->body && !f->runtime) defined.insert(f->name);
     for (Func* f : prog_.funcs)
         if (!f->body && !f->runtime && !f->link && f->referenced && !f->cls
             && (unit_langs_ ? f->c_linkage == 1 : !cxx()))
-            if (Func* r = runtime_func(interner().name(f->name)); r && r != f && r->c_runtime
-                && none_of(prog_.funcs,
-                                        [&](const Func* d) { return d->name == f->name && d->body && !d->runtime; }))
-                alias_thunk(f, r);
+            if (Func* r = runtime_func(interner().name(f->name)); r && r != f && r->c_runtime && !defined.contains(f->name))
+                if (alias_thunk(f, r)) defined.insert(f->name);
     // A view that got the body becomes the end of its chain.
     auto bodies_last = [&] {
         if (!unit_langs_ && c_view_first_.empty()) return;
@@ -193,7 +194,7 @@ Program Parser::run() {
         drain_lazy();
     }
     for (Func* f : prog_.funcs)
-        if (!f->runtime && f->body && interner().name(f->name) == "main") prog_.main = f;
+        if (f->name == sym_main && !f->runtime && f->body) prog_.main = f;
     if (Func* m = prog_.main; m && (unit_langs_ ? m->c_linkage != 1 : cxx()) && !m->cls && !m->ns
         && m->ty->base->kind != TypeKind::Int)
         fatal(m->loc, "'main' must return 'int'");
@@ -298,7 +299,7 @@ Program Parser::run() {
         prog_.main->body = b;
     }
     for (Func* f : prog_.funcs)
-        if (!f->runtime && f->body && interner().name(f->name) == "main") prog_.main = f;
+        if (f->name == sym_main && !f->runtime && f->body) prog_.main = f;
     if (!prog_.main && !tu_main_lines_ && !parse_setup.main_optional) fatal("no definition of 'main'");
     if constexpr (target_has_host_names)
         if (!prog_.main && global_init_ && !global_init_->body->list().empty()) prog_.roots.push_back(global_init_);
