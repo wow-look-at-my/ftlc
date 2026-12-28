@@ -4738,8 +4738,14 @@ Expr* Parser::primary_full() {
             return (o.kind == EntryKind::Func || (o.kind == EntryKind::Template && !static_cast<TemplateDef*>(o.p)->is_class))
                 && o.ns == e->ns && o.depth == e->depth;
         };
-        bool usings = cxx() && e->ns != static_cast<Func*>(e->p)->ns && !e->rt
-            && any_of(table_[id.sym], [&](const Entry& o) { return sibling(o) && o.p != e->p; });
+        auto entry_ns = [](const Entry& o) {
+            return o.kind == EntryKind::Func ? static_cast<Func*>(o.p)->ns : static_cast<TemplateDef*>(o.p)->ns;
+        };
+        // One of the entries comes from a using-declaration.
+        bool own = e->ns == static_cast<Func*>(e->p)->ns;
+        bool usings = cxx() && !e->rt && any_of(table_[id.sym], [&](const Entry& o) {
+            return sibling(o) && o.p != e->p && (!own || entry_ns(o) != e->ns);
+        });
         if (usings && peek(1).kind == Tok::LParen) [[unlikely]] {
             auto args = call_args();
             adl_ = adl;
