@@ -1399,8 +1399,12 @@ MethodIndex* Parser::index_ctors(StructDef* sd) {
         ix->ctors.clear(), ix->ctor_instances.clear(), ix->ctors_n = 0;
     for (; ix->ctors_n < all.size(); ++ix->ctors_n) {
         Func* c = all[ix->ctors_n];
-        usize first = (c->ty->base->kind == TypeKind::Void ? 0 : sret_count(c)) + 1;
-        if (c->tmpl_inst && c->ty->params.size() > first) ix->ctor_instances[arg_type_key(c->ty->params[first])].push_back(c);
+        usize first = (c->ty->base->kind == TypeKind::Void ? 0 : sret_count(c)) + 1, n = c->ty->params.size();
+        Type* p = n > first ? c->ty->params[first] : nullptr;
+        if ((c->is_explicit && !explicit_readings_.contains(sd)) || (p ? n > first + 1 && !c->defaults_from(1) : !c->ty->variadic)
+            || (p && p->kind == TypeKind::Ref && p->base->is_class() && p->base->sd == sd))
+            continue;
+        if (c->tmpl_inst && p) ix->ctor_instances[arg_type_key(p)].push_back(c);
         else ix->ctors.push_back(c);
     }
     ix->ctors_last = all.empty() ? nullptr : all.back();
@@ -1921,13 +1925,8 @@ class_ref:
             while (Func* c = next_ctor()) {
                 if (c->is_explicit) continue;
                 usize first = (c->ty->base->kind == TypeKind::Void ? 0 : sret_count(c)) + 1;
-                if (c->ty->params.size() < first + 1) {
-                    if (c->ty->variadic) return seq(ConvSeq::User, ConvSeq::Exact);
-                    continue;
-                }
-                if (c->ty->params.size() > first + 1 && !c->defaults_from(1)) continue;
+                if (c->ty->params.size() <= first) return seq(ConvSeq::User, ConvSeq::Exact);
                 Type* cp = c->ty->params[first];
-                if (cp->kind == TypeKind::Ref && cp->base->is_class() && cp->base->sd == b->sd) continue;
                 if (c->tmpl_inst && !same_type(Types::unqual(unref(cp)), Types::unqual(unref(a->ty)))) continue;
                 if (conv_ctor_depth_ > 3) continue;
                 ++conv_ctor_depth_;
@@ -2479,7 +2478,20 @@ Type* Parser::operand_fit(Func* f, usize i) {
     const MethodIndex* bits = conversion_bits(t->sd);
     // An incomplete class can get a converting constructor later.
     if (!bits) return &any_operand;
-    return f->operand_fit[i] = bits->closed ? t : &any_operand;
+    if (!bits->closed) f->operand_open |= u8(1 << i);
+    return f->operand_fit[i] = t;
+}
+
+// The class can have a constructor that converts an object of `from`, a class without conversion functions.
+bool Parser::ctor_takes(StructDef* sd, Type* from) {
+    if ((sd->inherit_ctors && sd->inherit_ctors->sd != sd) || !sd->inherit_more.empty()) return true;
+    const MethodIndex* ix = index_ctors(sd);
+    return !ix->ctor_templates.empty() || any_of(ix->ctors, [&](const Func* c) {
+        usize first = (c->ty->base->kind == TypeKind::Void ? 0 : sret_count(c)) + 1;
+        if (c->is_explicit || c->ty->params.size() <= first) return !c->is_explicit;
+        Type* p = Types::unqual(unref(c->ty->params[first]));
+        return p->kind == TypeKind::Struct && (!p->is_class() || !p->sd->user_class || p->sd == from->sd || is_base_of(p, from, nullptr));
+    });
 }
 
 bool Parser::operands_fit(Func* f, const OperandKeys* keys, usize n) {
@@ -2487,8 +2499,11 @@ bool Parser::operands_fit(Func* f, const OperandKeys* keys, usize n) {
         if (keys[i].any) continue;
         Type *want = operand_fit(f, i), *t = keys[i].t;
         if (want == &any_operand || want == t) continue;
-        if (want->is_enum || !t->is_class()) return false;
-        if (want->sd != t->sd && (t->sd->bases.empty() || !is_base_of(want, t, nullptr))) return false;
+        bool open = f->operand_open >> i & 1;
+        if (want->is_enum || (!t->is_class() && !open)) return false;
+        if (t->is_class() && want->sd != t->sd && (t->sd->bases.empty() || !is_base_of(want, t, nullptr))
+            && !(open && ctor_takes(want->sd, t)))
+            return false;
     }
     return true;
 }

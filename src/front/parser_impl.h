@@ -317,7 +317,7 @@ struct MethodIndex {
     bool closed = false, own_conversions = false;
     bool all_known = false, all_conversions = false;
     NameSlots statics, enumerators;
-    // The constructors that can take one argument. An instance of a constructor template takes one type of argument.
+    // The constructors that convert one argument of another type. An instance of a constructor template takes one type of argument.
     Vec<Func*> ctors;
     UnorderedMap<u64, Vec<Func*>> ctor_instances;
     Vec<TemplateDef*> ctor_templates;
@@ -1194,6 +1194,7 @@ class Parser {
     MethodIndex* index_methods(StructDef* sd);
     MethodIndex* index_ctors(StructDef* sd);
     static u64 arg_type_key(Type* t);
+    bool ctor_takes(StructDef* sd, Type* from);
     const Vec<Func*>& methods_named(StructDef* sd, u32 name);
     void drop_base_copy_assigns(Type* cls, Vec<Func*>& cands) const;
     const Vec<TemplateDef*>& member_templates_named(StructDef* sd, u32 name);

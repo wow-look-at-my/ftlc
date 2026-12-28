@@ -423,8 +423,8 @@ bool Parser::explicit_reading(Type* c, usize at) {
         sd->method_index = nullptr, sd->acc_paths = 0;
         for (Func* f : prog_.funcs) {
             if (f->first_class && f->first_class->sd == sd) f->first_class = nullptr;
-            for (Type*& t : f->operand_fit)
-                if (t && t->is_class() && t->sd == sd) t = nullptr;
+            if (any_of(f->operand_fit, [&](const Type* t) { return t && t->is_class() && t->sd == sd; }))
+                f->operand_fit[0] = f->operand_fit[1] = nullptr, f->operand_open = 0;
         }
     }
     // The first reading lists every member that varies.
