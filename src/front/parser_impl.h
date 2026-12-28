@@ -542,7 +542,7 @@ class Parser {
         usize large = toks_.size() >> 24 ? toks_.size() / 4 : 0;
         toks_.reserve(toks_.size() + token_room_ + large + min<usize>(lx.plugin_attrs.size() * 16384, usize{1} << 22));
         cold_tokens_ = toks_.size();
-        Cold::add_range(toks_.data(), cold_tokens_ * sizeof(Token), Cold::Phase::Front);
+        Cold::add_range(toks_.data(), cold_tokens_ * sizeof(Token), Cold::Kind::Tokens);
         prog_end_ = toks_.size();
         if (unit_langs_) {
             lib_cxx_ = cxx;

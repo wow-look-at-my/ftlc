@@ -211,7 +211,7 @@ struct Cell;
 struct Chunk {
     uptr base = 0;
     bool live = false;
-    Phase phase = Phase::Front;
+    Kind kind = Kind::Nodes;
     SpinLock lock;
     std::atomic<u64> used{0};
     u8 state[chunk_blocks] = {};
@@ -307,8 +307,8 @@ struct Store {
     std::atomic<bool> paused{false};
     u32 since_scan = ~0u >> 1;
     SpinLock adding;
-    Pool pools[2];
-    Pool& pool(const Chunk& c) { return pools[usize(c.phase)]; }
+    Pool pools[kinds];
+    Pool& pool(const Chunk& c) { return pools[usize(c.kind)]; }
     // A buffer for one block in the handler, whose stack is small.
     struct Buffer { Buffer* next; };
     Buffer* buffers = nullptr;
@@ -515,7 +515,7 @@ bool start() {
 }
 
 // The caller holds 'adding'.
-bool enroll(uptr base, Phase phase, const u8* state) {
+bool enroll(uptr base, Kind kind, const u8* state) {
     Store& s = store();
     Chunk* c = find_chunk(base);
     if (!c) {
@@ -534,7 +534,7 @@ bool enroll(uptr base, Phase phase, const u8* state) {
         s.chunks.store(n + 1, std::memory_order_release);
     }
     SpinGuard g(c->lock);
-    c->phase = phase;
+    c->kind = kind;
     std::copy(state, state + chunk_blocks, c->state);
     s.open_bytes += i64(std::count(state, state + chunk_blocks, u8(Open)) * block_size);
     c->live = true;
@@ -566,7 +566,7 @@ void scan_vectors() {
             unsigned char in[arena_chunk_size / 4096];
             if (mincore(reinterpret_cast<void*>(at), arena_chunk_size, in) != 0 || none_of(in, [](unsigned char x) { return x & 1; })) break;
             u8 state[chunk_blocks] = {};
-            if (!enroll(at, Phase::Back, state)) return;
+            if (!enroll(at, Kind::Heap, state)) return;
         }
 #endif
 }
@@ -574,7 +574,7 @@ void scan_heap() {
     each_heap_piece([](uptr base) {
         if (const Chunk* c = find_chunk(base); c && c->live) return true;
         u8 state[chunk_blocks] = {};
-        return enroll(base, Phase::Back, state);
+        return enroll(base, Kind::Heap, state);
     });
 }
 }
@@ -598,7 +598,7 @@ void trim_heap() {
     });
 }
 
-void add(void* chunk, Phase phase) {
+void add(void* chunk, Kind kind) {
     Store& s = store();
     auto base = reinterpret_cast<uptr>(chunk);
     {
@@ -612,7 +612,7 @@ void add(void* chunk, Phase phase) {
         }
         if (const Chunk* c = find_chunk(base); c && c->live) return;
         u8 state[chunk_blocks] = {};
-        if (!enroll(base, phase, state)) return;
+        if (!enroll(base, kind, state)) return;
         if (s.started && s.heap && ++s.since_scan >= 32) s.since_scan = 0, scan_heap(), scan_vectors();
         if (!measure()) return;
         if (!s.started) {
@@ -657,10 +657,10 @@ void use(const void* p, usize bytes) {
     if (bytes) static_cast<void>(c[bytes - 1]);
 }
 
-void add_range(const void* p, usize bytes, Phase phase) {
+void add_range(const void* p, usize bytes, Kind kind) {
     uptr at = reinterpret_cast<uptr>(p), end = (at + bytes) & ~uptr(arena_chunk_size - 1);
     for (at = (at + arena_chunk_size - 1) & ~uptr(arena_chunk_size - 1); at < end; at += arena_chunk_size)
-        add(reinterpret_cast<void*>(at), phase);
+        add(reinterpret_cast<void*>(at), kind);
 }
 
 void pack_range(const void* p, usize bytes) {
@@ -703,6 +703,28 @@ void remove_range(const void* p, usize bytes, bool keep) {
 
 bool active() { return store().started && !store().off; }
 
+void report(const char* when) {
+    static const char* on = std::getenv("FTLC_MEM");
+    if (!on) return;
+    Store& s = store();
+    char text[64] = {};
+    long total = 0, resident = 0;
+    if (int fd = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC); fd >= 0) {
+        if (pread(fd, text, sizeof text - 1, 0) > 0) std::sscanf(text, "%ld %ld", &total, &resident);
+        ::close(fd);
+    }
+    usize open[kinds] = {}, stored[kinds] = {}, packed[kinds] = {};
+    for (usize k = 0, n = s.chunks.load(); k < n; ++k)
+        if (const Chunk& c = *s.ring[k]; c.live)
+            for (usize b = 0; b < chunk_blocks; ++b)
+                if (c.state[b] == Stored) ++stored[usize(c.kind)], packed[usize(c.kind)] += Pool::cells(c.size[b]) * sizeof(Cell);
+                else ++open[usize(c.kind)];
+    static const char* names[] = {"nodes", "tree", "tokens", "text", "names", "heap", "ir"};
+    std::fprintf(stderr, "MEM %-10s rss %6ld MB, open/stored/packed:", when, resident >> 8);
+    for (usize k = 0; k < kinds; ++k)
+        std::fprintf(stderr, " %s %zu/%zu/%zu", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20);
+    std::fputc(10, stderr);
+}
 Stats stats() {
     Store& s = store();
     return {u64(s.stored.load()), u64(s.packed.load()), s.restores.load()};
@@ -711,15 +733,16 @@ Stats stats() {
 }
 #else
 namespace Ftl::Cold {
-void add(void*, Phase) {}
+void add(void*, Kind) {}
 void watch_heap(bool) {}
 void use(const void*, usize) {}
 void remove(void*) {}
-void add_range(const void*, usize, Phase) {}
+void add_range(const void*, usize, Kind) {}
 void pack_range(const void*, usize) {}
 void trim_heap() {}
 void remove_range(const void*, usize, bool) {}
 bool active() { return false; }
+void report(const char*) {}
 Stats stats() { return {}; }
 }
 #endif

@@ -54,7 +54,7 @@ void plain_chunk(void* m) {
         Guard lock(node_chunks_mu);
         if (!plain_cold) return plain_chunks.push_back(m);
     }
-    Cold::add(m, Cold::Phase::Back);
+    Cold::add(m, Cold::Kind::Names);
 }
 }
 void pack_plain_arenas() {
@@ -63,11 +63,11 @@ void pack_plain_arenas() {
         Guard lock(node_chunks_mu);
         plain_cold = true, all.swap(plain_chunks);
     }
-    for (void* m : all) Cold::add(m, Cold::Phase::Back);
+    for (void* m : all) Cold::add(m, Cold::Kind::Names);
 }
 void* Arena::new_chunk() {
     void* m = new_arena_chunk();
-    if (use_ != Plain) Cold::add(m, use_ == Nodes ? Cold::Phase::Front : Cold::Phase::Back);
+    if (use_ != Plain) Cold::add(m, use_ == Nodes ? Cold::Kind::Nodes : Cold::Kind::Ir);
     else plain_chunk(m);
     if (use_ == Nodes) {
         Guard lock(node_chunks_mu);

@@ -324,7 +324,7 @@ void free_body_arena(LivePages& live, bool all) {
             while (at < end && (!all || *live.flag(at))) at += page, any = true;
         }
         ast_arena.chunks.push_back({m, n});
-        if (any && n == arena_chunk_size) Cold::add(m, Cold::Phase::Front);
+        if (any && n == arena_chunk_size) Cold::add(m, Cold::Kind::Tree);
     }
     body_ast.chunks.clear(), body_ast.lists.clear();
     body_ast.cur = body_ast.end = 0;

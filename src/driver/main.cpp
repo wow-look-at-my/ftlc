@@ -2786,6 +2786,16 @@ u64 peak_resident_bytes() {
     return at == String::npos ? 0 : u64(std::strtoull(s.c_str() + at + 6, nullptr, 10)) * 1024;
 }
 
+// FTLC_UNDEFINED: what a body uses and no unit defines. Dead code counts here; the link itself reports live code only.
+void list_undefined(const Ftl::Program& prog) {
+    auto show = [](const char* what, const String& name, Ftl::SrcLoc loc) {
+        std::fprintf(stderr, "undefined %s %s (%s)\n", what, name.c_str(), Ftl::diag_where(loc).c_str());
+    };
+    for (const Ftl::Func* f : prog.funcs)
+        if (f->referenced && !f->body && !f->runtime && !f->link && !f->is_pure && !f->lazy) show("function", Ftl::Types::signature(f), f->loc);
+    for (const Ftl::Var* v : prog.globals)
+        if (v->referenced && v->undefined && !v->weak_undef) show("variable", String(Ftl::interner().name(v->name)), v->loc);
+}
 void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& undefined) {
     if (dropped_members.empty()) return;
     UnorderedMap<StringView, usize> member_of;
@@ -3188,13 +3198,16 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (large_text) Cold::trim_heap(), pack_plain_arenas();
     Cold::watch_heap(lx.plugins_used.empty());
     // Only a diagnostic reads the text after this.
-    Cold::add_range(src.data(), src.size(), Cold::Phase::Back);
+    Cold::add_range(src.data(), src.size(), Cold::Kind::Text);
     if (large_text)
         for (const String* text : {&src, &lx.spliced}) {
-            Cold::add_range(text->data(), text->size(), Cold::Phase::Back);
+            Cold::add_range(text->data(), text->size(), Cold::Kind::Text);
             Cold::pack_range(text->data(), text->size());
         }
+    Cold::report("lexed");
     Program prog = parse(lx, user_start, cxx);
+    Cold::report("parsed");
+    if (std::getenv("FTLC_UNDEFINED")) list_undefined(prog);
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
     Cold::remove_range(lx.tokens.data(), lx.tokens.size() * sizeof(Token), false);
@@ -3293,6 +3306,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     lo.undefined = &undefined_uses;
     lo.link = !opt.assembly;
     IR::Module mod = IR::lower(prog, lo);
+    Cold::report("lowered");
     if (opt.pgo != Options::Pgo::None) {
         String path = opt.profile.empty() ? opt.output + ".ftlprof" : opt.profile;
         if (String cwd = current_dir(); !path.starts_with("/") && !cwd.empty()) path = cwd + "/" + path;
@@ -3321,6 +3335,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         bool named_later = opt.link.debug || !opt.facts.empty() || (opt.opt_level > 0 && warn_on(Warn::Perf));
         if (!named_later) release_nodes(large);
     }
+    Cold::report("released");
     auto t3 = stamp();
     Ftl::LoopStats l3 = loops();
 
@@ -3344,6 +3359,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
     if (facts) IR::Facts::on = true, IR::Facts::begin(mod);
     IR::optimize(mod, opt.opt_level, opt.emit_ir ? nullptr : &exe);
+    Cold::report("optimized");
     Cold::watch_heap(false);
     if (exe.memo_on && memo.verify)
         std::fprintf(stderr, "ftlc: runtime memo: %zu functions verified\n", memo.hits.load());

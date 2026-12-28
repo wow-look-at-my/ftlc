@@ -10,7 +10,7 @@ namespace Ftl {
 void* AstArena::refill(usize size, usize align) {
     usize chunk = size + align > arena_chunk_size ? size + align : arena_chunk_size;
     void* m = chunk == arena_chunk_size ? new_arena_chunk() : std::malloc(chunk);
-    if (chunk == arena_chunk_size && this == &ast_arena) Cold::add(m, Cold::Phase::Front);
+    if (chunk == arena_chunk_size && this == &ast_arena) Cold::add(m, Cold::Kind::Tree);
     chunks.push_back({m, chunk});
     cur = reinterpret_cast<usize>(m);
     end = cur + chunk;

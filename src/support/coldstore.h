@@ -10,15 +10,16 @@
 // FTLC_COLD_MB sets it.
 namespace Ftl::Cold {
 
-// Memory of one phase goes away at the end of the phase, and then its packed form does too.
-enum class Phase : u8 { Front, Back };
+// Memory of one kind goes away as a whole, and then its packed form does too.
+enum class Kind : u8 { Nodes, Tree, Tokens, Text, Names, Heap, Ir };
+constexpr usize kinds = 7;
 // Registers a chunk of arena_chunk_size bytes, aligned to its size. No system call and no lock can use the memory.
-void add(void* chunk, Phase phase);
+void add(void* chunk, Kind kind);
 // Ends the registration. The caller then unmaps the chunk.
 void remove(void* chunk);
 // The same for the whole chunks inside a buffer that stays where it is. A second call adds what the buffer grew by. An
 // owner that keeps the contents asks for them back.
-void add_range(const void* p, usize bytes, Phase phase);
+void add_range(const void* p, usize bytes, Kind kind);
 void remove_range(const void* p, usize bytes, bool keep);
 
 // Compresses the blocks of a registered buffer now, whatever the memory limit is.
@@ -51,6 +52,8 @@ struct Stats {
     u64 restores = 0;
 };
 Stats stats();
+// With FTLC_MEM set, prints the memory of each kind.
+void report(const char* when);
 
 // One block of 64-bit words <-> its packed form. 'at' is the block's address: words can point near themselves.
 constexpr usize block_size = usize{64} << 10, block_words = block_size / 8;
