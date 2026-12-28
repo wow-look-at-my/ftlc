@@ -608,12 +608,15 @@ u32 Parser::ns_depth(u32 n) const {
 }
 
 bool Parser::using_visible(usize at) const {
-    if (at < tu_start_ && !using_views_.empty() && !in_instance() && tu_count_ < parse_setup.unit_reads->size()) {
-        const usize unit = unit_at_pos();
-        if (auto it = using_views_.find(at); it != using_views_.end() && it->second.first != unit
-            && !(it->second.second && reads_have((*parse_setup.unit_reads)[unit], it->second.second)))
-            return false;
-    }
+    if (at < tu_start_ && !using_views_.empty() && !in_instance() && tu_count_ < parse_setup.unit_reads->size())
+        if (auto it = using_views_.find(at); it != using_views_.end()) {
+            auto [first, read] = it->second;
+            auto sees = [&](usize unit) { return first == unit || (read && reads_have((*parse_setup.unit_reads)[unit], read)); };
+            // Older text also has the directives of the unit that read it first.
+            const usize pos = view_pos();
+            const bool old = pos < tu_start_ && pos >= user_start_;
+            if (!sees(tu_count_) && !(old && sees(usize(std::ranges::upper_bound(past_tu_starts_, pos) - past_tu_starts_.begin()) - 1))) return false;
+        }
     if (at <= view_pos() || in_instance()) return true;
     for (Type* c = cur_class_; c; c = c->sd->outer)
         if (c->sd->tmpl) return true;
