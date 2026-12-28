@@ -3068,6 +3068,10 @@ class Parser {
     Vec<Pair<u32, Type*>> tu_tags_;
     Vec<Pair<u32, void*>> group_local_;
     Vec<Pair<u32, Var*>> header_statics_;
+    // Those that code of the present unit names.
+    Vec<Var*> used_header_statics_;
+    // A variable of an earlier unit to its copy in the next one.
+    UnorderedMap<Var*, Var*> header_static_now_;
     Vec<Pair<u32, Type*>> group_tags_;
     [[gnu::noinline]] void tu_local(u32 sym, void* p, SrcLoc loc) {
         (in_group_header(loc) ? group_local_ : tu_local_).push_back({sym, p});

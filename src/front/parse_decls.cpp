@@ -7508,7 +7508,10 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         usize statics, code;
         ~DynamicInit() {
             if (p->header_statics_.size() <= statics) return;
-            if (p->global_init_ && p->global_init_->body->list().size() > code) p->header_statics_.resize(statics);
+            if (p->global_init_ && p->global_init_->body->list().size() > code) {
+                for (usize i = statics; i < p->header_statics_.size(); ++i) p->header_statics_[i].second->header_code_use = true;
+                p->header_statics_.resize(statics);
+            }
             else
                 for (usize i = statics; i < p->header_statics_.size(); ++i)
                     p->header_statics_[i].second->header_code_use = false;

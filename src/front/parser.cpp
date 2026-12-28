@@ -1825,7 +1825,7 @@ void Parser::end_translation_unit() {
     if (!contracts_.empty()) check_undefined_contracts();
     finish_noproto_calls(false);
     bool group_end = unit_langs_ ? lang_at(pos_ - 1) != lang_at(pos_) || !lang_at(pos_ - 1) : !cxx();
-    if (group_end) header_statics_.clear();
+    if (group_end) header_statics_.clear(), used_header_statics_.clear(), header_static_now_.clear();
     else unit_header_statics();
     if (group_end) {
         tu_local_.insert(tu_local_.end(), group_local_.begin(), group_local_.end());
@@ -2073,27 +2073,23 @@ Func* Parser::unhide_func(u32 name, Type* ty, const ParamCv& pcv) {
 }
 
 void Parser::unit_header_statics() {
-    UnorderedMap<Var*, Var*> copies;
-    for (auto& [sym, v] : header_statics_) {
+    // The next unit can keep a variable that this unit does not use.
+    for (Var* v : std::exchange(used_header_statics_, {})) {
+        v->in_unit_statics = false;
         if (v->tls_dyn || !v->global || v->header_code_use) continue;
-        // The next unit can keep a variable that no unit used yet.
         if (!v->referenced && !v->addr_taken) continue;
-        auto& st = table_[sym];
+        auto& st = table_[v->name];
         usize i = st.size();
         while (i > 0 && !(st[i - 1].depth == 0 && st[i - 1].p == v)) --i;
         if (i == 0) continue;
-        Var* c = new_var(sym, v->ty);
+        Var* c = new_var(v->name, v->ty);
         *c = *v;
         c->id = -1;
-        c->referenced = c->addr_taken = false;
+        c->referenced = c->addr_taken = c->in_unit_statics = false;
         prog_.globals.push_back(c);
         st[i - 1].p = c;
-        copies[v] = c;
-        v = c;
+        header_static_now_[v] = c;
     }
-    for (auto& [old, c] : copies)
-        for (Var::Reloc& r : c->relocs)
-            if (auto it = copies.find(r.target); it != copies.end()) r.target = it->second;
 }
 
 void Parser::c_names() {

@@ -477,6 +477,8 @@ struct Var {
     bool in_return_slot : 1 = false;
     u8 header_static : 2 = 0;
     bool header_code_use : 1 = false;
+    // In the list of the header variables that the present unit uses.
+    bool in_unit_statics : 1 = false;
     u32 unit = 0;
     bool spec_def : 1 = false;
     bool unused_cand : 1 = false;
