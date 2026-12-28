@@ -6522,9 +6522,12 @@ bool Parser::default_ctor_deleted_by_parts(Type* t) {
     auto part_ill_formed = [&](Type* p, bool c, bool base = false) {
         Type* e = p->elem();
         if (!e->is_struct() || p->kind == TypeKind::Ref || c) return default_init_ill_formed(p, c);
+        if (open_default_ctors_.contains(e->sd)) return false;
         if (base && e->sd->is_closure && !sd->user_class) return false;
         if (e->sd == sd || (p->kind == TypeKind::Array && p->count == 0)) return false;
-        return default_ctor_deleted(e) || (sd->user_class && default_ctor_inaccessible(sd, e->sd, base));
+        if (default_ctor_deleted(e)) return true;
+        if (e->sd->complete && none_of(e->sd->methods, [](const Func* m) { return m->is_ctor && m->access; })) open_default_ctors_.insert(e->sd);
+        return sd->user_class && default_ctor_inaccessible(sd, e->sd, base);
     };
     bool r = sd->is_union ? union_deleted(sd)
                           : any_of(sd->bases, [&](const BaseSpec& b) { return part_ill_formed(b.ty, false, true); })
@@ -6540,14 +6543,16 @@ bool Parser::default_ctor_deleted_by_parts(Type* t) {
 
 bool Parser::default_ctor_inaccessible(const StructDef* sd, StructDef* e, bool base) {
     if (!e->user_class || e->friends_unknown) return false;
+    bool closed = false;
+    for (Func* m : e->methods)
+        if (m->is_ctor && !m->implicit && !m->tmpl_inst && m->defaults_from(0)) {
+            closed = m->access == 2 || (m->access == 1 && !base);
+            break;
+        }
+    if (!closed) return false;
     for (Type* o = sd->outer; o && o->is_struct() && o->sd; o = o->sd->outer)
         if (o->sd == e) return false;
-    for (const auto& [name, v] : befrienders_)
-        if (std::ranges::contains(v, e)) return false;
-    for (Func* m : e->methods)
-        if (m->is_ctor && !m->implicit && !m->tmpl_inst && m->defaults_from(0))
-            return m->access == 2 || (m->access == 1 && !base);
-    return false;
+    return none_of(befrienders_, [&](const auto& f) { return std::ranges::contains(f.second, e); });
 }
 
 bool Parser::implicit_default_ctor_deleted(Type* t) {
@@ -8782,9 +8787,13 @@ void Parser::finish_polymorphism() {
     Vec<Type*> fam;
     auto family = [&](Func* f, Type* t) -> Vec<Type*>* {
         if (f->body && same && !subs) return nullptr;
-        fam = poly_family(t);
+        const auto it = poly_bases_.find(t->sd);
+        const i32 id = t->sd->class_id;
+        const bool listed = id > 0 && usize(id) <= poly_classes_.size() && poly_classes_[usize(id) - 1]->sd == t->sd;
+        const usize size = (it == poly_bases_.end() ? 0 : it->second.derived.size()) + listed;
         u32& n = ids_built_[f];
-        if ((f->body || (tables_late_ && n)) && !subs && n == fam.size()) return nullptr;
+        if ((f->body || (tables_late_ && n)) && !subs && n == size) return nullptr;
+        fam = poly_family(t);
         if (tables_late_) fam.erase(fam.begin(), fam.begin() + n), n += u32(fam.size());
         else n = u32(fam.size());
         return &fam;

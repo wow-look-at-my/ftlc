@@ -778,13 +778,13 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
             for (const Entry& o : table_[name])
                 for (Func* f = o.kind == EntryKind::Func && o.ns == cur_ns_ && o.depth == 0 ? static_cast<Func*>(o.p) : nullptr; f;
                      f = f->next_overload)
-                    if (f->ns == cur_ns_ && same_signature(f->ty, ty) && !cv_differs(f)) {
+                    if (f->ns == cur_ns_ && !signature_differs(f, key) && same_signature(f->ty, ty) && !cv_differs(f)) {
                         set_defaults(f, params);
                         if (tu_main_lines_) note_fn_view(f, name, loc);
                         return f;
                     }
         for (Func** at = &td->plain; Func* f = used_tmpl ? nullptr : *at; at = &f->next_overload)
-            if (!(f->file_local && !decl_seen(f->unit, f->loc.line)) && same_signature(f->ty, ty) && !cv_differs(f)) {
+            if (!signature_differs(f, key) && !(f->file_local && !decl_seen(f->unit, f->loc.line)) && same_signature(f->ty, ty) && !cv_differs(f)) {
                 if (Func* nf = unit_copy(f, at)) return nf;
                 set_defaults(f, params);
                 if (tu_main_lines_) note_fn_view(f, name, loc);

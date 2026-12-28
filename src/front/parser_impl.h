@@ -929,6 +929,8 @@ class Parser {
     static bool signature_differs(Func* f, u32 key);
     UnorderedMap<const StructDef*, bool> default_ctor_deleted_;
     bool default_ctor_deleted_now(Type* t);
+    // Complete classes whose default constructor every place can use.
+    UnorderedSet<const StructDef*> open_default_ctors_;
     // For a member operator==: the complete classes of left operands, and whether each has the matching operator!=.
     UnorderedMap<const Func*, Vec<Pair<const StructDef*, bool>>> member_ne_;
     static bool same_signature_from(Type* a, usize ai, Type* b, usize bi);
