@@ -3,6 +3,7 @@
 # Each folder is a case. A line of `orders` names the units of one program in link order.
 # `expect` holds the output of every program, and then its exit code.
 # `flags` is optional: it holds more compile flags. `<unit>.flags` holds the flags of one unit.
+# `env` is optional: it holds variables for the link.
 set -u
 [ $# -ge 1 ] || { echo "usage: $0 <ftlc> [case]..." >&2; exit 2; }
 ftlc=$(realpath -e "$1") || exit 2
@@ -19,8 +20,9 @@ for t in "$@"; do
 	out=$work/$t
 	mkdir "$out"
 	built=1
-	flags=()
+	flags=() vars=()
 	[ ! -f "$t/flags" ] || read -ra flags < "$t/flags"
+	[ ! -f "$t/env" ] || read -ra vars < "$t/env"
 	for u in $(tr ' ' '\n' < "$t/orders" | sort -u); do
 		own=()
 		[ ! -f "$t/$u.flags" ] || read -ra own < "$t/$u.flags"
@@ -30,7 +32,7 @@ for t in "$@"; do
 	while read -r order; do
 		links=$((links + 1))
 		read -ra units <<< "$order"
-		if ! "$ftlc" -w "${units[@]/#/$out/}" -o "$out/a.out" > "$work/log" 2>&1; then
+		if ! env "${vars[@]}" "$ftlc" -w "${units[@]/#/$out/}" -o "$out/a.out" > "$work/log" 2>&1; then
 			fail "$t: link $order"
 			continue
 		fi

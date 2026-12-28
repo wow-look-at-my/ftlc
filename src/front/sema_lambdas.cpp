@@ -164,7 +164,7 @@ Expr* Parser::captured_ref(Var* v, usize level, SrcLoc loc) {
 
 Type* Parser::vla_in_lambda(Type* t, usize level, SrcLoc loc) {
     if (t->kind != TypeKind::Array) return t;
-    Type* c = arena().make<Type>();
+    Type* c = node_arena().make<Type>();
     *c = *t;
     c->base = vla_in_lambda(t->base, level, loc);
     if (t->vla && t->vla->kind == ExprKind::Var && !t->vla->var->global) c->vla = captured_ref(t->vla->var, level, loc);
@@ -222,10 +222,10 @@ Expr* Parser::lambda(SrcLoc loc) {
 Expr* Parser::lambda_expr(SrcLoc loc) {
     bool coro_body = pos_ == coro_lambda_pos_;
     expect(Tok::LBrack);
-    LambdaCtx* L = arena().make<LambdaCtx>();
-    Type* st = arena().make<Type>();
+    LambdaCtx* L = node_arena().make<LambdaCtx>();
+    Type* st = node_arena().make<Type>();
     st->kind = TypeKind::Struct;
-    st->sd = arena().make<StructDef>();
+    st->sd = node_arena().make<StructDef>();
     st->sd->name = interner().intern("__lambda" + std::to_string(lambda_counter_++));
     st->sd->is_closure = true;
     if (!is(Tok::RBrack)) st->sd->sm.deleted |= SmMoveAssign | SmCtor;
@@ -538,7 +538,7 @@ void Parser::lambda_isa(Func* f, const Func* outer, usize from, usize to) {
 
 Expr* Parser::generic_lambda(LambdaCtx* L, Vec<Pair<u32, Var*>>& init_vars, SrcLoc loc, TemplateDef* td) {
     Type* st = L->cls;
-    GenericLambda* g = arena().make<GenericLambda>();
+    GenericLambda* g = node_arena().make<GenericLambda>();
     g->outer_fn = fn_;
     g->param_pos = pos_;
     bool no_params = td && !is(Tok::LParen);
@@ -1149,7 +1149,7 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
     bool type_only = soft_depth > 0 || (decltype_depth_ && cxx() && !in_runtime() && !placeholder(fty->base));
     if (trailing_ret_ && (type_only ? !placeholder(fty->base) : fn_ && placeholder(fn_->ty->base))) {
         late_lambdas_[f] = std::move(parse_body);
-        if (type_only) f->lazy = arena().make<LazyBody>(0, params);
+        if (type_only) f->lazy = node_arena().make<LazyBody>(0, params);
         else lazy_queue_.push_back(f);
     } else {
         usize n_queue = lazy_queue_.size();
@@ -1174,7 +1174,7 @@ TemplateDef* Parser::lambda_sig_of(GenericLambda* g) {
     if (!td) return nullptr;
     for (const TParamDef& p : td->params)
         if (!p.is_type || p.is_template) return nullptr;
-    TemplateDef* sig = arena().make<TemplateDef>();
+    TemplateDef* sig = node_arena().make<TemplateDef>();
     sig->params = td->params;
     sig->ns = g->ns;
     sig->lambda_sig = true;
@@ -1183,7 +1183,7 @@ TemplateDef* Parser::lambda_sig_of(GenericLambda* g) {
     Type* pat = lambda_sig_type(g, sig, params);
     if (!pat || pat->kind != TypeKind::Func) return nullptr;
     if (self && !params.empty()) {
-        pat = arena().make<Type>(*pat);
+        pat = node_arena().make<Type>(*pat);
         pat->params.erase(pat->params.begin());
         params.erase(params.begin());
     }
@@ -1201,7 +1201,7 @@ Type* Parser::lambda_sig_type(GenericLambda* g, TemplateDef* sig, Vec<Var*>& par
     bind_lambda_outer(g, {});
     push_scope();
     for (usize i = 0; i < sig->params.size(); ++i) {
-        Type* ph = arena().make<Type>();
+        Type* ph = node_arena().make<Type>();
         ph->kind = TypeKind::TParam;
         ph->count = i64(i);
         ph->pack = sig->params[i].is_pack;
@@ -1221,7 +1221,7 @@ Type* Parser::lambda_sig_type(GenericLambda* g, TemplateDef* sig, Vec<Var*>& par
 }
 
 TemplateDef* Parser::lambda_constraints(GenericLambda* g, usize req_at) {
-    TemplateDef* td = arena().make<TemplateDef>();
+    TemplateDef* td = node_arena().make<TemplateDef>();
     if (g->tmpl) td->params = g->tmpl->params, td->head_req_pos = g->tmpl->head_req_pos;
     if (TemplateDef* ab = abbreviated_template(g->param_pos))
         td->params.insert(td->params.end(), ab->params.begin(), ab->params.end());

@@ -890,7 +890,7 @@ Type* Parser::ctad_subst(Type* t, const Vec<TArg>& a) {
         return e ? instantiate_class(t->sd->tmpl, {{e, 0}}) : nullptr;
     }
     if (t->kind != TypeKind::Dep || !t->tmpl || t->dep || !t->tmpl->is_class) return is_dependent(t) ? nullptr : t;
-    Type* c = arena().make<Type>(*t);
+    Type* c = node_arena().make<Type>(*t);
     c->ptr_cache = c->unq = c->quals = nullptr;
     Vec<TArg> xs;
     bool dep = false;

@@ -3811,6 +3811,7 @@ struct Preprocessor {
                 }
                 for (const Token& x : v)
                     if (x.kind == Tok::Ident) lx.pasted_syms.push_back(x.sym);
+                if (!name_files.empty()) note_name_files(TokenSpan(v), program_files->id[f]);
                 late[f - n] = std::move(v);
             }
             return TokenSpan(late[f - n]);
@@ -4365,11 +4366,13 @@ struct Preprocessor {
         enum Found : u8 { Nothing, Object, Prototype, Definition };
         usize at = 0, inside = 0, parens = 0, unnamed = 0;
         Vec<u8> braces;
-        u32 name = 0, last = 0;
+        u32 name = 0, ended = 0, last = 0;
         bool is_static = false, is_const = false, call = false, ns = false, in_static = false, first = true, init = false;
-        bool ns_last = false, tmpl = false;
+        bool ns_last = false, tmpl = false, wrapped = false, sure = false;
+        // `static T x(a);` can be an object. The start of a parameter list decides: () or ... or a type.
+        enum Params : u8 { Unknown, Start, TypeName, Sure } params = Unknown;
         void fresh() {
-            is_const = call = ns = init = tmpl = false, parens = 0, first = true;
+            is_const = call = ns = init = tmpl = wrapped = false, parens = 0, name = 0, first = true, params = Unknown;
             is_static = unnamed && !inside;
         }
         Found next(const Token& tok) {
@@ -4377,18 +4380,31 @@ struct Preprocessor {
             bool opens_unnamed = exchange(ns_last, t == Tok::KwNamespace) && t == Tok::LBrace && !inside;
             u32 before = exchange(last, t == Tok::Ident ? tok.sym : 0);
             if (t == Tok::Semi && first) return Nothing;
+            if (params == TypeName) params = t == Tok::LParen || t == Tok::LBrace ? Unknown : Sure;
+            else if (params == Start)
+                params = t == Tok::RParen || t == Tok::Ellipsis || t == Tok::KwConst || t == Tok::KwStruct || t == Tok::KwClass
+                        || t == Tok::KwEnum || t == Tok::KwTypename ? Sure
+                    : t == Tok::KwInt || t == Tok::KwLong || t == Tok::KwShort || t == Tok::KwChar || t == Tok::KwBool
+                        || t == Tok::KwVoid || t == Tok::KwUnsigned || t == Tok::KwSigned || t == Tok::KwDouble
+                        || t == Tok::KwFloat ? TypeName : Unknown;
             if (t == Tok::KwNamespace || (t == Tok::KwExtern && first)) ns = true;
             else if (t == Tok::KwStatic) is_static = true;
             else if (t == Tok::KwTemplate) tmpl |= first;
             else if (t == Tok::KwConst || t == Tok::KwConstexpr || t == Tok::KwUsing || t == Tok::KwTypedef) is_const = true;
             else if (t == Tok::Star && !init) is_const = false;
             else if (t == Tok::Comma && parens == 0) init = false;
-            else if (t == Tok::LParen) name = parens++ || !before ? name : before, call = true;
+            else if (t == Tok::LParen) {
+                // `static char (&f(int))[2];`: the name is inside the first parentheses.
+                if (parens == 0 && !before) wrapped = true;
+                if (before && (parens == 0 || (parens == 1 && wrapped && !name))) name = before, params = Start;
+                ++parens, call = true;
+            }
             else if (t == Tok::RParen && parens) --parens;
             first = false;
             if (t == Tok::Assign && parens == 0) init = true;
             bool ends = t == Tok::Semi || (parens == 0 && (t == Tok::Assign || t == Tok::LBrace));
             Found found = Nothing;
+            if (ends) ended = name, sure = params == Sure;
             if (ends && is_static && !(call && tmpl) && (!inside || in_static)) {
                 if (call && t == Tok::LBrace) found = inside ? Nothing : Definition;
                 else if (call && !inside && !init) found = Prototype;
@@ -4412,6 +4428,35 @@ struct Preprocessor {
     StaticScan statics;
     Vec<Pair<u32, u32>> static_prototypes;
     u32 static_prototype_count = 0;
+    // The one file whose text has a name, plus 1, or many_files.
+    static constexpr u32 many_files = ~0u;
+    Vec<u32> name_files;
+    UnorderedSet<u32> lone_prototypes;
+    void note_name_files(TokenSpan s, u32 id) {
+        for (usize k = 0; k < s.size(); ++k) {
+            if (s[k].kind != Tok::Ident) continue;
+            u32 sym = s[k].sym;
+            if (sym >= name_files.size()) name_files.resize(sym + 1 + sym / 2, 0);
+            u32& at = name_files[sym];
+            if (!at || at == id + 1) at = id + 1;
+            else if (at != many_files) {
+                at = many_files;
+                if (lone_prototypes.contains(sym)) file_reads.clear();
+            }
+        }
+    }
+    // No unit can define a static prototype when one file alone has its name, so units can share the read.
+    bool lone_prototype(u32 sym) {
+        if (name_files.empty()) {
+            name_files.resize(1024, 0);
+            for (u32 f = 0; f + 1 < program_files->tok_begin.size(); ++f) note_name_files(file_span(f), program_files->id[f]);
+            for (usize k = 0; k < late.size(); ++k)
+                note_name_files(TokenSpan(late[k]), program_files->id[program_files->tok_begin.size() - 1 + k]);
+        }
+        bool lone = sym && sym < name_files.size() && name_files[sym] && name_files[sym] != many_files;
+        if (lone) lone_prototypes.insert(sym);
+        return lone;
+    }
     // Each unit owns its static objects, so no other unit can use a read that holds one. The same is true of a static
     // prototype that the read does not define. The scan looks at the expanded text: a macro can hide the word 'static'.
     // A function template is shared, with its local statics: core headers of large programs hold such templates.
@@ -4421,9 +4466,11 @@ struct Preprocessor {
         for (; statics.at < dst->size(); ++statics.at) {
             StaticScan::Found f = statics.next((*dst)[statics.at]);
             if (f == StaticScan::Object) found = true;
-            else if (f == StaticScan::Prototype) static_prototypes.push_back({statics.name, ++static_prototype_count});
+            else if (f == StaticScan::Prototype) {
+                if (!statics.sure || !lone_prototype(statics.ended)) static_prototypes.push_back({statics.ended, ++static_prototype_count});
+            }
             else if (f == StaticScan::Definition && !static_prototypes.empty()) 
-                erase_if(static_prototypes, [&](const Pair<u32, u32>& p) { return p.first == statics.name; });
+                erase_if(static_prototypes, [&](const Pair<u32, u32>& p) { return p.first == statics.ended; });
         }
         if (found)
             for (OpenRead& r : open_reads) r.kept = false;

@@ -850,6 +850,7 @@ void diag_driver_message(bool error, StringView text) {
         json_str(out, text);
         out += ",\"notes\":[],\"fixits\":[]}\n";
     } else out = String(error ? "ftlc: error: " : "ftlc: warning: ") + String(text) + "\n";
+    Cold::use(out.data(), out.size());
     std::fwrite(out.data(), 1, out.size(), stderr);
 }
 bool diag_json() { return diag_state().format == DiagFormat::Json; }

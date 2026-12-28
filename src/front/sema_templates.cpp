@@ -309,7 +309,7 @@ TemplateDef* Parser::parse_template_header() {
     next();
     usize lt = pos_;
     expect(Tok::Lt);
-    TemplateDef* td = arena().make<TemplateDef>();
+    TemplateDef* td = node_arena().make<TemplateDef>();
     td->runtime = in_runtime();
     td->ns = cur_ns_;
     if (is(Tok::Gt)) {
@@ -582,7 +582,7 @@ bool Parser::builtin_ttp_view(Type* at, TemplateDef** tt, Vec<Type*>& as) {
 
 TemplateDef* Parser::ttp_placeholder(const TParamDef& tp, usize index) const {
     u32 sym = tp.sym;
-    TemplateDef* td = arena().make<TemplateDef>();
+    TemplateDef* td = node_arena().make<TemplateDef>();
     td->name = sym;
     td->ns = cur_ns_;
     td->is_class = true;
@@ -925,7 +925,7 @@ void Parser::inherit_template_defaults(Vec<TParamDef>& to, const Vec<TParamDef>&
         for (usize j = 0; j < i; ++j) same &= from[j].sym == to[j].sym;
         if (same) continue;
         if (!names) {
-            Vec<u32>* v = arena().make<Vec<u32>>();
+            Vec<u32>* v = node_arena().make<Vec<u32>>();
             for (const TParamDef& q : from) v->push_back(q.sym);
             names = v;
         }
@@ -997,7 +997,7 @@ void Parser::member_template(Type* cls, TemplateDef* pre) {
             memo = nullptr;
 #ifndef FTL_CHECKED
     if (memo) {
-        TemplateDef* td = arena().make<TemplateDef>(*memo->proto);
+        TemplateDef* td = node_arena().make<TemplateDef>(*memo->proto);
         td->owner = cls;
         pos_ = memo->end;
         if (td->is_class) {
@@ -1023,7 +1023,7 @@ void Parser::member_template(Type* cls, TemplateDef* pre) {
         if (memo && (memo->end != pos_ || !same_member_template(memo->proto, td)))
             fatal(toks_[start].loc(), "internal: the recorded member template declaration differs from a fresh parse");
 #endif
-        if (!memo) member_tmpl_memo_.emplace(start, MemberTmplMemo{arena().make<TemplateDecl>(*td), pos_, cur_ns_, ctor_name});
+        if (!memo) member_tmpl_memo_.emplace(start, MemberTmplMemo{node_arena().make<TemplateDecl>(*td), pos_, cur_ns_, ctor_name});
     };
     td->owner = cls;
     // An explicit specialization is a partial one without parameters.
@@ -1695,7 +1695,7 @@ void Parser::specialization() {
             nested_pending_.erase(nt);
             StructDef* old = nt->sd;
             nt->size = 0, nt->align = 1;
-            nt->sd = arena().make<StructDef>();
+            nt->sd = node_arena().make<StructDef>();
             nt->sd->name = old->name, nt->sd->ctor_name = old->ctor_name, nt->sd->is_union = old->is_union;
             nt->sd->ns = old->ns, nt->sd->outer = inst;
             if (accept(Tok::Semi)) return;
@@ -1723,11 +1723,11 @@ void Parser::specialization() {
         Type* st = prev != td->class_inst.end() && prev->second && prev->second->is_class() && prev->second->sd
                 && (prev->second->sd->tmpl == td || !prev->second->sd->complete)
             ? prev->second
-            : arena().make<Type>();
+            : node_arena().make<Type>();
         st->kind = TypeKind::Struct;
         st->size = 0;
         st->align = 1;
-        st->sd = arena().make<StructDef>();
+        st->sd = node_arena().make<StructDef>();
         st->sd->name = instance_name(td, key);
         st->sd->ctor_name = td->name;
         st->sd->spec_of = td;
@@ -1754,7 +1754,7 @@ void Parser::specialization() {
         return;
     }
     if (cxx()) {
-        TemplateDef* vs = arena().make<TemplateDef>();
+        TemplateDef* vs = node_arena().make<TemplateDef>();
         vs->ns = cur_ns_;
         vs->runtime = in_runtime();
         if (var_template_spec(vs)) return;
@@ -1895,7 +1895,7 @@ TemplateDef* Parser::abbreviated_template(usize paren) {
         start = false;
     }
     if (n == 0) return none();
-    TemplateDef* td = arena().make<TemplateDef>();
+    TemplateDef* td = node_arena().make<TemplateDef>();
     td->runtime = in_runtime();
     td->ns = cur_ns_;
     for (int i = 0; i < n; ++i) {
@@ -2131,7 +2131,7 @@ void Parser::template_decl(TemplateDef* pre) {
         next();
         u32 csym = expect(Tok::Ident).sym;
         expect(Tok::Assign);
-        ConceptDef* cd = arena().make<ConceptDef>();
+        ConceptDef* cd = node_arena().make<ConceptDef>();
         cd->td = td;
         td->name = csym;
         cd->expr_pos = pos_;
@@ -2803,7 +2803,7 @@ void Parser::template_decl(TemplateDef* pre) {
     if (tu_main_lines_) note_fn_place(name, toks_[td->pos].loc());
     if (owner) {
         if (invented && !td->outer && td->params.size() > invented) {
-            TemplateDef* outer = arena().make<TemplateDef>();
+            TemplateDef* outer = node_arena().make<TemplateDef>();
             *outer = *td;
             outer->params.resize(td->params.size() - invented);
             td->params.erase(td->params.begin(), td->params.begin() + outer->params.size());
@@ -4379,7 +4379,7 @@ Type* Parser::ctad_aggregate(TemplateDef* td, Vec<Expr*>& args_in, const CtadFix
         self();
         punct(Tok::Semi);
         usize start = append_tokens(tk, name);
-        TemplateDef* g = arena().make<TemplateDef>();
+        TemplateDef* g = node_arena().make<TemplateDef>();
         g->name = td->name;
         g->ns = td->ns;
         g->params = td->params;
@@ -5048,7 +5048,7 @@ Type* Parser::instantiate_class(TemplateDef* td, Vec<TArg> args) {
             } else if (a.tt) {
                 t->params.push_back(tt_marker(a.tt));
             } else {
-                Type* v = arena().make<Type>();
+                Type* v = node_arena().make<Type>();
                 v->kind = TypeKind::Void;
                 v->copy_in = true;
                 v->count = a.value;
@@ -5149,10 +5149,10 @@ Type* Parser::instantiate_class_new(TemplateDef* td, Vec<TArg>& args, String& ke
         Type* pk = make_pack(std::move(elems));
         pk->ntv = true;
         Type* seq = instantiate_class(static_cast<TemplateDef*>(e->p), {args[0], {pk, 0}});
-        Type* st = arena().make<Type>();
+        Type* st = node_arena().make<Type>();
         st->kind = TypeKind::Struct;
         st->size = 1;
-        st->sd = arena().make<StructDef>();
+        st->sd = node_arena().make<StructDef>();
         st->sd->name = interner().intern("__ftl_make_seq<" + key + ">");
         st->sd->complete = true;
         st->sd->add_nested(interner().intern("type"), seq);
@@ -5178,10 +5178,10 @@ Type* Parser::instantiate_class_new(TemplateDef* td, Vec<TArg>& args, String& ke
                             fatal(peek().loc(), "internal: built-in selection trait differs from the library's");
                         if (auto it = td->class_inst.find(key); it != td->class_inst.end()) return it->second;
                     }
-                    Type* st = arena().make<Type>();
+                    Type* st = node_arena().make<Type>();
                     st->kind = TypeKind::Struct;
                     st->size = 1;
-                    st->sd = arena().make<StructDef>();
+                    st->sd = node_arena().make<StructDef>();
                     st->sd->name = instance_name(td, key);
                     st->sd->ns = td->ns;
                     st->sd->tmpl = td;
@@ -5207,9 +5207,9 @@ Type* Parser::instantiate_class_new(TemplateDef* td, Vec<TArg>& args, String& ke
     Type* st = nullptr;
     if (owner == defining_.size() && !grows && !td->partials.empty() && (st = instantiate_partial(td, args, key)))
         return st;
-    st = arena().make<Type>();
+    st = node_arena().make<Type>();
     st->kind = TypeKind::Struct;
-    st->sd = arena().make<StructDef>();
+    st->sd = node_arena().make<StructDef>();
     st->sd->name = instance_name(td, key);
     st->sd->ns = td->ns;
     if (td->owner && td->is_class) st->sd->outer = td->owner;
@@ -5427,7 +5427,7 @@ Type* Parser::instantiate_alias(TemplateDef* td, Vec<TArg> args) {
 void Parser::note_no_abbrev() {
     usize page = pos_ >> 12;
     if (page >= no_abbrev_.size()) no_abbrev_.resize(page + 1);
-    if (!no_abbrev_[page]) no_abbrev_[page] = arena().make<Array<u64, 64>>()->data();
+    if (!no_abbrev_[page]) no_abbrev_[page] = node_arena().make<Array<u64, 64>>()->data();
     no_abbrev_[page][(pos_ >> 6) & 63] |= u64{1} << (pos_ & 63);
 }
 
@@ -5505,7 +5505,7 @@ bool Parser::alias_tree(TemplateDef* td) {
 }
 
 Type* Parser::tree_template_id(TemplateDef* td, Vec<TArg> args) {
-    auto* n = arena().make<DepNode>();
+    auto* n = node_arena().make<DepNode>();
     n->op = DepOp::TemplateId, n->pos = u32(pos_), n->tmpl = td, n->targs = std::move(args);
     if (usize at = targ_name_at_; at && pos_ == targ_end_ && n->targs.size() < td->params.size())
         tree_lossy_ |= toks_[at].kind == Tok::Ident && ttp_lists_.contains(toks_[at].sym);
@@ -6007,10 +6007,10 @@ void Parser::instance_body(TemplateDef* td, TemplateDef* ps, Type* st) {
     bind_template_params(sd->bindings);
     declare(td->name, EntryKind::Type, st, 0, {});
     if (!ps && td->runtime && is_hook(td->name, HookId::lib_vec_members)) {
-        sd->lazy_members = arena().make<LazyMembers>();
+        sd->lazy_members = node_arena().make<LazyMembers>();
         sd->vec_members = true;
     } else if (td->runtime && lazy_members_marked(ps ? ps : td)) {
-        sd->lazy_members = arena().make<LazyMembers>();
+        sd->lazy_members = node_arena().make<LazyMembers>();
     }
     if (sd->lazy_members) sd->lazy_members->cls = st;
     pos_ = ps ? ps->body_pos : td->pos + 2;
@@ -6539,7 +6539,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
             f->constexpr_kind = 1;
         trailing_ret_ = false;
         while (is_ident(S_override) || is_ident(S_final)) next();
-        f->lazy = arena().make<LazyBody>(pos_, params, std::move(b));
+        f->lazy = node_arena().make<LazyBody>(pos_, params, std::move(b));
         if (td->deleted && interner().name(f->method).starts_with("operator ")) deleted_convs_.insert(f);
         f->inst_depth = inst_depth;
         td->func_inst.emplace(std::move(key), f), ++td->func_epoch;
@@ -6585,7 +6585,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     deduced_return(ds, ty);
     trailing_ret_ = false;
     add_sret_param(ty, params);
-    Func* f = arena().make<Func>();
+    Func* f = node_arena().make<Func>();
     f->pack_syms = packs_of(ty);
     thread_local String iname;
     iname.clear();
@@ -6614,7 +6614,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     usize def_contracts = exchange(last_contracts_, 0);
     if (decl_contracts) [[unlikely]] declare_contracts(f, decl_contracts, decl_params, false, std::move(decl_bindings));
     if (def_contracts) [[unlikely]] declare_contracts(f, def_contracts, params, td->def != nullptr, b);
-    f->lazy = arena().make<LazyBody>(pos_, params, std::move(b));
+    f->lazy = node_arena().make<LazyBody>(pos_, params, std::move(b));
     prog_.funcs.push_back(f);
     f->inst_depth = inst_depth;
     td->func_inst.emplace(std::move(key), f), ++td->func_epoch;
@@ -7332,7 +7332,7 @@ int Parser::deduce_call_arg(Deduction& d, TemplateDef* td, Type* pp, Expr* e, De
             nb->fn_const = a->base->fn_const, nb->fn_vol = a->base->fn_vol, nb->mref = a->base->mref;
         }
         if (nb) {
-            Type* q = arena().make<Type>();
+            Type* q = node_arena().make<Type>();
             *q = *Types::unqual(a);
             q->base = nb, q->ptr_cache = nullptr, q->unq = q->quals = nullptr, q->cv = 0;
             a = q;
@@ -7577,8 +7577,8 @@ Expr* Parser::requires_expr(SrcLoc loc) {
                                                   && !(sv_fn->cls && sv_fn->cls->sd && !sv_fn->cls->sd->bindings.empty()));
     auto sv_lambdas = std::move(lambdas_);
     lambdas_.clear();
-    fn_ = arena().make<Func>();
-    fn_->ty = arena().make<Type>();
+    fn_ = node_arena().make<Func>();
+    fn_->ty = node_arena().make<Type>();
     fn_->ty->kind = TypeKind::Func;
     fn_->ty->base = void_type;
     Override req_ctx(requires_ctx_, in_concept_ ? nullptr : sv_fn && sv_fn == requires_fn_ ? requires_ctx_ : sv_fn);
@@ -9072,7 +9072,7 @@ u32 Parser::out_of_line_name(Type*& conv_to, bool* deduced) {
 void Parser::attach_lazy_body(Func* f, Vec<Var*>& params, Vec<Pair<u32, TArg>>& b, bool is_inline) {
     add_hidden_params(params, f->is_static ? nullptr : f->cls, f->ty->base);
     f->default_assign |= default_body_at() && !f->is_ctor && f->method == S_assign;
-    f->lazy = arena().make<LazyBody>(default_body_at() ? 0 : pos_, params, std::move(b));
+    f->lazy = node_arena().make<LazyBody>(default_body_at() ? 0 : pos_, params, std::move(b));
     f->declared_inline |= is_inline;
 }
 
@@ -9985,7 +9985,7 @@ bool Parser::trait_probe(char kind, const Vec<Type*>& ts, const Function<Expr*()
     u32 access_before = access_asked_;
     Expr* r = nullptr;
     if (!trait_fn_) {
-        trait_fn_ = arena().make<Func>();
+        trait_fn_ = node_arena().make<Func>();
         trait_fn_->name = interner().intern("__ftl_trait_probe");
         trait_fn_->ty = func(void_type, {}, false);
     }
@@ -10050,7 +10050,7 @@ Expr* Parser::probe_copy_init(Type* to, Expr* e, bool direct) {
         p = ref(p);
         p->copy_in = true;
     }
-    Func* sink = arena().make<Func>();
+    Func* sink = node_arena().make<Func>();
     static const u32 sink_sym = interner().intern("__ftl_trait_sink");
     sink->name = sink_sym;
     sink->ty = func(void_type, {p}, false);
@@ -10807,7 +10807,7 @@ const Vec<TArg>* Parser::partial_pattern(TemplateDef* td, TemplateDef* ps, usize
         if (ps->owner && ps->owner->is_struct()) pop_scope();
         pop_scope();
         restore(st);
-        ps->pattern_memo = arena().make<PartialPattern>(PartialPattern{td, decl_seq_, in_runtime(), std::move(pat)});
+        ps->pattern_memo = node_arena().make<PartialPattern>(PartialPattern{td, decl_seq_, in_runtime(), std::move(pat)});
     }
     return &ps->pattern_memo->pat;
 }
@@ -11003,7 +11003,7 @@ void Parser::member_partial_of(TemplateDef* ct, TemplateDef* ps, usize args_at) 
 
 void Parser::add_member_partial(TemplateDef* m, TemplateDef* ps, Type* owner) {
     if (!written_for_instance(ps, ps->outer, owner)) return;
-    TemplateDef* c = arena().make<TemplateDef>();
+    TemplateDef* c = node_arena().make<TemplateDef>();
     *c = *ps;
     c->owner = owner;
     m->partials.push_back(c);
@@ -11045,9 +11045,9 @@ Type* Parser::instantiate_partial(TemplateDef* td, const Vec<TArg>& args, const 
     TemplateDef* ps = pick_partial(td, args, out);
     if (!ps) return nullptr;
     if (!t) {
-        t = arena().make<Type>();
+        t = node_arena().make<Type>();
         t->kind = TypeKind::Struct;
-        t->sd = arena().make<StructDef>();
+        t->sd = node_arena().make<StructDef>();
         t->sd->name = instance_name(td, key);
         if (td->owner && td->is_class) t->sd->outer = td->owner;
         td->class_inst.emplace(key, t);
@@ -11091,14 +11091,14 @@ void Parser::declare_pack_elem(u32 sym, Type* el) {
 }
 
 Type* Parser::tt_marker(TemplateDef* t) {
-    Type* v = arena().make<Type>();
+    Type* v = node_arena().make<Type>();
     v->kind = TypeKind::Void;
     v->tmpl = t;
     return v;
 }
 
 Type* Parser::ntv_type(i64 v, Type* vty, u8 vph) {
-    Type* t = arena().make<Type>();
+    Type* t = node_arena().make<Type>();
     *t = *long_type;
     t->ntv = true;
     t->count = v;
@@ -11131,7 +11131,7 @@ Type* Parser::value_pack(u32 sym) {
 }
 
 Type* Parser::tparam_type(usize i, bool pack) {
-    Type* t = arena().make<Type>();
+    Type* t = node_arena().make<Type>();
     t->kind = TypeKind::TParam;
     t->count = i64(i);
     t->pack = pack;
@@ -11139,7 +11139,7 @@ Type* Parser::tparam_type(usize i, bool pack) {
 }
 
 Type* Parser::make_pack(Vec<Type*> elems) {
-    Type* t = arena().make<Type>();
+    Type* t = node_arena().make<Type>();
     t->kind = TypeKind::TParam;
     t->pack = true;
     t->count = Type::unknown_count;
@@ -11387,6 +11387,7 @@ usize Parser::push_synthetic(const Vec<Token>& tk) { return append_tokens(tk, tk
 void Parser::grow_tokens(usize n) {
     usize need = toks_.size() + n + n / 8 + 1 + token_room_;
     if (need <= toks_.capacity()) return;
+    Cold::remove_range(toks_.data(), exchange(cold_tokens_, 0) * sizeof(Token), true);
     toks_.reserve(max(need, toks_.capacity() + toks_.capacity() / 2));
     straight_tok_ = nullptr;
 }

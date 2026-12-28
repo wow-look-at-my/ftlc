@@ -35,14 +35,14 @@ Expr* Parser::construct_subobject(Type* t, Expr* obj, Vec<Expr*>& args, SrcLoc l
 }
 
 Var* Parser::new_var(u32 name, Type* ty) {
-    Var* v = arena().make<Var>();
+    Var* v = node_arena().make<Var>();
     v->name = name;
     v->ty = ty;
     return v;
 }
 
 Func* Parser::internal_func(u32 name, Type* ret, const Vec<Type*>& ps, InitList<const char*> names) {
-    Func* f = arena().make<Func>();
+    Func* f = node_arena().make<Func>();
     f->name = name;
     f->ty = func(ret, ps, false);
     prog_.funcs.push_back(f);
@@ -404,7 +404,7 @@ void Parser::set_defaults(Func* f, Vec<Var*>& params) {
 void Parser::add_sret_param(Type*& fty, Vec<Var*>& params, const Type* shared) {
     if (!fty->base->is_aggregate()) return;
     if (fty == shared)
-        fty = arena().make<Type>(*fty), fty->ptr_cache = fty->unq = fty->quals = nullptr;
+        fty = node_arena().make<Type>(*fty), fty->ptr_cache = fty->unq = fty->quals = nullptr;
     Var* r = new_var(sym_ret_, ptr(fty->base));
     params.insert(params.begin(), r);
     fty->params.insert(fty->params.begin(), r->ty);
@@ -530,7 +530,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         return same_signature(&t, ty);
     };
     auto make = [&]() {
-        Func* f = arena().make<Func>();
+        Func* f = node_arena().make<Func>();
         f->name = ns_mangle(name);
         f->ns = cur_ns_;
         f->ty = ty;
@@ -3280,7 +3280,7 @@ Expr* Parser::call_func_args(Func* f, Vec<Expr*>& args, usize sret, SrcLoc loc) 
 
 MethodIndex* Parser::index_methods(StructDef* sd) {
     MethodIndex*& ix = sd->method_index;
-    if (!ix) ix = arena().make<MethodIndex>();
+    if (!ix) ix = node_arena().make<MethodIndex>();
     const Vec<Func*>& ms = sd->methods.vec;
     static const u32 conv_auto = interner().intern("operator auto");
     if (sd->complete)
@@ -3315,7 +3315,7 @@ const Vec<TemplateDef*>& Parser::member_templates_named(StructDef* sd, u32 name)
     lazy_named(sd, name);
     if (sd->member_templates.empty()) return no_templates_;
     MethodIndex*& ix = sd->method_index;
-    if (!ix) ix = arena().make<MethodIndex>();
+    if (!ix) ix = node_arena().make<MethodIndex>();
     const Vec<TemplateDef*>& ts = sd->member_templates;
     if (ix->nt > ts.size() || (ix->nt && ts[ix->nt - 1] != ix->last_t)) {
         ix->tmpl_by_name.clear();
@@ -3439,7 +3439,7 @@ const Parser::AdlSet& Parser::adl_set(const Vec<Expr*>& args) {
 #ifndef FTL_CHECKED
     if (same) return *c;
 #endif
-    AdlSet& fresh = *arena().make<AdlSet>();
+    AdlSet& fresh = *node_arena().make<AdlSet>();
     Vec<u32>& nss = fresh.nss;
     Vec<Type*>& work = fresh.classes;
     Vec<bool> base_only;

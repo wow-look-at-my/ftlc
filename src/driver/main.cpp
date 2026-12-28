@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "backend/backend.h"
+#include "support/coldstore.h"
 #include "front/libimage.h"
 #include "plugin/emit.h"
 #include "plugin/load.h"
@@ -503,6 +504,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "\tor under $XDG_CACHE_HOME)\n"
      "FTLC_CACHE_SIZE\tthe cache's largest size (default: 2G)\n"
      "FTLC_JOBS\tthe default thread count (as -j)\n"
+     "FTLC_COLD_MB\tmemory (MiB) at which a link packs the tables it does not use\n"
      "FTLC_RUN_CACHE_MAX\thow many programs 'ftlc run' keeps (default: 256)\n"
      "FTLC_DIFF_TIMEOUT\tseconds each --diff-opt run may take\n"
      "SOURCE_DATE_EPOCH\tsets __DATE__ and __TIME__\n"
@@ -2771,6 +2773,19 @@ struct CacheSession {
 };
 CacheSession* cache_session = nullptr;
 
+u64 resident_bytes() {
+    String s;
+    if (!Ftl::read_regular_file("/proc/self/statm", s, 0, true)) return 0;
+    usize at = s.find(' ');
+    return at == String::npos ? 0 : u64(std::strtoull(s.c_str() + at, nullptr, 10)) * u64(sysconf(_SC_PAGESIZE));
+}
+u64 peak_resident_bytes() {
+    String s;
+    if (!Ftl::read_regular_file("/proc/self/status", s, 0, true)) return 0;
+    usize at = s.find("VmHWM:");
+    return at == String::npos ? 0 : u64(std::strtoull(s.c_str() + at + 6, nullptr, 10)) * 1024;
+}
+
 void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& undefined) {
     if (dropped_members.empty()) return;
     UnorderedMap<StringView, usize> member_of;
@@ -2813,7 +2828,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Vec<Unit>* front_units = object && units && units->size() == 1 ? nullptr : units;
     using namespace Ftl;
     Ftl::loop_stats_on = opt.time_phases;
-    auto stamp = [timed = opt.time_phases || opt.time_json] { return timed ? Clock::now() : Clock::time_point{}; };
+    Vec<u64> resident;
+    auto stamp = [&resident, phases = opt.time_phases, timed = opt.time_phases || opt.time_json] {
+        if (phases) resident.push_back(resident_bytes());
+        return timed ? Clock::now() : Clock::time_point{};
+    };
     auto loops = [&opt] { return opt.time_phases ? Ftl::loop_stats() : Ftl::LoopStats{}; };
     Ftl::LoopStats l0 = loops();
     auto t0 = stamp();
@@ -3140,9 +3159,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         emitters = Plugin::with_hook(lx.plugins_used, true);
     Plugin::whole_program = !object;
     parse_setup.main_optional = opt.assembly || object || opt.reactor;
+    Cold::watch_heap(lx.plugins_used.empty());
     Program prog = parse(lx, user_start, cxx);
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
+    Cold::remove_range(lx.tokens.data(), lx.tokens.size() * sizeof(Token), false);
     Vec<Token>().swap(lx.tokens);
     lx.user_raw_owner.reset(), lx.user_raw = nullptr, lx.user_raw_n = 0;
     if (!object && !lx.plugins_used.empty() && !diag_errors()) [[unlikely]] {
@@ -3150,6 +3171,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if (!checks.empty()) Plugin::run_checks(checks, typed_view(prog));
     }
     if (diag_errors() || diag_fix_mode() != FixMode::Off) diag_finish();
+    Cold::add_range(src.data(), src.size(), Cold::Phase::Back);
     if (hygiene && warn_on(Warn::Include)) {
         Vec<IncludeFile> h_files;
         Vec<IncludeEdge> h_edges;
@@ -3212,6 +3234,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if (diag_errors()) diag_finish();
     }
 
+    // The process exit is the fastest way to free memory, but a large program needs it for the later phases.
+    bool large = prog.funcs.size() > 100000;
+    if (large) release_parser();
+
     IR::LowerOptions lo;
     lo.lifetime_marks = opt.opt_level > 0;
     lo.strict_aliasing = opt.link.strict_aliasing && !lx.may_alias;
@@ -3254,7 +3280,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         }
     }
     if (lo.reached) report_unused_functions(prog, reached);
-    if (undefined_uses.empty()) release_ast();
+    if (undefined_uses.empty()) {
+        release_ast();
+        bool named_later = opt.link.debug || !opt.facts.empty() || (opt.opt_level > 0 && warn_on(Warn::Perf));
+        if (!named_later) release_nodes(large);
+    }
     auto t3 = stamp();
     Ftl::LoopStats l3 = loops();
 
@@ -3293,6 +3323,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
     if (facts) IR::Facts::on = true, IR::Facts::begin(mod);
     IR::optimize(mod, opt.opt_level, opt.emit_ir ? nullptr : &exe);
+    Cold::watch_heap(false);
     if (exe.memo_on && memo.verify)
         std::fprintf(stderr, "ftlc: runtime memo: %zu functions verified\n", memo.hits.load());
     if (facts) IR::Facts::write(opt.facts, mod, opt.opt_level);
@@ -3411,12 +3442,13 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             const char* name;
             f64 t;
             Ftl::LoopStats a, b;
+            u64 memory;
         } phases[] = {
-            {"lex + preprocess", us(t0, t1), l0, l1},
-            {"parse + sema", us(t1, t2), l1, l2},
-            {"lower to IR", us(t2, t3), l2, l3},
-            {"optimize + codegen", us(t3, t4), l3, l4},
-            {"write object", us(t4, t5), l4, l5}
+            {"lex + preprocess", us(t0, t1), l0, l1, resident[1]},
+            {"parse + sema", us(t1, t2), l1, l2, resident[2]},
+            {"lower to IR", us(t2, t3), l2, l3, resident[3]},
+            {"optimize + codegen", us(t3, t4), l3, l4, resident[4]},
+            {"write object", us(t4, t5), l4, l5, resident[5]}
         };
         std::fprintf(
             stderr, "%sftlc --time%s  %s%s, -O%s, library from %s%s\n", B, R, D, opt.input, opt.opt_level == 2 ? "s" : opt.opt_level ? "3" : "0", lib_from, R
@@ -3427,7 +3459,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             String bars;
             for (int k = 0; k < bar; ++k) bars += "\xe2\x96\x88";
             std::fprintf(
-                stderr, "  %-18s %9.1f us  %s%5.1f%%%s  %s%s%s\n", p.name, p.t, D, frac * 100, R, G, bars.c_str(), R
+                stderr, "  %-18s %9.1f us  %s%5.1f%%%s  %s%6.0f MiB%s  %s%s%s\n", p.name, p.t, D, frac * 100, R, D,
+                f64(p.memory) / (1 << 20), R, G, bars.c_str(), R
             );
             if (u64 loops = p.b.loops - p.a.loops)
                 std::fprintf(stderr, "  %s  %llu parallel loops, %llu threaded: work %.1f us, took %.1f us%s\n", D,
@@ -3435,7 +3468,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                              static_cast<unsigned long long>(p.b.threaded - p.a.threaded),
                              f64(p.b.work - p.a.work) / 1000, f64(p.b.took - p.a.took) / 1000, R);
         }
-        std::fprintf(stderr, "  %s%-18s %9.1f us%s\n", B, "total", total, R);
+        std::fprintf(stderr, "  %s%-18s %9.1f us          %6.0f MiB at the peak%s\n", B, "total", total,
+                     f64(peak_resident_bytes()) / (1 << 20), R);
+        if (Cold::Stats cs = Cold::stats(); cs.restores)
+            std::fprintf(stderr, "  %scold store: %.0f MiB in %.0f MiB, %llu blocks restored%s\n", D, f64(cs.stored) / (1 << 20),
+                         f64(cs.packed) / (1 << 20), static_cast<unsigned long long>(cs.restores), R);
     }
     diag_summary();
     if (skip_teardown && !cache_session && !std::getenv("FTLC_PROFILE")) {
@@ -3481,7 +3518,7 @@ int replay(const Ftl::BuildCache::Result& r) {
 
 StringView uncached_variable() {
     static constexpr StringView same_output[] = {"FTLC_CACHE=", "FTLC_CACHE_DIR=", "FTLC_CACHE_SIZE=",
-        "FTLC_CACHE_VERIFY=", "FTLC_NOCACHE=", "FTLC_JOBS=", "FTLC_MIN_PARALLEL_WORK=",
+        "FTLC_CACHE_VERIFY=", "FTLC_NOCACHE=", "FTLC_JOBS=", "FTLC_COLD_MB=", "FTLC_MIN_PARALLEL_WORK=",
         "FTLC_VERIFY_IR=", "FTLC_RUN_CACHE_MAX=", "FTLC_DIFF_TIMEOUT=", "FTLC_REQUIRE_LEVEL=",
         "FTLC_LINK_AGAIN="};
     for (char** e = environ; *e; ++e) {
@@ -3817,6 +3854,10 @@ int compile_main(Options& opt) {
         else if (first_mention(in)) read_objects(in, units);
     }
     select_members(units);
+    for (Unit& u : units) {
+        String().swap(u.defs), String().swap(u.undefs);
+        Vec<String>().swap(u.headers);
+    }
     if (opt.level_default) {
         int objects = -1;
         for (const Unit& u : units) objects = u.fresh ? objects : max(objects, u.opt_level);
@@ -4046,7 +4087,7 @@ int main(int argc, char** argv) {
     if (argc < 0) __ftl_cpu_gate(reinterpret_cast<const long*>(argv));
 #endif
     __ftl_chunks_all = 16;
-    if (&__ftl_vec_floor) __ftl_vec_floor = 128;
+    if (&__ftl_vec_floor) __ftl_vec_floor = 32;
 #endif
     struct Args {
         int argc;

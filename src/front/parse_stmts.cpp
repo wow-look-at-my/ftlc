@@ -1727,7 +1727,7 @@ Expr* Parser::freeze_vla_bounds(Type* ty, SrcLoc loc) {
 Var* Parser::outer_var(u32 sym, u32 ns, Type* ty, bool tls, bool is_const, SrcLoc loc, bool undef, bool hide) {
     Var* g = unit_hidden_vars_.empty() ? nullptr : unhide_var(sym, ns);
     if (!g) {
-        g = arena().make<Var>();
+        g = node_arena().make<Var>();
         g->name = sym;
         g->ty = ty;
         g->loc = loc;
@@ -1949,7 +1949,7 @@ Stmt* Parser::local_decl() {
         } else if (ds.is_static) {
             Pair<Var*, Var*>* fs = field_static();
             bool again = fs && fs->first;
-            Var* g = again ? fs->first : arena().make<Var>();
+            Var* g = again ? fs->first : node_arena().make<Var>();
             if (fs) fs->first = g, g->relocs.clear();
             String uname = String(interner().name(name)) + "." + std::to_string(static_counter_++);
             g->name = interner().intern(uname);

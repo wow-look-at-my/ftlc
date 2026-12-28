@@ -5,6 +5,7 @@
 
 #include "arch/x64/att_asm.h"
 #include "front/hooks.h"
+#include "support/coldstore.h"
 #include "front/conversion_sequence.h"
 #include "front/parser.h"
 #include "front/intarith.h"
@@ -507,7 +508,11 @@ class Parser {
             sym_co_ret_val_ = interner().intern("__ftl_co_ret_val");
         }
         token_room_ = 65536 + lx.lazy_bytes / 2 + lx.lib_demand_room + coro_room;
-        toks_.reserve(toks_.size() + token_room_ + min<usize>(lx.plugin_attrs.size() * 16384, usize{1} << 22));
+        // The room of a very large program costs address space only. A later growth would copy all tokens.
+        usize large = toks_.size() >> 24 ? toks_.size() / 4 : 0;
+        toks_.reserve(toks_.size() + token_room_ + large + min<usize>(lx.plugin_attrs.size() * 16384, usize{1} << 22));
+        cold_tokens_ = toks_.size();
+        Cold::add_range(toks_.data(), cold_tokens_ * sizeof(Token), Cold::Phase::Front);
         prog_end_ = toks_.size();
         if (unit_langs_) {
             lib_cxx_ = cxx;
@@ -520,11 +525,11 @@ class Parser {
         }
         if (!cxx || unit_langs_) c_names();
         for (i32& o : hook_off_) o = -1;
-        auto_ret_ = arena().make<Type>();
+        auto_ret_ = node_arena().make<Type>();
         auto_ret_->kind = TypeKind::Void;
-        auto_ref_ret_ = arena().make<Type>();
+        auto_ref_ret_ = node_arena().make<Type>();
         auto_ref_ret_->kind = TypeKind::Void;
-        decltype_auto_ret_ = arena().make<Type>();
+        decltype_auto_ret_ = node_arena().make<Type>();
         decltype_auto_ret_->kind = TypeKind::Void;
     }
 
@@ -533,6 +538,7 @@ class Parser {
    private:
     LexResult& lx_;
     Vec<Token>& toks_;
+    usize cold_tokens_ = 0;
     usize user_start_;
     usize user_pos_ = 0;
     usize pos_ = 0;
@@ -2416,7 +2422,7 @@ class Parser {
     void wrap_main_for_statics();
     static bool is_ctad_placeholder(Type* t) { return t->kind == TypeKind::Dep && t->count == Type::ctad_count; }
     Type* dep_type() {
-        Type* t = arena().make<Type>();
+        Type* t = node_arena().make<Type>();
         t->kind = TypeKind::Dep;
         return t;
     }
@@ -2541,7 +2547,7 @@ class Parser {
                         break;
                     il = t == Tok::Ident && toks_[j].sym == il_sym;
                 }
-                TemplateDef* g = arena().make<TemplateDef>();
+                TemplateDef* g = node_arena().make<TemplateDef>();
                 g->name = td->name;
                 g->params = td->params;
                 g->pos = i;
