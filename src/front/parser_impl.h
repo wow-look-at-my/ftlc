@@ -753,6 +753,13 @@ class Parser {
                       bool obj_first, bool copy_init);
     bool pick_memo_key(const Vec<Func*>& cands, const Vec<Expr*>& args, const char* what, bool obj_first,
                        bool copy_init, String& key);
+    struct OperandKeys {
+        bool any = true;
+        Type* t = nullptr;
+    };
+    OperandKeys operand_keys(const Expr* o);
+    Type* operand_fit(Func* f, usize i);
+    bool operands_fit(Func* f, const OperandKeys* keys, usize n);
     bool narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& args, Vec<Func*>& out);
     UnorderedMap<String, Func*> pick_memo_;
     static constexpr char op_what[] = "operator";

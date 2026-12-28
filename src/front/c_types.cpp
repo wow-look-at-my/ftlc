@@ -352,8 +352,11 @@ bool Parser::explicit_reading(Type* c, usize at) {
     if (all.empty()) {
         all.push_back(std::move(own));
         sd->method_index = nullptr;
-        for (Func* f : prog_.funcs)
+        for (Func* f : prog_.funcs) {
             if (f->first_class && f->first_class->sd == sd) f->first_class = nullptr;
+            for (Type*& t : f->operand_fit)
+                if (t && t->is_class() && t->sd == sd) t = nullptr;
+        }
     }
     // The first reading lists every constructor that varies.
     for (auto [f, first] : fns)

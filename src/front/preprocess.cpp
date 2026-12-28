@@ -4406,6 +4406,11 @@ struct Preprocessor {
                 after_defined = true;
                 continue;
             }
+            // The expansion pins the counter itself.
+            if (in[j].sym == builtin_syms[BCounter]) {
+                after_defined = false;
+                continue;
+            }
             u32 v = value_of(in[j].sym);
             note_dep(in[j].sym, (def_only || after_defined) && v != Undefined ? u32(Defined) : v);
             after_defined = false;
