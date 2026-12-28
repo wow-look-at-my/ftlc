@@ -147,6 +147,7 @@ void unpack_words(const u8* in, uptr at, u64* words) {
 
 // The first byte tells the form.
 usize pack(const u64* words, uptr at, u8* out) {
+    if (std::all_of(words, words + block_words, [](u64 v) { return v == 0; })) return out[0] = 2, 1;
     usize n = pack_words(words, at, out + 1);
     out[0] = 0;
     if (n <= block_size / 2) return n + 1;
@@ -159,7 +160,8 @@ usize pack(const u64* words, uptr at, u8* out) {
 }
 
 void unpack(const u8* in, uptr at, u64* words) {
-    if (in[0]) unpack_text(in + 1, reinterpret_cast<u8*>(words));
+    if (in[0] == 2) std::fill(words, words + block_words, u64{0});
+    else if (in[0]) unpack_text(in + 1, reinterpret_cast<u8*>(words));
     else unpack_words(in + 1, at, words);
 }
 }
@@ -175,6 +177,7 @@ void unpack(const u8* in, uptr at, u64* words) {
 #if defined(__FTLC__)
 // FTLC's own allocator keeps the size class of each KiB that is in a run of small blocks.
 extern "C" __attribute__((weak)) unsigned char* __ftl_cls_map[8192];
+extern "C" __attribute__((weak)) void __ftl_heap_retire(void);
 #endif
 
 namespace Ftl::Cold {
@@ -528,23 +531,48 @@ bool enroll(uptr base, Phase phase, const u8* state) {
 }
 
 // A run of small blocks marks a piece of a heap chunk. The allocator never unmaps a heap chunk, and it never assumes
-// that a used block is zero.
-void scan_heap() {
+// that a used block is zero. Calls f with the base of each piece until f returns false.
+void each_heap_piece(auto f) {
 #if defined(__FTLC__)
     if (!&__ftl_cls_map) return;
     constexpr usize top_kib = usize{1} << 24, chunk_kib = arena_chunk_size >> 10;
     for (usize top = 0; top < 8192; ++top) {
         const u8* runs = __atomic_load_n(&__ftl_cls_map[top], __ATOMIC_ACQUIRE);
-        for (usize at = 0; runs && at < top_kib; at += chunk_kib) {
-            if (!std::any_of(runs + at, runs + at + chunk_kib, [](u8 cls) { return cls != 0; })) continue;
-            uptr base = uptr(top) << 34 | uptr(at) << 10;
-            if (const Chunk* c = find_chunk(base); c && c->live) continue;
-            u8 state[chunk_blocks] = {};
-            if (!enroll(base, Phase::Back, state)) return;
-        }
+        for (usize at = 0; runs && at < top_kib; at += chunk_kib)
+            if (std::any_of(runs + at, runs + at + chunk_kib, [](u8 cls) { return cls != 0; })
+                && !f(uptr(top) << 34 | uptr(at) << 10))
+                return;
     }
+#else
+    static_cast<void>(f);
 #endif
 }
+void scan_heap() {
+    each_heap_piece([](uptr base) {
+        if (const Chunk* c = find_chunk(base); c && c->live) return true;
+        u8 state[chunk_blocks] = {};
+        return enroll(base, Phase::Back, state);
+    });
+}
+}
+
+void trim_heap() {
+#if defined(__FTLC__)
+    if (!&__ftl_heap_retire) return;
+    __ftl_heap_retire();
+#endif
+    each_heap_piece([](uptr base) {
+        constexpr usize page = 4096;
+        for (usize at = 0, end; at < arena_chunk_size; at = end + page) {
+            auto zero = [&](usize k) {
+                const u64* w = reinterpret_cast<const u64*>(base + k);
+                return std::all_of(w, w + page / 8, [](u64 v) { return v == 0; });
+            };
+            for (end = at; end < arena_chunk_size && zero(end);) end += page;
+            if (end > at) madvise(reinterpret_cast<void*>(base + at), end - at, MADV_DONTNEED);
+        }
+        return true;
+    });
 }
 
 void add(void* chunk, Phase phase) {
@@ -665,6 +693,7 @@ void use(const void*, usize) {}
 void remove(void*) {}
 void add_range(const void*, usize, Phase) {}
 void pack_range(const void*, usize) {}
+void trim_heap() {}
 void remove_range(const void*, usize, bool) {}
 bool active() { return false; }
 Stats stats() { return {}; }

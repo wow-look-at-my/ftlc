@@ -523,6 +523,24 @@ void* malloc(unsigned long n) {
   }
   return __ftl_malloc_slow(n);
 }
+// Forgets every free block of this thread and of the threads that ended. Later blocks then lie close together, and the
+// zeroed pages can go back to the system.
+void __ftl_heap_retire(void) {
+  if (__FTL_HARD) return;
+  for (long c = 1; c < 105; c++) {
+    char* p = __ftl_free_lists[c];
+    __ftl_free_lists[c] = 0;
+    long sz = __ftl_class_size(c);
+    while (p || (p = __ftl_spare_take_list(c))) {
+      char* next = *(char**)p;
+      // A purged block has data in its first pages only.
+      memset(p, 0, (unsigned long)(c > __FTL_HL_MAX && *(long*)(p - 8) == 1 && sz > 8192 ? 8192 : sz));
+      p = next;
+    }
+    if (c >= __FTL_SHARED_CLASS) __ftl_hoard[c - __FTL_SHARED_CLASS] = 0;
+  }
+  __ftl_purgeable = 0;
+}
 __thread char* __ftl_grown;
 __attribute__((noinline)) int __ftl_grow_in_place(char* p, long w, unsigned long n) {
   long cls = w >> 48, have = __FTL_SIZE(w);

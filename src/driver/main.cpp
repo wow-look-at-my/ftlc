@@ -3184,10 +3184,12 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         emitters = Plugin::with_hook(lx.plugins_used, true);
     Plugin::whole_program = !object;
     parse_setup.main_optional = opt.assembly || object || opt.reactor;
+    const bool large_text = front_units && src.size() >> 26;
+    if (large_text) Cold::trim_heap();
     Cold::watch_heap(lx.plugins_used.empty());
     // Only a diagnostic reads the text after this.
     Cold::add_range(src.data(), src.size(), Cold::Phase::Back);
-    if (front_units && src.size() >> 26) Cold::pack_range(src.data(), src.size());
+    if (large_text) Cold::pack_range(src.data(), src.size());
     Program prog = parse(lx, user_start, cxx);
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
