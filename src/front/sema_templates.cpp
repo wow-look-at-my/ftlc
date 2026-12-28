@@ -9589,9 +9589,11 @@ void Parser::parse_lazy_body(Func* f) {
             decl_only_members_.push_back(f);
         return;
     }
+    // A child makes every virtual body. A reference to a class that the unit never completes is valid there.
     if (!lazy_insts_.empty() || !nested_pending_.empty()) {
         complete_grown(f->ty->base);
-        for (Type* p : f->ty->params) complete_grown(p);
+        for (Type* p : f->ty->params)
+            if (!partial_ || p->kind != TypeKind::Ref) complete_grown(p);
     }
     if (f->lazy && f->inst_of && !f->inst_of->owner && f->lazy->pos < tu_start_ && toks_[f->lazy->pos].kind != Tok::Semi
         && link_earlier_unit_instance(f))
@@ -9605,7 +9607,8 @@ void Parser::parse_lazy_body(Func* f) {
     }
     if (f->ty && f->ty->kind == TypeKind::Func) {
         complete_grown(f->ty->base);
-        for (Type* p : f->ty->params) complete_grown(p);
+        for (Type* p : f->ty->params)
+            if (!partial_ || p->kind != TypeKind::Ref) complete_grown(p);
     }
     SavedState s = save();
     bool saved_cxx = prog_.cxx;

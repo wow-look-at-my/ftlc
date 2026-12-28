@@ -2444,6 +2444,12 @@ Type* Parser::class_body(Type* st, u32 name) {
                             && static_cast<TemplateDef*>(ae->p)->is_alias) {
                             usize at = past_qualifier_ids(static_cast<TemplateDef*>(ae->p)->pos);
                             if (toks_[at].kind == Tok::Ident) bn = toks_[at].sym;
+                            // The alias can name the base through a member type: only its type tells.
+                            if (!alias && peek(last + 1).kind == Tok::Lt) {
+                                usize sv = exchange(pos_, pos_ + last);
+                                softly([&] { return alias = Types::unqual(type_name()), true; });
+                                pos_ = sv;
+                            }
                         }
                         bool pack = alias && is_arg_pack(alias) && peek(k + 1).kind == Tok::Ellipsis;
                         for (Type* b : bases)
