@@ -1554,7 +1554,7 @@ bool Parser::adl_finds_own(u32 name) {
     Vec<Func*> cands;
     adl_cands(name, args, nullptr, nullptr, cands);
     return any_of(cands, [&](const Func* f) {
-        return (!f->runtime || (f->hidden_in && contains(as.classes, f->hidden_in->sd, &Type::sd)))
+        return (!f->runtime || (hidden_class(f) && contains(as.classes, hidden_class(f)->sd, &Type::sd)))
             && f->ty->params.size() > f->hidden && converts(a, f->ty->params[f->hidden]);
     });
 }

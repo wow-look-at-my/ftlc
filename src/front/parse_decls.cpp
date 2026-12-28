@@ -1514,6 +1514,8 @@ Type* Parser::struct_spec() {
         slot = nullptr;
     }
     if (td_anon && slot) slot = nullptr;
+    // Two units can define classes of one name: each has its own member classes.
+    if (nest && view_filter_ && slot && slot->is_struct() && slot->sd->outer && slot->sd->outer != nested_outer_ && !in_runtime()) slot = nullptr;
     if (view_filter_ && slot && cxx() && !anon && depth() == 0 && class_body_depth_ == 0 && !nested_outer_) {
         Entry again{};
         again.kind = EntryKind::Type, again.p = slot;
@@ -1889,14 +1891,6 @@ Type* Parser::enum_spec(StructDef* owner) {
         type_lookup_ = true;
         Type* prior = qual ? qual : typedef_named(name);
         type_lookup_ = false;
-        if (!prior && view_filter_ && !owner && depth() == 0 && class_body_depth_ == 0 && name < table_.size())
-            for (const Entry& x : table_[name])
-                if (Type* t = x.kind == EntryKind::Type && x.depth == 0 && x.view && x.ns == cur_ns_
-                        ? static_cast<Type*>(x.p) : nullptr)
-                    if (const EnumDef* d = enum_def(t);
-                        d && (!is(Tok::LBrace) || !d->defined
-                              || (d->at.first != SIZE_MAX && tu_first_difference(d->at.first, enum_at) == SIZE_MAX)))
-                        prior = t;
         if (const EnumDef* pd = prior ? enum_def(prior) : nullptr; prior && (!pd || pd->key.empty()))
             prior = nullptr;
         else if (prior && (is(Tok::LBrace) || (!qual && (scoped || fixed) && is(Tok::Semi)))) {
@@ -1905,6 +1899,15 @@ Type* Parser::enum_spec(StructDef* owner) {
             if (!(ok == k0 || (ok.size() > k0.size() && ok.starts_with(k0) && ok[k0.size()] == '#')))
                 prior = nullptr;
         }
+        // This unit does not see the enumeration of an earlier unit, or it finds the name in an outer scope.
+        if (!prior && view_filter_ && !owner && depth() == 0 && class_body_depth_ == 0 && name < table_.size())
+            for (const Entry& x : table_[name])
+                if (Type* t = x.kind == EntryKind::Type && x.depth == 0 && x.view && x.ns == cur_ns_
+                        ? static_cast<Type*>(x.p) : nullptr)
+                    if (const EnumDef* d = enum_def(t);
+                        d && (!is(Tok::LBrace) || !d->defined
+                              || (d->at.first != SIZE_MAX && tu_first_difference(d->at.first, enum_at) == SIZE_MAX)))
+                        prior = t;
         u32 tkey = 0;
         if (tu_main_lines_ && !owner && depth() == 0 && class_body_depth_ == 0 && in_tu_main(name_at)) {
             tkey = interner().intern(ns_prefix(cur_ns_) + String(interner().name(name)));
@@ -1947,6 +1950,8 @@ Type* Parser::enum_spec(StructDef* owner) {
             }
         } else {
             String k = scope_prefix() + String(interner().name(name));
+            if (debug_env().splits && !in_runtime() && !owner && depth() == 0 && class_body_depth_ == 0 && enum_key_used_.contains(k) && !diag_quiet())
+                std::fprintf(stderr, "split enum %s: %s\n", k.c_str(), diag_where(name_at).c_str());
             enum_ty = new_enum(enum_key_used_.contains(k) ? k + "#" + std::to_string(enum_count_) : k);
         }
         if (EnumDef& d = enums_[enum_ty]; (scoped || fixed) && enum_ty->is_enum)
@@ -6046,9 +6051,8 @@ void Parser::top_level() {
                     && !in_runtime())
                     error(toks_[pos_ - 1].loc(), "redefinition of '{}' as a different kind of entity: a namespace",
                           interner().name(n));
-                auto is_ns = [](const Entry& x) { return x.kind == EntryKind::Namespace; };
-                if (n < table_.size() && any_of(table_[n], is_ns))
-                    ns_dup_syms_.resize(max<usize>(ns_dup_syms_.size(), n + 1)), ns_dup_syms_[n] = true;
+                auto twin = [&](const Entry& x) { return x.kind == EntryKind::Namespace || (x.depth == 0 && !x.rt && !x.member && x.ns == cur_ns_); };
+                if (n < table_.size() && any_of(table_[n], twin)) note_ns_twin(n);
                 nss_.push_back({n, cur_ns_, inl, false, {}, {}, toks_[pos_ - 1].loc()});
                 inline_nss_ |= inl;
                 u32 id = u32(nss_.size() - 1);
@@ -6660,13 +6664,13 @@ usize Parser::tu_first_difference(usize a, usize b, bool to_semi) const {
     i64 counter_shift = INT64_MIN;
     auto same_token = [&](const Token& x, const Token& y) {
         bool same = x.kind == y.kind && x.suffix == y.suffix;
-        if (same && (x.kind == Tok::StrLit || x.kind == Tok::PPNumber)) return lx_.strings[x.str] == lx_.strings[y.str];
+        if (same && (x.kind == Tok::StrLit || x.kind == Tok::PPNumber)) return same_string(lx_.strings[x.str], lx_.strings[y.str]);
         if (same && x.kind == Tok::IntLit && x.suffix == SufCounter) {
             if (counter_shift == INT64_MIN) counter_shift = x.ival - y.ival;
             return counter_shift == x.ival - y.ival;
         }
         if (same && (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit))
-            return x.ival == y.ival;
+            return x.ival == y.ival || same_paste(x, y);
         return same;
     };
     // The class parser moves 'friend' to the front of a declaration.
@@ -6714,7 +6718,20 @@ Type* Parser::tu_same_class(u32 key, u32 name, SrcLoc loc) {
     return nullptr;
 }
 
+// FTLC_SPLITS=1 lists each class that gets a second type, with the tokens that differ.
+void Parser::note_split(usize a, usize b, u32 name) const {
+    if (!debug_env().splits || diag_quiet()) return;
+    auto text = [&](usize k) {
+        const Token& t = toks_[k];
+        return t.kind == Tok::Ident ? String(interner().name(t.sym)) : "#" + std::to_string(int(t.kind)) + ":" + std::to_string(t.ival);
+    };
+    String s = "split " + ns_prefix(cur_ns_) + String(interner().name(name)) + ": " + diag_where(toks_[a].loc()) + " " + text(a) + " | "
+        + diag_where(toks_[b].loc()) + " " + text(b) + "\n";
+    std::fputs(s.c_str(), stderr);
+}
+
 void Parser::odr_differs(usize prev, usize k, u32 name, SrcLoc loc) {
+    note_split(prev + k, pos_ + k, name);
     if (!warn_on(Warn::Odr) || diag_quiet()) return;
     SrcLoc there = toks_[prev + k].loc();
     diag_note_at(there, "the definition in {} differs here", diag_where(there));
@@ -6768,6 +6785,7 @@ bool Parser::class_redefined(Type* st, SrcLoc loc) {
                 break;
             }
         diag_secondary(toks_[at].loc(), 0, "previous definition here");
+        if (debug_env().splits) std::fprintf(stderr, "redef unit %u now %zu diff %zu\n", sd->def_unit, usize(tu_count_), tu_first_difference(sd->def_pos, pos_)), note_split(sd->def_pos, pos_, sd->name);
         error(loc, "redefinition of '{} {}'", sd->is_union ? "union" : sd->declared_as_class ? "class" : "struct",
               (cxx() ? Types::display(st) : String(interner().name(sd->name))));
     }

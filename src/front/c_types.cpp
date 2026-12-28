@@ -17,12 +17,39 @@ bool Parser::c_same_text(usize a, usize b, usize n) const {
         const Token &x = toks_[a + k], &y = toks_[b + k];
         if (x.kind != y.kind || x.suffix != y.suffix) return false;
         if (x.kind == Tok::StrLit || x.kind == Tok::PPNumber) {
-            if (lx_.strings[x.str] != lx_.strings[y.str]) return false;
+            if (!same_string(lx_.strings[x.str], lx_.strings[y.str])) return false;
         } else if (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit) {
-            if (x.ival != y.ival) return false;
+            if (x.ival != y.ival && !same_paste(x, y)) return false;
         }
     }
     return true;
+}
+
+// __FILE__ gives another spelling of one path when a unit includes the header as "sub/../h.h".
+bool Parser::same_string(const String& a, const String& b) const {
+    if (a == b) return true;
+    if (a.find("/../") == String::npos && b.find("/../") == String::npos) return false;
+    auto plain = [](String s) {
+        for (usize k; (k = s.find("/../")) != String::npos && k;) {
+            usize from = s.rfind('/', k - 1);
+            s.erase(from == String::npos ? 0 : from + 1, k + 4 - (from == String::npos ? 0 : from + 1));
+        }
+        return s;
+    };
+    return plain(a) == plain(b);
+}
+
+bool Parser::same_but_counter(usize a, usize b) const {
+    const Token &x = toks_[a], &y = toks_[b];
+    return c_same_text(a, b, 1) || (x.kind == Tok::IntLit && y.kind == Tok::IntLit && x.suffix == SufCounter && y.suffix == SufCounter);
+}
+
+// A macro can paste __COUNTER__ into a name: `Event_15` in one unit is `Event_19` in the next.
+bool Parser::same_paste(const Token& x, const Token& y) const {
+    if (x.kind != Tok::Ident || y.kind != Tok::Ident || !(x.suffix & y.suffix & SufCounter)) return false;
+    auto stem = [](StringView s) { return s.substr(0, s.find_last_not_of("0123456789") + 1); };
+    StringView a = interner().name(x.sym), b = interner().name(y.sym);
+    return stem(a) == stem(b) && stem(a).size() < min(a.size(), b.size());
 }
 
 void Parser::c_unit_scan() {
@@ -306,67 +333,113 @@ void Parser::c_view_type(Var* g, Type* ty) {
     g->ty = ty;
 }
 
-void Parser::set_explicit(Func* f, bool on) {
-    if (exchange(f->is_explicit, on) == on) return;
+void Parser::set_mark(const ReadingMark& m) {
+    if (m.what == ReadingMark::Explicit) {
+        if (exchange(m.f->is_explicit, m.value != 0) == (m.value != 0)) return;
+    } else {
+        u8& access = m.f ? m.f->access : m.t->access;
+        if (exchange(access, m.value) == m.value) return;
+        std::ranges::fill(access_memo_, AccessMemo{});
+    }
     ++explicit_epoch_;
     pick_memo_.clear(), probe_memo_.clear(), concept_cache_.clear(), trial_memo_.clear(), literal_mismatch_memo_.clear();
 }
 
-// Two readings of a C++ class that differ only in `explicit` give one class. Each unit has its own reading.
-bool Parser::explicit_reading(Type* c, usize at) {
-    StructDef* sd = c->sd;
-    if (!view_filter_ || sd->tmpl || !sd->def_pos || sd->def_pos < user_start_) return false;
-    Vec<Pair<usize, bool>> found;
+// True when two class bodies are the same text apart from `explicit` and the access labels.
+bool Parser::same_class_text(usize a, usize b, Vec<ReadingDiff>& diffs) const {
     auto extra = [&](usize k) {
         return toks_[k].kind == Tok::Ident && toks_[k].sym == S_explicit && toks_[k + 1].kind != Tok::LParen;
     };
-    usize i = sd->def_pos, j = at;
+    auto label = [&](usize k) {
+        const Token& t = toks_[k];
+        if (t.kind != Tok::Ident || toks_[k + 1].kind != Tok::Colon) return -1;
+        return t.sym == S_public ? 0 : t.sym == S_protected ? 1 : t.sym == S_private ? 2 : -1;
+    };
+    usize i = a, j = b;
     for (usize depth = 0;; ++i, ++j) {
         if (toks_[i].kind == Tok::Eof || toks_[j].kind == Tok::Eof) return false;
         if (extra(i) != extra(j)) {
             bool first = extra(i);
             first ? ++i : ++j;
-            found.push_back({i, first});
+            diffs.push_back({i, ReadingMark::Explicit, first, !first});
         }
-        if (!c_same_text(i, j, 1)) return false;
+        if (int x = depth == 1 ? label(i) : -1, y = x >= 0 ? label(j) : -1; y >= 0 && x != y)
+            diffs.push_back({i, ReadingMark::Access, u8(x), u8(y)});
+        else if (!same_but_counter(i, j))
+            return false;
         if (toks_[i].kind == Tok::LBrace) ++depth;
-        if (toks_[i].kind == Tok::RBrace && --depth == 0) break;
+        if (toks_[i].kind == Tok::RBrace && --depth == 0) return true;
     }
-    if (found.empty() && !explicit_readings_.contains(sd)) return false;
-    Vec<Pair<Func*, bool>> fns;
-    for (auto [k, first] : found) {
-        Func* fn = nullptr;
-        for (usize e = k, depth = 0; !fn && e < i; ++e) {
-            for (Func* m : sd->methods)
-                if (m->loc.line == toks_[e].line && m->loc.col == toks_[e].col && (m->is_ctor || conversion_fn(m))) fn = m;
-            Tok t = toks_[e].kind;
-            if (depth == 0 && (t == Tok::Semi || t == Tok::LBrace || t == Tok::Colon)) break;
-            depth += (t == Tok::LParen) - (t == Tok::RParen);
-        }
-        if (!fn) return false;
-        fns.push_back({fn, first});
-    }
+}
+
+// Two readings of a C++ class that differ only in `explicit` or in access labels give one class. Each unit has its own reading.
+bool Parser::explicit_reading(Type* c, usize at) {
+    StructDef* sd = c->sd;
+    if (!view_filter_ || sd->tmpl || !sd->def_pos || sd->def_pos < user_start_) return false;
+    Vec<ReadingDiff> diffs;
+    if (!same_class_text(sd->def_pos, at, diffs)) return false;
+    if (diffs.empty() && !explicit_readings_.contains(sd)) return false;
+    usize end = sd->def_pos;
+    while (toks_[end].kind != Tok::LBrace) ++end;
+    end = closer(end);
     ExplicitReading own{u32(sd->def_unit), read_of_line(toks_[sd->def_pos].line), {}}, here{u32(tu_count_), read_of_line(toks_[at].line), {}};
-    for (auto [f, first] : fns) own.fns.push_back({f, first}), here.fns.push_back({f, !first}), set_explicit(f, !first);
+    auto add = [&](const ReadingDiff& d, Func* f, TemplateDef* t) {
+        own.marks.push_back({f, t, d.what, d.first}), here.marks.push_back({f, t, d.what, d.second});
+    };
+    for (const ReadingDiff& d : diffs) {
+        if (d.what == ReadingMark::Explicit) {
+            Func* fn = nullptr;
+            for (usize e = d.at, depth = 0; !fn && e < end; ++e) {
+                for (Func* m : sd->methods)
+                    if (m->loc.line == toks_[e].line && m->loc.col == toks_[e].col && (m->is_ctor || conversion_fn(m))) fn = m;
+                Tok t = toks_[e].kind;
+                if (depth == 0 && (t == Tok::Semi || t == Tok::LBrace || t == Tok::Colon)) break;
+                depth += (t == Tok::LParen) - (t == Tok::RParen);
+            }
+            if (!fn) return false;
+            add(d, fn, nullptr);
+            continue;
+        }
+        // The label holds up to the next one. The unit with the wider access has a true view of the names in it.
+        for (usize e = d.at + 2, depth = 0; e < end; ++e) {
+            const Token& t = toks_[e];
+            if (depth == 0 && t.kind == Tok::Ident && toks_[e + 1].kind == Tok::Colon
+                && (t.sym == S_public || t.sym == S_protected || t.sym == S_private))
+                break;
+            depth += t.kind == Tok::LBrace, depth -= t.kind == Tok::RBrace;
+            for (TemplateDef* m : sd->member_templates)
+                if (m->pos == e) add(d, nullptr, m);
+            for (Func* m : sd->methods)
+                if (!m->implicit && m->loc.line == t.line && m->loc.col == t.col) add(d, m, nullptr);
+            for (auto& [n, a] : sd->nonpub)
+                if (t.kind == Tok::Ident && n == t.sym && a == d.first) a = min(a, d.second);
+        }
+    }
+    for (const ReadingMark& m : here.marks) set_mark(m);
     auto& all = explicit_readings_[sd];
     if (all.empty()) {
         all.push_back(std::move(own));
-        sd->method_index = nullptr;
+        own.marks.clear();
+        sd->method_index = nullptr, sd->acc_paths = 0;
         for (Func* f : prog_.funcs) {
             if (f->first_class && f->first_class->sd == sd) f->first_class = nullptr;
             for (Type*& t : f->operand_fit)
                 if (t && t->is_class() && t->sd == sd) t = nullptr;
         }
     }
-    // The first reading lists every constructor that varies.
-    for (auto [f, first] : fns)
-        if (none_of(all[0].fns, [&](const auto& p) { return p.first == f; })) all[0].fns.push_back({f, first});
+    // The first reading lists every member that varies.
+    for (const ReadingMark& m : own.marks)
+        if (!marked(all[0], m)) all[0].marks.push_back(m);
     // The text is that of the first reading at every other place.
-    for (auto [f, first] : all[0].fns)
-        if (none_of(here.fns, [&](const auto& p) { return p.first == f; })) set_explicit(f, first);
+    for (const ReadingMark& m : all[0].marks)
+        if (!marked(here, m)) set_mark(m);
     all.push_back(std::move(here));
     forget_all_lookups();
     return true;
+}
+
+bool Parser::marked(const ExplicitReading& r, const ReadingMark& m) {
+    return any_of(r.marks, [&](const ReadingMark& x) { return x.what == m.what && x.f == m.f && x.t == m.t; });
 }
 
 void Parser::explicit_unit_begin() {
@@ -374,9 +447,9 @@ void Parser::explicit_unit_begin() {
     for (auto& [sd, all] : explicit_readings_)
         for (const ExplicitReading& r : all)
             if (r.read && reads_have((*parse_setup.exact_reads)[tu_count_], r.read)) {
-                for (auto [f, first] : all[0].fns)
-                    if (none_of(r.fns, [&](const auto& p) { return p.first == f; })) set_explicit(f, first);
-                for (auto [f, is] : r.fns) set_explicit(f, is);
+                for (const ReadingMark& m : all[0].marks)
+                    if (!marked(r, m)) set_mark(m);
+                for (const ReadingMark& m : r.marks) set_mark(m);
                 break;
             }
 }
@@ -411,16 +484,8 @@ bool Parser::unit_redefines(u32 key, const StructDef* sd) {
     }
     auto it = unit_classes_.find(key);
     if (it == unit_classes_.end() || it->second < pos_ || tu_first_difference(sd->def_pos, it->second) == SIZE_MAX) return false;
-    // `explicit` alone does not make another class.
-    usize i = sd->def_pos, j = it->second;
-    bool some = false;
-    for (usize depth = 0;; ++i, ++j) {
-        while (toks_[i].kind == Tok::Ident && toks_[i].sym == S_explicit) ++i, some = true;
-        while (toks_[j].kind == Tok::Ident && toks_[j].sym == S_explicit) ++j, some = true;
-        if (toks_[i].kind == Tok::Eof || !c_same_text(i, j, 1)) return true;
-        if (toks_[i].kind == Tok::LBrace) ++depth;
-        if (toks_[i].kind == Tok::RBrace && --depth == 0) return !some;
-    }
+    Vec<ReadingDiff> diffs;
+    return !same_class_text(sd->def_pos, it->second, diffs) || diffs.empty();
 }
 
 void Parser::c_unit_begin() {

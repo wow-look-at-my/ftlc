@@ -896,12 +896,16 @@ bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, Src
             return false;
         if (fwd || t->class_fwd) return true;
         // Macros can change the text of one definition from unit to unit: __COUNTER__ does.
-        if (diag_where(toks_[t->pos].loc()) == diag_where(toks_[td->pos].loc())) return true;
+        bool one_place = diag_where(toks_[t->pos].loc()) == diag_where(toks_[td->pos].loc());
+        if (one_place && !debug_env().splits) return true;
         for (usize i = t->pos, j = td->pos, depth = 0;; ++i, ++j) {
             // The class parser moves `friend` to the front of a declaration.
             while (toks_[i].kind == Tok::Ident && toks_[i].sym == S_friend) ++i;
             while (toks_[j].kind == Tok::Ident && toks_[j].sym == S_friend) ++j;
-            if (toks_[i].kind == Tok::Eof || !c_same_text(i, j, 1)) return false;
+            if (toks_[i].kind == Tok::Eof || !same_but_counter(i, j)) {
+                if (one_place) std::fputs("merged template, ", stderr), note_split(i, j, td->name);
+                return one_place;
+            }
             depth += toks_[i].kind == Tok::LBrace;
             if (toks_[i].kind == Tok::RBrace && --depth == 0) return true;
         }
@@ -929,6 +933,7 @@ bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, Src
     for (const Entry& x : table_[td->name])
         if (other(x) && x.p != td && same(static_cast<const TemplateDef*>(x.p))) known = static_cast<TemplateDef*>(x.p);
     if (!known) td->class_fwd = fwd;
+    if (!known && old) note_split(old->pos, td->pos, td->name);
     declare(td->name, EntryKind::Template, known ? known : td, 0, loc);
     return true;
 }

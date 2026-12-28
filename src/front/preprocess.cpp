@@ -1886,6 +1886,8 @@ struct Preprocessor {
         String s = spell(a) + spell(b);
         Token t = a;
         t.spelling = 0;
+        auto counted = [](const Token& x) { return (x.kind == Tok::Ident || x.kind == Tok::IntLit) && (x.suffix & SufCounter); };
+        bool counter = counted(a) || counted(b);
         if (ucn_ident(a) || ucn_ident(b) || (!s.empty() && u8(s[0]) >= 0x80)) {
             Vec<Token> toks;
             lex_code(s, t.loc(), lx, toks);
@@ -1908,7 +1910,8 @@ struct Preprocessor {
             else {
                 t.kind = Tok::Ident;
                 t.sym = sym;
-                t.suffix &= u8(~SufPainted);
+                t.suffix &= u8(~SufPainted & ~SufCounter);
+                if (counter) t.suffix |= SufCounter;
             }
         } else if (!s.empty() && (is_digit(s[0]) || (s[0] == '.' && s.size() > 1 && is_digit(s[1]))) && pp_number(s)) {
             t.kind = Tok::PPNumber;

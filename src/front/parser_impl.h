@@ -3083,6 +3083,7 @@ class Parser {
     UnorderedMap<Type*, usize> tu_tag_pos_;
     UnorderedMap<u32, TuTag> tu_prev_tags_;
     usize tu_first_difference(usize a, usize b, bool to_semi = false) const;
+    void note_split(usize a, usize b, u32 name) const;
     struct NameMeaning {
         usize at;
         u32 ns, unit, line;
@@ -3123,14 +3124,30 @@ class Parser {
     UnorderedMap<u64, CNode> c_nodes_;
     Vec<Pair<Var*, Type*>> c_viewed_;
     bool c_unit_ready_ = false;
+    // A member with an `explicit` or an access that depends on the unit.
+    struct ReadingMark {
+        enum What : u8 { Explicit, Access };
+        Func* f;
+        TemplateDef* t;
+        What what;
+        u8 value;
+    };
     struct ExplicitReading {
         u32 unit, read;
-        Vec<Pair<Func*, bool>> fns;
+        Vec<ReadingMark> marks;
     };
+    // The token `at` of the first text is `explicit` in one text only, or an access label that differs.
+    struct ReadingDiff {
+        usize at;
+        ReadingMark::What what;
+        u8 first, second;
+    };
+    bool same_class_text(usize a, usize b, Vec<ReadingDiff>& diffs) const;
     UnorderedMap<StructDef*, Vec<ExplicitReading>> explicit_readings_;
     usize explicit_at_ = SIZE_MAX;
     u32 explicit_epoch_ = 0;
-    void set_explicit(Func* f, bool on);
+    void set_mark(const ReadingMark& m);
+    static bool marked(const ExplicitReading& r, const ReadingMark& m);
     void fresh_memos(TemplateDef* td) {
         if (exchange(td->memo_epoch, explicit_epoch_) == explicit_epoch_) [[likely]]
             return;
@@ -3142,6 +3159,9 @@ class Parser {
     bool unit_classes_ready_ = false;
     bool unit_redefines(u32 key, const StructDef* sd);
     bool c_same_text(usize a, usize b, usize n) const;
+    bool same_string(const String& a, const String& b) const;
+    bool same_but_counter(usize a, usize b) const;
+    bool same_paste(const Token& x, const Token& y) const;
     void c_unit_begin();
     void c_unit_scan();
     void c_unit_match(const Vec<u64>& defined);
@@ -3207,6 +3227,12 @@ class Parser {
     mutable Vec<Pair<u32, usize>> read_pos_;
     mutable usize read_pos_unit_ = 0;
     bool fns_unseen(const Func* chain) const;
+    bool fn_unseen(const Func* f) const;
+    // The friend declaration that declare_func handles is in this class.
+    Type* friend_in_ = nullptr;
+    UnorderedMap<const Func*, Vec<Pair<u32, u32>>> friend_names_;
+    void note_friend_name(Func* f, SrcLoc loc);
+    Type* hidden_class(const Func* f) const;
     bool tmpls_unseen(const TemplateDef* chain) const;
     bool decl_seen(u32 unit, u32 line) const;
     Vec<Pair<u32, u32>> entry_views_;
@@ -3225,7 +3251,10 @@ class Parser {
     bool fn_view_hides(Func* f);
     static const void* ns_view_key(u64 id) { return reinterpret_cast<const void*>(uptr(id) * 2 + 1); }
     mutable Vec<u32> ns_view_seen_;
+    // The names that two namespaces have, or a namespace and an entity of another unit.
     Vec<bool> ns_dup_syms_;
+    void note_ns_twin(u32 sym) { ns_dup_syms_.resize(max<usize>(ns_dup_syms_.size(), sym + 1)), ns_dup_syms_[sym] = true; }
+    bool ns_has_twin(u32 sym) const { return view_filter_ && sym < ns_dup_syms_.size() && ns_dup_syms_[sym]; }
     bool ns_view_hides(u64 id) const;
     void unit_usings_end();
     void unit_header_statics();

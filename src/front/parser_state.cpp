@@ -623,11 +623,15 @@ const Entry* Parser::lookup_in(u32 ns, u32 sym, bool via_using, const NsSeen* se
     need_decl(sym);
     if (sym >= table_.size()) return nullptr;
     const auto& st = table_[sym];
-    const Entry* unnamed = nullptr;
+    const Entry *unnamed = nullptr, *hidden_ns = nullptr;
     for (usize i = st.size(); i-- > 0;) {
         if (st[i].depth != 0 || type_lookup_hides(st[i])) continue;
         if (entry_hides(st[i])) [[unlikely]]
             continue;
+        if (st[i].kind == EntryKind::Namespace && !st[i].rt && ns_has_twin(sym) && ns_view_hides(u64(st[i].value))) [[unlikely]] {
+            if (!hidden_ns && st[i].ns == ns) hidden_ns = &st[i];
+            continue;
+        }
         if (st[i].member
             && (st[i].kind != EntryKind::Type || !static_cast<Type*>(st[i].p)->is_struct()
                 || static_cast<Type*>(st[i].p)->sd->outer))
@@ -640,6 +644,7 @@ const Entry* Parser::lookup_in(u32 ns, u32 sym, bool via_using, const NsSeen* se
         if (!unnamed) unnamed = &st[i];
     }
     if (unnamed) return unnamed;
+    if (hidden_ns) return hidden_ns;
     if (via_using)
         for (usize i = 0; i < nss_[ns].usings.size(); ++i)
             if (nss_[ns].usings[i] != ns && using_visible(nss_[ns].using_pos[i])
@@ -718,7 +723,7 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const
             best_rank = r;
         }
     }
-    if (view_filter_ && !skip && sym < ns_dup_syms_.size() && ns_dup_syms_[sym] && best && best->kind == EntryKind::Namespace
+    if (!skip && ns_has_twin(sym) && best && best->kind == EntryKind::Namespace
         && !best->rt && ns_view_hides(u64(best->value)))
         if (const Entry* other = lookup_ns(st, sym, nullptr, best)) return other;
     return best;
@@ -931,7 +936,7 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         && stack.back().ns == cur_ns_ && !member_shadow
         && (stack.back().kind == EntryKind::EnumConst || stack.back().kind == EntryKind::Var
             || stack.back().kind == EntryKind::Func)
-        && (static_cast<Type*>(p)->is_enum || static_cast<Type*>(p)->is_struct()) && !stack.back().rt)
+        && (static_cast<Type*>(p)->is_enum || static_cast<Type*>(p)->is_struct()) && !stack.back().rt && !entry_hides(stack.back(), true))
         return;
     if (cxx() && kind == EntryKind::Type && !stack.empty() && stack.back().depth == depth() && depth() == 0
         && stack.back().ns == cur_ns_ && stack.back().kind == EntryKind::Template && !stack.back().rt
@@ -960,10 +965,16 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         && stack.back().kind == EntryKind::Var
         && (in_tu_main(loc.line ? loc : peek().loc())
             || (tu_main_lines_ && header_static_again(&stack.back(), loc.line ? loc : peek().loc())));
+    // Another unit can use the name for a namespace that this unit does not see.
+    bool hidden_ns = view_filter_ && cxx() && depth() == 0 && class_body_depth_ == 0 && !in_runtime() && kind != EntryKind::Namespace
+        && any_of(stack, [&](const Entry& x) {
+               return x.kind == EntryKind::Namespace && !x.rt && x.ns == cur_ns_ && ns_view_hides(u64(x.value));
+           });
+    if (hidden_ns) note_ns_twin(sym);
     if (!stack.empty() && stack.back().depth == depth() && kind != EntryKind::Func
         && stack.back().kind != EntryKind::Func && !shadows_runtime && kind != EntryKind::Namespace
         && (depth() > 0 || stack.back().ns == cur_ns_)
-        && !entry_hides(stack.back())
+        && !entry_hides(stack.back()) && !hidden_ns
         && !(
             (kind == EntryKind::Type || kind == EntryKind::Template || kind == EntryKind::EnumConst)
             && stack.back().kind == kind

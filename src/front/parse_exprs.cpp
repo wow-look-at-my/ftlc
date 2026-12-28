@@ -4530,7 +4530,7 @@ Expr* Parser::primary_full() {
     auto hidden_friends = [&](const Entry* x) {
         if (x->kind != EntryKind::Func || !using_std_) return false;
         for (Func* f = static_cast<Func*>(x->p); f; f = f->next_overload)
-            if (!f->hidden_in || !f->hidden_in->is_class()) return false;
+            if (!hidden_class(f) || !hidden_class(f)->is_class()) return false;
         return true;
     };
     auto directive_fn_hidden = [&](const Entry* x) {
