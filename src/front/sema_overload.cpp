@@ -516,6 +516,24 @@ static bool replaces_library(const Type* lib, const Type* own) {
     return lib->base->kind == TypeKind::Void || own->base->kind == TypeKind::Void || kind(lib->base) == kind(own->base);
 }
 
+// A name can have thousands of overloads. The key is in the function, so a mismatch reads no type.
+u32 Parser::signature_key(const Type* fn) {
+    u64 h = fn->params.size() * 2 + fn->variadic;
+    auto mix = [&](u64 v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull, h ^= h >> 32; };
+    for (const Type* p : fn->params) {
+        if (p->kind == TypeKind::Ref) mix(1), p = p->base;
+        for (p = Types::unqual(const_cast<Type*>(p)); p->kind == TypeKind::Ptr && !p->mem_of && !p->nullp; p = Types::unqual(p->base)) mix(2);
+        if (p->is_enum) mix(reinterpret_cast<uptr>(p));
+        else if (p->kind == TypeKind::Struct && !p->is_vector() && !p->is_string()) mix(reinterpret_cast<uptr>(p->sd));
+        else mix(u64(p->kind) + 3);
+    }
+    return u32(h);
+}
+bool Parser::signature_differs(Func* f, u32 key) {
+    if (f->sig_of != f->ty) f->sig_of = f->ty, f->sig_key = signature_key(f->ty);
+    return f->sig_key != key;
+}
+
 Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params) {
     note_overload_decl(name);
     if (!in_runtime() && ty && ty->kind == TypeKind::Func) {
@@ -550,9 +568,14 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
     u8 hidden = ty->base->is_aggregate() ? 1 : 0;
     ParamCv pcv = param_cv(ty, params);
     auto cv_differs = [&](const Func* f) { return f->param_cv.size() == pcv.size() && f->param_cv != pcv; };
-    auto same_redecl_signature = [&](const Func* f) {
+    const bool placeholder = ty->base == auto_ret_ || ty->base == auto_ref_ret_ || ty->base == decltype_auto_ret_;
+    const u32 key = signature_key(ty);
+    auto same_redecl_signature = [&](Func* f) {
+        if (!placeholder && signature_differs(f, key)) {
+            if (verify_memos() && same_signature(f->ty, ty)) [[unlikely]] fatal(loc, "internal: signature_key ({})", Types::signature(f));
+            return false;
+        }
         if (same_signature(f->ty, ty)) return true;
-        bool placeholder = ty->base == auto_ret_ || ty->base == auto_ref_ret_ || ty->base == decltype_auto_ret_;
         if (!placeholder || f->hidden <= hidden || f->ty->params.size() < f->hidden) return false;
         Type t = *f->ty;
         t.params.erase(t.params.begin(), t.params.begin() + (f->hidden - hidden));
@@ -4975,7 +4998,12 @@ bool Parser::has_matching_ne(Func* f, Expr* a, Expr* b, SrcLoc loc) {
                 for (const BaseSpec& bs : c->sd->bases) r = max(r, self(self, bs.ty));
                 return r;
             };
-            return search(search, o) == 1;
+            if (!o->sd->complete) return search(search, o) == 1;
+            Vec<Pair<const StructDef*, bool>>& known = member_ne_[f];
+            if (auto it = find(known, o->sd, &Pair<const StructDef*, bool>::first); it != known.end()) return it->second;
+            bool r = search(search, o) == 1;
+            member_ne_[f].push_back({o->sd, r});
+            return r;
         }
         if (!f->cls)
             if (auto it = deleted_fns_.find(sym_ne); it != deleted_fns_.end())

@@ -820,6 +820,9 @@ struct Func {
     More& more() { return more_.p ? *more_.p : *(more_.p = node_arena().make<More>()); }
     // Per operand of an operator: what the parameter can take. See Parser::operand_fit.
     uptr operand_fit[2] = {};
+    // A hash of the parameters of the type sig_of. See Parser::signature_key.
+    const Type* sig_of = nullptr;
+    u32 sig_key = 0;
     Func* link = nullptr;
     Func* next_overload = nullptr;
     TemplateDef* inst_of = nullptr;

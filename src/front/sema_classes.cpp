@@ -6556,6 +6556,16 @@ bool Parser::implicit_default_ctor_deleted(Type* t) {
 }
 
 bool Parser::default_ctor_deleted(Type* t) {
+    if (!t->sd->complete) return default_ctor_deleted_now(t);
+    if (auto it = default_ctor_deleted_.find(t->sd); it != default_ctor_deleted_.end()) {
+        if (verify_memos() && it->second != default_ctor_deleted_now(t)) [[unlikely]] Ftl::fatal("internal: default_ctor_deleted");
+        return it->second;
+    }
+    bool r = default_ctor_deleted_now(t);
+    if (t->sd->complete) default_ctor_deleted_[t->sd] = r;
+    return r;
+}
+bool Parser::default_ctor_deleted_now(Type* t) {
     StructDef* sd = t->sd;
     if (deleted_default_ctors_.contains(sd) || sd->sm.del(SmCtor)) return true;
     bool own = deleted_ctor_classes_.contains(sd);

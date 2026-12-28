@@ -923,6 +923,13 @@ class Parser {
     void add_sret_param(Type*& fty, Vec<Var*>& params, const Type* shared = nullptr);
     void add_hidden_params(Vec<Var*>& params, Type* self_cls, Type* ret);
     static bool same_signature(Type* a, Type* b) { return same_signature_from(a, 0, b, 0); }
+    // Equal for any two types that same_signature accepts.
+    static u32 signature_key(const Type* fn);
+    static bool signature_differs(Func* f, u32 key);
+    UnorderedMap<const StructDef*, bool> default_ctor_deleted_;
+    bool default_ctor_deleted_now(Type* t);
+    // For a member operator==: the complete classes of left operands, and whether each has the matching operator!=.
+    UnorderedMap<const Func*, Vec<Pair<const StructDef*, bool>>> member_ne_;
     static bool same_signature_from(Type* a, usize ai, Type* b, usize bi);
     void set_defaults(Func* f, Vec<Var*>& params);
     ParamCv param_cv(Type* fty, const Vec<Var*>& params);
