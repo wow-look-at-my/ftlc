@@ -3275,6 +3275,7 @@ class Parser {
     Vec<usize> past_tu_starts_;
     void set_entry_view(Entry& e, u32 sym, SrcLoc loc);
     bool entry_view_hides(u32 view) const;
+    bool home_reads(u32 unit, u32 read) const;
     bool entry_hides(const Entry& x, bool fns = false) const {
         return view_filter_ && !x.rt
             && ((x.kind == EntryKind::Type && view_hides(x.p, false, true)) || (x.view && entry_view_hides(x.view))
