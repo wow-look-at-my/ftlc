@@ -7056,6 +7056,9 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
                 for (const BaseSpec& b : bs[j]->sd->bases)
                     if (!std::ranges::contains(bs, b.ty)) bs.push_back(b.ty);
             }
+            // A member of the class hides a parameter that the definition outside the class names for the class.
+            usize own = f->tmpl_inst && f->inst_of ? f->inst_of->params.size() : 0;
+            if (k < 0 && i >= own && (cls->sd->nested_named(sym) || class_member_named(cls, sym))) continue;
             if (hidden) continue;
             if (!rebind) push_scope(), rebind = true;
             bind_template_param(f->lazy->bindings[i].first, f->lazy->bindings[i].second);

@@ -3,9 +3,7 @@
 #include "h.h"
 
 int main() {
-	Tree<int, Volume<char>, double, 3> a;
-	Tree<int, Volume<short>, double, 3> b;
-	Vec3<double, double, 3> v{};
-	std::vector<double> q;
-	std::printf("%d %d %d %d %d\n", a.find(0, v)[0], b.find(0, v)[0], a.find(0, q)[0], b.find(0, q)[0], a.size());
+	Tree<int, Volume<char>> a;
+	Tree<int, Volume<short>> b;
+	std::printf("%d %d %d %d %d\n", a.find(1), b.find(1), a.find(1L), b.each(char(1)), b.own(1.0));
 }
