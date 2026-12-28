@@ -1343,8 +1343,13 @@ void Parser::member_class_template(Type* cls, TemplateDef* td) {
 // The parameter types of a function template as written, without parameter names and default arguments.
 String Parser::param_spelling(const TemplateDef* td) const {
     usize q = td->pos;
-    while (toks_[q].kind != Tok::Eof && !(toks_[q].kind == Tok::Ident && toks_[q].sym == td->name && toks_[q + 1].kind == Tok::LParen)) ++q;
-    if (toks_[q].kind == Tok::Eof) return {};
+    // The declaration of an operator has no token with the name of the template.
+    for (bool braces = false; !(toks_[q].kind == Tok::Ident && toks_[q].sym == td->name && toks_[q + 1].kind == Tok::LParen); ++q) {
+        Tok k = toks_[q].kind;
+        if (k == Tok::Ident && toks_[q].sym == S_requires) braces = true;
+        else if (k == Tok::LBrace && exchange(braces, false)) q = closer(q);
+        else if (k == Tok::Eof || k == Tok::Semi || k == Tok::LBrace) return {};
+    }
     String s;
     usize from = q + 1, end = closer(from);
     bool dflt = false;

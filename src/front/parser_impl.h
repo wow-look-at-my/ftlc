@@ -317,6 +317,13 @@ struct MethodIndex {
     bool closed = false, own_conversions = false;
     bool all_known = false, all_conversions = false;
     NameSlots statics, enumerators;
+    // The constructors that convert one argument of another type. An instance of a constructor template takes one type of argument.
+    Vec<Func*> ctors;
+    UnorderedMap<u64, Vec<Func*>> ctor_instances;
+    Vec<TemplateDef*> ctor_templates;
+    usize ctors_n = 0, ctors_nt = 0;
+    Func* ctors_last = nullptr;
+    TemplateDef* ctors_last_t = nullptr;
 };
 
 inline bool has_method_named(const StructDef* sd, u32 sym) {
@@ -1188,6 +1195,18 @@ class Parser {
         return ix && ix->covers(sd->methods.vec) ? ix : index_methods(sd);
     }
     MethodIndex* index_methods(StructDef* sd);
+    MethodIndex* index_ctors(StructDef* sd);
+    static u64 arg_type_key(Type* t);
+    // Whether a constructor of a class converts an operand, for the current unit.
+    struct CtorMemo {
+        StructDef* sd;
+        Type* from;
+        bool ok;
+    };
+    UnorderedMap<u64, CtorMemo> ctor_memo_;
+    u64 ctor_memo_key(StructDef* sd, Expr* a);
+    bool ctor_takes(StructDef* sd, Type* from);
+    bool ctor_takes_now(StructDef* sd, Type* from);
     const Vec<Func*>& methods_named(StructDef* sd, u32 name);
     void drop_base_copy_assigns(Type* cls, Vec<Func*>& cands) const;
     const Vec<TemplateDef*>& member_templates_named(StructDef* sd, u32 name);
@@ -1253,6 +1272,13 @@ class Parser {
         const StructDef* target;
     };
     using AccessClasses = SmallVec<StructDef*, 8>;
+    // The last answer of access_classes: one function asks many times in a row.
+    struct AccessClassesMemo {
+        const void* key[7] = {};
+        u32 epoch = 0;
+        AccessClasses classes;
+    } access_classes_memo_;
+    u32 befriend_epoch_ = 1;
     u8 hierarchy_access(StructDef* sd);
     struct AccessMemo {
         const StructDef* sd;
@@ -4076,6 +4102,18 @@ class Parser {
     UnorderedSet<const StructDef*> deleted_default_ctors_;
     UnorderedMap<const StructDef*, Vec<Func*>> deleted_dflt_;
     UnorderedMap<u32, Vec<Func*>> deleted_fns_;
+    struct DeletedIndex {
+        usize n = 0;
+        Func* last = nullptr;
+        Vec<Func*> free;
+        UnorderedMap<const StructDef*, Vec<Func*>> by_class;
+        // The functions of no class by the one enumeration or class that the first parameter takes.
+        UnorderedMap<const void*, Vec<Func*>> by_first;
+    };
+    UnorderedMap<u64, bool> takes_memo_;
+    UnorderedMap<u32, DeletedIndex> deleted_index_;
+    // The deleted functions with this name that are members of the class or of its bases, or of no class.
+    Vec<Func*> deleted_for(u32 sym, const Vec<Func*>& all, Type* cls, const OperandKeys& first);
     Vec<Func*> deleted_sms_;
     UnorderedSet<const Func*> deleted_specs_;
     UnorderedSet<const Func*> kept_specs_;

@@ -1308,7 +1308,7 @@ Expr* Parser::static_callable(Type* cls, u32 name, SrcLoc loc) {
 
 void Parser::add_friend(StructDef* sd, u32 name) {
     Vec<StructDef*>& v = befrienders_[plain_name(name)];
-    if (v.empty() || v.back() != sd) v.push_back(sd);
+    if (v.empty() || v.back() != sd) v.push_back(sd), ++befriend_epoch_;
 }
 
 void Parser::add_friend_class(StructDef* sd, usize from, usize to) {
@@ -1488,14 +1488,33 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
     };
     auto befriended = [&](u32 name, Type* cls = nullptr) {
         auto it = befrienders_.find(plain_name(name));
-        if (it != befrienders_.end())
-            for (StructDef* d : it->second)
-                if (!cls || friend_spec_ok(d, cls)) add(d);
+        if (it == befrienders_.end()) return;
+        // One name can have thousands of friend declarations.
+        usize before = out.size();
+        for (StructDef* d : it->second)
+            if (!std::ranges::contains(out.begin(), out.begin() + before, d) && (!cls || friend_spec_ok(d, cls))) out.push_back(d);
     };
     bool own = !default_arg_fn_;
     Type *cur = cur_class_, *body = body_class_, *fr = friend_class_;
     if (ctx && ctx == trait_fn_) ctx = probe_ctx_.fn, cur = probe_ctx_.cur, body = probe_ctx_.body, fr = probe_ctx_.fr;
     if (ctx && ctx == requires_fn_) ctx = requires_ctx_;
+    const void* key[] = {own ? cur : nullptr, own ? body : nullptr, ctx, own ? fr : nullptr,
+                         ctx ? ctx->friend_of : nullptr, ctx ? ctx->cls : nullptr,
+                         reinterpret_cast<const void*>(ctx ? uptr{ctx->cls ? ctx->method : ctx->name} : 0)};
+    bool fresh = out.empty() && ctx;
+    if (fresh && access_classes_memo_.epoch == befriend_epoch_ && std::ranges::equal(key, access_classes_memo_.key)) {
+        out = access_classes_memo_.classes;
+        return;
+    }
+    struct Keep {
+        AccessClassesMemo* to;
+        const void* const* key;
+        const AccessClasses& from;
+        u32 epoch;
+        ~Keep() {
+            if (to) std::copy(key, key + 7, to->key), to->classes = from, to->epoch = epoch;
+        }
+    } keep{fresh ? &access_classes_memo_ : nullptr, key, out, befriend_epoch_};
     for (Type* c : {own ? cur : nullptr, own ? body : nullptr, ctx ? ctx->cls : nullptr, ctx ? ctx->friend_of : nullptr,
                     own ? fr : nullptr})
         for (; c && c->is_struct() && c->sd; c = c->sd->outer) {

@@ -715,6 +715,8 @@ struct Func {
     Type* first_class = nullptr;
     // Per operand of an operator: the one enumeration or class that the parameter can take. See Parser::operand_fit.
     Type* operand_fit[2] = {};
+    // Bit i: the class of operand_fit[i] has a constructor that can convert an operand.
+    u8 operand_open = 0;
     Func* link = nullptr;
     Func* next_overload = nullptr;
     TemplateDef* inst_of = nullptr;
