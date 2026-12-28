@@ -7747,7 +7747,7 @@ Expr* Parser::qualified_member(Type* cls, SrcLoc loc) {
         }
         Vec<Func*> declared;
         collect_methods(cls, name, declared);
-        if (declared.empty() && name == S_assign && cur_class_ && this_var_ && cur_class_->sd != cls->sd
+        if (declared.empty() && !has_member_template_named(cls, name) && name == S_assign && cur_class_ && this_var_ && cur_class_->sd != cls->sd
             && is_base_of(cls, cur_class_, nullptr)) {
             next();
             Vec<Expr*> args = parse_args();
