@@ -2902,6 +2902,7 @@ struct BatchChild {
     LinkFlags link;
 };
 BatchChild* batch_child = nullptr;
+void catch_crashes(const Vec<const char*>& inputs);
 
 bool defines_malloc(StringView src) {
     for (usize at = 0; (at = src.find("malloc", at)) != StringView::npos; at += 6) {
@@ -2969,8 +2970,9 @@ int batched_link(Options& opt, Vec<Unit>& units, Clock::time_point start) {
     if (const char* e = std::getenv("FTLC_JOBS"); e && *e) at_once = usize(std::clamp(std::atoi(e), 1, 64));
     else at_once = min<usize>(at_once, max(1u, std::thread::hardware_concurrency()));
     u64 peak = 0;
+    const bool every_error = std::getenv("FTLC_BATCH_ALL") != nullptr;
     while (next < batches.size() || running) {
-        if (next < batches.size() && running < at_once && !failed) {
+        if (next < batches.size() && running < at_once && (!failed || every_error)) {
             Batch& b = batches[next++];
             std::fflush(nullptr);
             pid_t pid = Ftl::Run::fork_child();
@@ -2980,6 +2982,8 @@ int batched_link(Options& opt, Vec<Unit>& units, Clock::time_point start) {
                 if (fd >= 0) dup2(fd, 2), ::close(fd);
                 Ftl::set_jobs(1);
                 static BatchChild child;
+                opt.inputs = {strdup(b.name.c_str())};
+                catch_crashes(opt.inputs);
                 child.out = b.out, child.isa = opt.isa, child.opt_level = opt.opt_level, child.link = opt.link;
                 batch_child = &child;
                 parse_setup.partial = true;
@@ -3038,7 +3042,7 @@ int batched_link(Options& opt, Vec<Unit>& units, Clock::time_point start) {
     rmdir(dir_s.c_str());
     if (failed) {
         if (error != "-") fatal("{}", error);
-        return 1;
+        return any_of(batches, [](const Batch& b) { return b.status == 4; }) ? 4 : 1;
     }
     merged = IR::merge_units(files, mo);
     Vec<String>().swap(files);
@@ -3880,7 +3884,7 @@ static void on_crash(int sig) {
     Ftl::diag_drain_held();
     _exit(4);
 }
-static void catch_crashes(const Vec<const char*>& inputs) {
+void catch_crashes(const Vec<const char*>& inputs) {
 #if !defined(__SANITIZE_ADDRESS__)
     String s = "ftlc: internal compiler error (signal ";
     crash_at = s.size();

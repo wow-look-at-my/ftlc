@@ -2530,7 +2530,7 @@ class Lowerer {
     Inst* addr(Expr* e) {
         switch (e->kind) {
             case ExprKind::Var:
-                if (e->var->weak_undef) [[unlikely]]
+                if (e->var->weak_undef && !prog_.unit) [[unlikely]]
                     return iconst(0, ptr_ty);
                 if (e->var->undefined && !names_statics(e->var->ty)) [[unlikely]]
                     refs_.undefined.push_back(e->var);

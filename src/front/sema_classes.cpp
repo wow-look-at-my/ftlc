@@ -7098,7 +7098,9 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
     SrcLoc loc = synthesized ? f->loc : peek().loc();
     usize init_mark = 0;
     bool fn_try_ctor = false;
-    usize live_mark = live_.size(), saved_boundary = exc_boundary_;
+    // A constant evaluation can need this body in the middle of another function. The objects of that function stay out.
+    usize live_mark = live_.size();
+    Override boundary(exc_boundary_, live_mark);
     bool track_members = false;
     Var* sv_dtor_sub = dtor_sub_;
     dtor_sub_ = nullptr;
@@ -7630,10 +7632,7 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
     if (!self_called_.empty() && !synthesized && !f->is_ctor && !in_runtime() && soft_depth == 0) [[unlikely]]
         check_infinite_recursion(f, outer->list().back());
     ctor_live_mark_ = SIZE_MAX;
-    if (track_members) {
-        live_.resize(live_mark);
-        exc_boundary_ = saved_boundary;
-    }
+    if (track_members) live_.resize(live_mark);
     if (f->ty->base == auto_ret_ || f->ty->base == auto_ref_ret_ || f->ty->base == decltype_auto_ret_)
         f->ty->base = void_type;
     if (f->method == S_dtor && !exchange(dtor_members_in_try_, false)) {
