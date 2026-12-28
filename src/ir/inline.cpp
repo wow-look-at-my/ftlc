@@ -371,7 +371,13 @@ class CallLists {
     UnorderedMap<const Function*, Vec<Function*>> extra_;
 };
 
-Vec<Vec<Function*>> call_graph_sccs(Module& m, CallLists& calls, const Vec<u8>* keep = nullptr) {
+// With apart, a component of more than most functions falls into its functions, and apart gets them. Their order is that of
+// the walk: only a call that closes a cycle comes before its callee.
+Vec<Vec<Function*>> call_graph_sccs(
+    Module& m, CallLists& calls, const Vec<u8>* keep = nullptr, Vec<Function*>* apart = nullptr, usize most = 0
+) {
+    Vec<u32> left_at;
+    u32 left = 0;
     Vec<Function*> node(m.funcs.begin(), m.funcs.end());
     Vec<Vec<u32>> succ(node.size());
     constexpr u32 outside = ~u32{0};
@@ -396,6 +402,7 @@ Vec<Vec<Function*>> call_graph_sccs(Module& m, CallLists& calls, const Vec<u8>* 
         index.resize(node.size(), -1);
         low.resize(node.size(), 0);
         on_stack.resize(node.size(), 0);
+        left_at.resize(node.size(), 0);
     };
     grow();
     Vec<u32> stack;
@@ -431,16 +438,21 @@ Vec<Vec<Function*>> call_graph_sccs(Module& m, CallLists& calls, const Vec<u8>* 
                 continue;
             }
             dfs.pop_back();
+            left_at[f] = left++;
             if (!dfs.empty()) low[dfs.back().f] = min(low[dfs.back().f], low[f]);
             if (low[f] == index[f]) {
-                Vec<Function*> scc;
-                u32 x;
-                do {
-                    x = take_back(stack);
-                    on_stack[x] = 0;
-                    scc.push_back(node[x]);
-                } while (x != f);
-                sccs.push_back(std::move(scc));
+                usize from = stack.size();
+                do on_stack[stack[--from]] = 0;
+                while (stack[from] != f);
+                if (apart && stack.size() - from > most) {
+                    std::sort(stack.begin() + from, stack.end(), [&](u32 a, u32 b) { return left_at[a] < left_at[b]; });
+                    for (usize k = from; k < stack.size(); ++k) sccs.push_back({node[stack[k]]}), apart->push_back(node[stack[k]]);
+                } else {
+                    Vec<Function*> scc;
+                    for (usize k = stack.size(); k-- > from;) scc.push_back(node[stack[k]]);
+                    sccs.push_back(std::move(scc));
+                }
+                stack.resize(from);
             }
         }
     }
@@ -1715,7 +1727,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 }
         }
     }
-    auto sccs = call_graph_sccs(m, calls, keep.empty() ? nullptr : &keep);
+    // Members of a very large component get only small callees anyway.
+    Vec<Function*> apart;
+    auto sccs = call_graph_sccs(m, calls, keep.empty() ? nullptr : &keep, by_section ? &apart : nullptr, large_program ? split_scc : 8);
     u32 n = 0;
     for (auto& scc : sccs)
         for (Function* f : scc)
@@ -1757,7 +1771,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (const Function* f : sccs[s]) {
                 part.push_back(u32(section_end.size()));
                 if (u32 p = calls.position(f); p != ~u32{0}) insts += body_size[p];
-                else m.outside = true;
+                else if (f->pages.first) m.outside = true;
             }
             if (insts < section_insts && s + 1 < sccs.size()) continue;
             section_end.push_back(s + 1), insts = 0;
@@ -1859,6 +1873,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         for (u32 g : callee_ids[f0])
             if (g == f0) recursive[g] = 1;
     }
+    for (const Function* f : apart) recursive[id(f)] = 1;
     Vec<u32> level(sccs.size(), 0), scc_of(n + 1, 0);
     u32 levels = 0;
     for (usize s = 0, k = 0; s < sccs.size(); k += sccs[s].size(), ++s) {
