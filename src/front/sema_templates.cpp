@@ -895,8 +895,15 @@ bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, Src
             }))
             return false;
         if (fwd || t->class_fwd) return true;
+        // __COUNTER__ gives each reading of one definition other numbers, and other names that end with a number.
+        auto numbered = [&](const Token& x) {
+            StringView n = interner().name(x.sym);
+            return !n.empty() && n.back() >= '0' && n.back() <= '9';
+        };
         for (usize i = t->pos, j = td->pos, depth = 0;; ++i, ++j) {
-            if (toks_[i].kind == Tok::Eof || !c_same_text(i, j, 1)) return false;
+            const Token &x = toks_[i], &y = toks_[j];
+            if (x.kind == Tok::Eof || x.kind != y.kind) return false;
+            if (x.kind == Tok::Ident && x.sym != y.sym && !(numbered(x) && numbered(y))) return false;
             depth += toks_[i].kind == Tok::LBrace;
             if (toks_[i].kind == Tok::RBrace && --depth == 0) return true;
         }
