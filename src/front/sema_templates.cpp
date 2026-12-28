@@ -929,7 +929,14 @@ bool Parser::other_class_template(const Entry*& e, TemplateDef* td, bool fwd, Sr
             && t->is_alias == td->is_alias && t->ns == td->ns;
     };
     const TemplateDef* old = e && other(*e) ? static_cast<const TemplateDef*>(e->p) : nullptr;
-    if (old && (old->pos >= tu_start_ || same(old))) return false;
+    if (old && (old->pos >= tu_start_ || same(old))) {
+        // A unit can read this declaration and not the earlier one.
+        if (e->view && entry_views_[e->view - 1] != Pair<u32, u32>{u32(tu_count_), read_of_line(loc.line ? loc.line : peek().loc().line)}) {
+            declare(td->name, EntryKind::Template, const_cast<TemplateDef*>(old), 0, loc);
+            e = lookup_in(td->ns, td->name, false);
+        }
+        return false;
+    }
     TemplateDef *known = nullptr, *twin = nullptr;
     for (const Entry& x : table_[td->name])
         if (other(x) && x.p != td) (same(static_cast<const TemplateDef*>(x.p)) ? known : twin) = static_cast<TemplateDef*>(x.p);
