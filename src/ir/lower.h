@@ -5,6 +5,9 @@
 #include "front/ast.h"
 #include "ir/ir.h"
 
+namespace Ftl {
+struct AbsentFacility;
+}
 namespace Ftl::IR {
 
 struct UndefinedUse {
@@ -25,7 +28,16 @@ struct LowerOptions {
     Vec<UndefinedUse>* undefined = nullptr;
 };
 
-[[noreturn]] void report_undefined(Program& prog, const Vec<UndefinedUse>& undefined, const Vec<String>* units);
+// What the report says about one undefined function. It needs nothing of the syntax tree.
+struct UndefinedNote {
+    String sig, best, best_at, user, via;
+    StringView name;
+    const AbsentFacility* absent = nullptr;
+    SrcLoc at{}, use{};
+    bool differs = false, header = false;
+};
+[[nodiscard]] Vec<UndefinedNote> describe_undefined(const Program& prog, const Vec<UndefinedUse>& undefined);
+[[noreturn]] void report_undefined(const Vec<UndefinedNote>& undefined, const Vec<String>* units);
 
 [[nodiscard]] Module lower(Program& prog, const LowerOptions& opts);
 

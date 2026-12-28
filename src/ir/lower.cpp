@@ -597,24 +597,22 @@ class Lowerer {
                 }
         }
     };
-    static void report_one_undefined(DefinedNames& defined, Func* g, Func* user, const Vec<String>* units) {
-        if (diag_error_limit_reached()) return;
-        String sig = Types::signature(g);
-        StringView name = interner().name(g->name);
+    static UndefinedNote describe_undefined(DefinedNames& defined, const Func* g, Func* user, bool suggest) {
+        UndefinedNote r;
+        r.sig = Types::signature(g), r.name = interner().name(g->name), r.at = name_loc(g->loc, g);
         const Expr* use = user && !user->runtime ? use_in(user->body, g) : nullptr;
-        if (use && !use->loc.line) use = nullptr;
-        if (const AbsentFacility* what = g->runtime || !g->cls ? absent_facility(name) : nullptr)
-            fatal_absent(use ? name_loc(use->loc, g) : SrcLoc{}, name, *what,
-                         user && user->runtime ? Types::signature(user).c_str() : nullptr);
-        Func* best = nullptr;
+        if (use && use->loc.line) r.use = name_loc(use->loc, g), r.user = Types::signature(user);
+        if (user && user->runtime) r.via = Types::signature(user);
+        r.absent = g->runtime || !g->cls ? absent_facility(r.name) : nullptr;
+        const Func* best = nullptr;
         auto dist = [&](const Func* f) {
             return std::abs(long(f->ty->params.size()) - long(g->ty->params.size()));
         };
         if (auto it = defined.by_name.find(g->name); it != defined.by_name.end())
-            for (Func* f : it->second)
+            for (const Func* f : it->second)
                 if (f != g && (!best || dist(f) < dist(best))) best = f;
-        if (!best) {
-            Suggester sg(name.data(), name.size());
+        if (!best && suggest) {
+            Suggester sg(r.name.data(), r.name.size());
             for (u32 n : defined.names) {
                 StringView s = interner().name(n);
                 sg.consider(s.data(), s.size());
@@ -627,29 +625,33 @@ class Lowerer {
                     }
         }
         if (best) {
-            String bsig = Types::signature(best);
-            SrcLoc def = best->def_loc.line ? best->def_loc : best->loc;
-            if (bsig == sig)
-                diag_help(
-                    "'{}' is defined at {}, but its parameter types are classes that file defines differently",
-                    bsig, diag_where(def));
-            else diag_help("did you mean '{}' (defined at {})?", bsig, diag_where(def));
+            r.best = Types::signature(best), r.best_at = diag_where(best->def_loc.line ? best->def_loc : best->loc);
+            r.differs = r.best == r.sig;
         }
         String where = diag_where(g->loc);
         StringView file = StringView(where).substr(0, where.rfind(':'));
         file = file.substr(file.rfind('/') + 1);
         usize dot = file.rfind('.');
-        if (!best && !g->runtime && dot != StringView::npos && file.substr(dot + 1).starts_with('h'))
+        r.header = !g->runtime && dot != StringView::npos && file.substr(dot + 1).starts_with('h');
+        return r;
+    }
+    static void report_one_undefined(const UndefinedNote& r, const Vec<String>* units) {
+        if (diag_error_limit_reached()) return;
+        if (r.absent) fatal_absent(r.use, r.name, *r.absent, r.via.empty() ? nullptr : r.via.c_str());
+        if (r.differs)
+            diag_help("'{}' is defined at {}, but its parameter types are classes that file defines differently", r.best, r.best_at);
+        else if (!r.best.empty()) diag_help("did you mean '{}' (defined at {})?", r.best, r.best_at);
+        else if (r.header)
             diag_help("if a library defines it, add the library's sources to the command (FTLC does not link prebuilt "
                       "libraries)");
-        if (use) diag_secondary(name_loc(use->loc, g), 0, "used here, in '{}'", Types::signature(user));
+        if (r.use.line) diag_secondary(r.use, 0, "used here, in '{}'", r.user);
         if (units && !units->empty()) {
             String list;
             for (usize k = 0; k < units->size() && k < 4; ++k) list += (k ? ", " : "") + (*units)[k];
             if (units->size() > 4) list += ", and " + std::to_string(units->size() - 4) + " more";
             diag_note("defined by none of the %zu units linked: %s", units->size(), list.c_str());
         }
-        error(name_loc(g->loc, g), "'{}' is declared but never defined", sig);
+        error(r.at, "'{}' is declared but never defined", r.sig);
     }
 
    private:
@@ -3422,9 +3424,16 @@ class Lowerer {
 
 Module lower(Program& prog, const LowerOptions& opts) { return Lowerer::run(prog, opts); }
 
-void report_undefined(Program& prog, const Vec<UndefinedUse>& undefined, const Vec<String>* units) {
+Vec<UndefinedNote> describe_undefined(const Program& prog, const Vec<UndefinedUse>& undefined) {
+    // A link that misses this many functions misses files, not a letter in a name.
+    constexpr usize suggest_max = 64;
     Lowerer::DefinedNames defined(prog);
-    for (const UndefinedUse& u : undefined) Lowerer::report_one_undefined(defined, u.fn, u.user, units);
+    Vec<UndefinedNote> out;
+    for (const UndefinedUse& u : undefined) out.push_back(Lowerer::describe_undefined(defined, u.fn, u.user, undefined.size() <= suggest_max));
+    return out;
+}
+void report_undefined(const Vec<UndefinedNote>& undefined, const Vec<String>* units) {
+    for (const UndefinedNote& r : undefined) Lowerer::report_one_undefined(r, units);
     diag_finish();
 }
 

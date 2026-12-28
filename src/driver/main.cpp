@@ -3313,7 +3313,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         }
     }
     if (lo.reached) report_unused_functions(prog, reached);
-    if (undefined_uses.empty()) {
+    Vec<IR::UndefinedNote> undefined;
+    if (!undefined_uses.empty()) undefined = IR::describe_undefined(prog, undefined_uses);
+    // Another try of the link looks at the functions again.
+    if (undefined_uses.empty() || dropped_members.empty()) {
         release_ast();
         bool named_later = opt.link.debug || !opt.facts.empty() || (opt.opt_level > 0 && warn_on(Warn::Perf));
         if (!named_later) release_nodes(large);
@@ -3351,9 +3354,12 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             error(SrcLoc{u32(at >> 24), u32(at & 0xffffff)}, "{}", asm_invalid_message(at));
     if (diag_errors()) diag_finish();
     if (!undefined_uses.empty()) {
-        erase_if(undefined_uses, [](const IR::UndefinedUse& u) { return !u.irf->undefined_called; });
+        usize called = 0;
+        for (usize k = 0; k < undefined.size(); ++k)
+            if (undefined_uses[k].irf->undefined_called) undefined_uses[called] = undefined_uses[k], undefined[called++] = undefined[k];
+        undefined_uses.resize(called), undefined.resize(called);
         if (!undefined_uses.empty() && !opt.assembly) {
-            // The report reads the whole program again.
+            // Another try of the link reads the whole program again.
             Cold::watch_heap(true);
             // The link stops here, before the table of the phases.
             if (opt.time_phases) {
@@ -3366,7 +3372,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                 std::fprintf(stderr, "  %.0f MiB at the peak\n", f64(peak_resident_bytes()) / (1 << 20));
             }
             link_again(prog, undefined_uses);
-            IR::report_undefined(prog, undefined_uses, lo.units);
+            IR::report_undefined(undefined, lo.units);
         }
         release_ast();
     }
