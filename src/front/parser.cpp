@@ -1580,7 +1580,11 @@ bool Parser::fn_unseen(const Func* f) const {
     return true;
 }
 void Parser::note_var_view(Var* v, SrcLoc loc) {
-    if (!view_filter_ || !cxx() || in_runtime() || user_extern_c_ || v->header_static) return;
+    if (!view_filter_ || !cxx() || in_runtime() || v->header_static || v->c_linkage) return;
+    if (user_extern_c_) {
+        v->c_linkage = true, v->viewed = false;
+        return;
+    }
     Pair<u32, u32> at{u32(tu_count_), read_of_line(loc.line)};
     Vec<Pair<u32, u32>>& all = var_views_[v];
     if (all.empty() || all.back() != at) all.push_back(at);
@@ -1650,11 +1654,12 @@ bool Parser::fn_view_hides(Func* f) {
         return in_runtime() ? false : unseen_exact(f);
     if (in_runtime()) return false;
     if (view_pos() < tu_start_ || in_instance()) {
-        // The text can be older than the use: neither the unit of the text nor the present one may see the function.
+        // The text can be older than the use. Only an instance also sees what the present unit declares.
         const Vec<Vec<u32>>& all = *parse_setup.unit_reads;
         usize text = unit_at_pos();
         auto sees = [&](Pair<u32, u32> e, usize at) { return e.first == at || at >= all.size() || (e.second && reads_have(all[at], e.second)); };
-        return none_of(tu_view_decls_.find(f)->second, [&](Pair<u32, u32> e) { return sees(e, tu_count_) || sees(e, text); });
+        const bool both = in_instance();
+        return none_of(tu_view_decls_.find(f)->second, [&](Pair<u32, u32> e) { return (both && sees(e, tu_count_)) || sees(e, text); });
     }
     Vec<Pair<u32, u32>>& v = tu_view_decls_.find(f)->second;
     if (v.back().first == tu_count_) return false;

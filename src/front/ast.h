@@ -481,6 +481,8 @@ struct Var {
     bool spec_def : 1 = false;
     bool unused_cand : 1 = false;
     bool viewed : 1 = false;
+    // A declaration with C linkage: every unit sees the variable.
+    bool c_linkage : 1 = false;
     SrcLoc loc;
     Type* ty;
     struct Func* cleanup = nullptr;
