@@ -2049,6 +2049,12 @@ bool Parser::build_fn_dispatchers() {
                 body->list().push_back(r);
                 continue;
             }
+            // A function of a C unit: only in C terms is its signature the same.
+            if (!merged.empty() && (!f->cls || f->is_static) && scalar_signature(f->ty) && scalar_signature(info.fty)
+                && vt_key(visible_func_type(f)) != sk) {
+                finish(fitted(f, make_args()), func_ids_[f]);
+                continue;
+            }
             Vec<Expr*> a = make_args();
             finish(call_func(f, std::move(a), loc), func_ids_[f]);
         }
