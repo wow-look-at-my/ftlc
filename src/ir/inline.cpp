@@ -1920,6 +1920,14 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         }
         return entry;
     };
+    // A copy of a cut dispatcher can hold a call of a function that a thread changes now, or later.
+    Vec<u32> part_of(by_section ? sccs.size() : 0);
+    for (usize s = 0, part = 0; s < part_of.size(); ++s) part += s == section_end[part], part_of[s] = u32(part);
+    auto done_before = [&](const Function* g, usize s) {
+        if (!by_section || id(g) >= n) return true;
+        u32 t = scc_of[id(g)];
+        return t == s || Pair<u32, u32>{part_of[t], level[t]} < Pair<u32, u32>{part_of[s], level[s]};
+    };
     auto process = [&](usize s, TaskQueue& helpers) {
         const Vec<Function*>& scc = sccs[s];
         if (!vector_only)
@@ -2442,7 +2450,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 changed = true;
                 if (!vector_only && sites(g) == 0 && !recursive[gi])
                     for (const Inst* i : insts_of(*g))
-                        if (i->op == Op::Call && inlining_edge(i) && size_of[id(i->callee)] > single_site_limit)
+                        if (i->op == Op::Call && inlining_edge(i) && done_before(i->callee, s) && size_of[id(i->callee)] > single_site_limit)
                             scc_dead.push_back(u32(id(i->callee)));
                 for (usize bi = before; bi + 1 < f->blocks.size(); ++bi) {
                     Block* nb = f->blocks[bi];
@@ -2456,6 +2464,10 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                                                        [](const Inst* o) { return o && (o->is_const() || o->op == Op::FConst); })) {
                                 i->late = true, late_calls.store(true, std::memory_order_relaxed);
                                 f->late_size += size_of[id(i->callee)];
+                                continue;
+                            }
+                            if (!done_before(i->callee, s)) {
+                                ++delta[u32(id(i->callee))];
                                 continue;
                             }
                             if (cold_site) cold_clones.insert(i);
