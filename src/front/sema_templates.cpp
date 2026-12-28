@@ -887,6 +887,47 @@ bool Parser::member_var_template_def(TemplateDef* td) {
     return var_template_body(old, j);
 }
 
+// Two units can define class templates of one name with different texts. Each unit then sees its own.
+bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, SrcLoc loc) {
+    auto same = [&](const TemplateDef* t) {
+        if (!std::ranges::equal(t->params, td->params, [](const TParamDef& a, const TParamDef& b) {
+                return a.is_type == b.is_type && a.is_pack == b.is_pack && a.is_template == b.is_template;
+            }))
+            return false;
+        if (fwd || t->class_fwd) return true;
+        for (usize i = t->pos, j = td->pos, depth = 0;; ++i, ++j) {
+            if (toks_[i].kind == Tok::Eof || !c_same_text(i, j, 1)) return false;
+            depth += toks_[i].kind == Tok::LBrace;
+            if (toks_[i].kind == Tok::RBrace && --depth == 0) return true;
+        }
+    };
+    auto other = [&](const Entry& x) {
+        const auto* t = static_cast<const TemplateDef*>(x.p);
+        return x.kind == EntryKind::Template && x.depth == 0 && !x.rt && !x.member && t->is_class && !t->is_alias && t->ns == td->ns;
+    };
+    bool seen = e && other(*e);
+    const TemplateDef* old = seen ? static_cast<const TemplateDef*>(e->p) : nullptr;
+    if (!several_templates_.contains(td->name)) {
+        if (!old || old->pos >= tu_start_ || same(old)) return false;
+        several_templates_.insert(td->name);
+        for (Entry& x : table_[td->name]) {
+            if (!other(x) || x.view) continue;
+            usize at = static_cast<const TemplateDef*>(x.p)->pos;
+            u32 unit = u32(std::ranges::upper_bound(past_tu_starts_, at) - past_tu_starts_.begin()) - 1;
+            entry_views_.push_back({unit, read_of_line(toks_[at].loc().line)});
+            x.view = u32(entry_views_.size());
+        }
+    } else if (old && (old->pos >= tu_start_ || same(old))) {
+        return false;
+    }
+    TemplateDef* known = nullptr;
+    for (const Entry& x : table_[td->name])
+        if (other(x) && x.p != td && same(static_cast<const TemplateDef*>(x.p))) known = static_cast<TemplateDef*>(x.p);
+    if (!known) td->class_fwd = fwd;
+    declare(td->name, EntryKind::Template, known ? known : td, 0, loc);
+    return true;
+}
+
 void Parser::define_forward_template(TemplateDef* old, Vec<TParamDef> params, usize pos) {
     old->pos = pos;
     inherit_template_defaults(params, old->params);
@@ -2419,6 +2460,9 @@ void Parser::template_decl(TemplateDef* pre) {
         expect(Tok::Semi);
         if (class_qual_ns_ >= 0) td->ns = u32(class_qual_ns_);
         const Entry* e = class_qual_ns_ >= 0 ? lookup_in(td->ns, td->name) : lookup(td->name);
+        if (view_filter_ && depth() == 0 && class_body_depth_ == 0 && !in_runtime() && class_qual_ns_ < 0
+            && other_class_template(e, td, fwd, loc))
+            return;
         if (e && e->kind == EntryKind::Template && static_cast<TemplateDef*>(e->p)->is_class
             && static_cast<TemplateDef*>(e->p)->ns == td->ns
             && (static_cast<TemplateDef*>(e->p)->runtime == td->runtime

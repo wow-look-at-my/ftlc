@@ -3448,7 +3448,7 @@ struct Preprocessor {
             && it->body[0].kind == Tok::Ident && it->body[0].sym == builtin_syms[BAssert])
             it = nullptr, builtin_assert = true;
         if (builtin_assert && !open_reads.empty()) [[unlikely]]
-            note_dep(sym_ndebug, macros.contains(sym_ndebug) ? "\x02" : "\x01");
+            note_dep(sym_ndebug, macros.contains(sym_ndebug) ? Defined : Undefined);
         if (!it && t.sym == sym_line) {
             Token l = t;
             l.kind = Tok::IntLit;
@@ -3469,7 +3469,7 @@ struct Preprocessor {
                                               : include_level(use_line(t));
                 if (t.sym == builtin_syms[BCounter] && !open_reads.empty() && !replaying) {
                     read_log.push_back({0, 0, 4, {}});
-                    if (share) note_dep(t.sym, {});
+                    if (share) note_dep(t.sym, NoValue);
                 }
                 dst->push_back(c);
                 return true;
@@ -4196,21 +4196,49 @@ struct Preprocessor {
         }
         --replaying;
     }
+    // A dependency holds the number of its value: thousands of reads depend on the same few macros.
+    enum ValueId : u32 { NoValue, Undefined, Defined, GuardedDefine, SetInRead, ByteOrder };
     struct Dep {
         u32 sym;
         u32 via;
-        String value;
+        u32 value;
     };
     struct FileRead {
         Vec<u32> ctx;
-        Vec<Dep> deps;
         u32 n;
     };
+    UnorderedMap<String, u32> value_ids{{"", NoValue}, {"\x01", Undefined}, {"\x02", Defined}, {"\x03", GuardedDefine}, {"\x04", SetInRead}, {"\x05", ByteOrder}};
+    // For a value that counts only when an earlier read gave it: the number of the plain value.
+    Vec<u32> conditional_of = Vec<u32>(6, 0);
+    Vec<u32> serial_values;
+    u32 value_id(const String& v) {
+        auto [it, fresh] = value_ids.try_emplace(v, u32(conditional_of.size()));
+        if (fresh) conditional_of.push_back(0);
+        return it->second;
+    }
+    u32 conditional(u32 value) {
+        u32 id = value_id("\x06" + std::to_string(value));
+        conditional_of[id] = value;
+        return id;
+    }
+    u32 value_of(u32 sym) {
+        const Macro* m = macros.find(sym);
+        static const u32 orders[] = {interner().intern("BYTE_ORDER"), interner().intern("LITTLE_ENDIAN"),
+                                     interner().intern("BIG_ENDIAN"), interner().intern("PDP_ENDIAN")};
+        if (!m) return std::ranges::contains(orders, sym) && limit(sym) ? ByteOrder : Undefined;
+        return macro_value_id(*m);
+    }
+    u32 macro_value_id(const Macro& m) {
+        if (!m.serial) return value_id(macro_value(m));
+        if (m.serial >= serial_values.size()) serial_values.resize(m.serial + 1 + m.serial / 2, 0);
+        if (!serial_values[m.serial]) serial_values[m.serial] = value_id(macro_value(m));
+        return serial_values[m.serial];
+    }
     struct OpenRead {
         UnorderedSet<u32> defined;
         UnorderedSet<u32> expanded, included;
         Vec<Dep> deps;
-        UnorderedMap<u64, Vec<String>> dep_keys;
+        UnorderedMap<u64, Vec<u32>> dep_keys;
         usize frame, cond;
         Vec<u32> ctx;
         i64 counter;
@@ -4240,7 +4268,7 @@ struct Preprocessor {
     UnorderedMap<u32, Vec<u32>> read_nested, reads_inside;
     Vec<u32> read_guard_sym{0};
     struct Use {
-        String value;
+        u32 value;
         u32 sym;
         u32 serial;
     };
@@ -4254,22 +4282,14 @@ struct Preprocessor {
     Vec<u8> pragma_once;
     Vec<u32> ns_open;
     usize ns_scanned = 0, ns_from = 0;
-    String macro_value(const Macro* m) const {
-        if (!m) return "\x01";
-        String v = m->function_like ? "(" : "";
-        for (u32 p : m->params) v += interner().name(p), v += ',';
-        if (m->variadic) v += "...";
-        if (m->function_like) v += ')';
-        for (const Token& t : m->body)
+    String macro_value(const Macro& m) const {
+        String v = m.function_like ? "(" : "";
+        for (u32 p : m.params) v += interner().name(p), v += ',';
+        if (m.variadic) v += "...";
+        if (m.function_like) v += ')';
+        for (const Token& t : m.body)
             v += t.space ? " " : "", v += t.kind == Tok::StrLit ? '"' + lx.strings[t.str] + '"' + std::to_string(t.suffix) : spell(t);
         return v;
-    }
-    String value_of(u32 sym) const {
-        const Macro* m = macros.find(sym);
-        static const u32 orders[] = {interner().intern("BYTE_ORDER"), interner().intern("LITTLE_ENDIAN"),
-                                     interner().intern("BIG_ENDIAN"), interner().intern("PDP_ENDIAN")};
-        if (!m && std::ranges::contains(orders, sym) && limit(sym)) return "\x05";
-        return macro_value(m);
     }
     void note_define(u32 sym) {
         if (open_reads.empty()) return;
@@ -4283,12 +4303,13 @@ struct Preprocessor {
         for (const Frame& f : frames) g += guarded(f.file);
         return open_ifs.size() - min(g, open_ifs.size());
     }
-    void note_dep(u32 sym, const String& value, u32 via = 0, bool earlier = false) {
+    void note_dep(u32 sym, u32 value, u32 via = 0, bool earlier = false) {
         u32 d = sym < def_read.size() ? def_read[sym] : 0;
-        if (earlier && (value == "\x03" ? is_defined(sym) : value != "\x02" && !value.starts_with('\x06') && value_of(sym) != value)) d = 0;
-        if (u32 m = d & ~text_bit; m && !via && m != open_reads.back().n && value != "\x01" && value != "\x03")
+        bool cond_value = conditional_of[value] != 0;
+        if (earlier && (value == GuardedDefine ? is_defined(sym) : value != Defined && !cond_value && value_of(sym) != value)) d = 0;
+        if (u32 m = d & ~text_bit; m && !via && m != open_reads.back().n && value != Undefined && value != GuardedDefine)
             if (auto [at, fresh] = used_at.try_emplace(u64{m} << 32 | sym, 0); fresh || used_from[m][at->second].value != value)
-                at->second = u32(used_from[m].size()), used_from[m].push_back({String(value), sym, serial_of(sym)});
+                at->second = u32(used_from[m].size()), used_from[m].push_back({value, sym, serial_of(sym)});
         auto own = [&](const OpenRead& r) {
             u32 seen = 0;
             for (u32 a = d & ~text_bit; a; a = read_parent[a])
@@ -4303,10 +4324,10 @@ struct Preprocessor {
             OpenRead& r = open_reads[k];
             u32 o = r.defined.contains(sym) ? ~0u : own(r);
             if (o == ~0u) return;
-            bool cond = o && !via && !value.starts_with('\x06');
+            bool cond = o && !via && !cond_value;
             u32 w = cond ? o : via;
-            Vec<String>& noted = r.dep_keys[u64{sym} << 32 | w];
-            String v = sym == builtin_syms[BCounter] ? std::to_string(r.counter) : cond ? "\x06" + value : value;
+            Vec<u32>& noted = r.dep_keys[u64{sym} << 32 | w];
+            u32 v = sym == builtin_syms[BCounter] ? value_id(std::to_string(r.counter)) : cond ? conditional(value) : value;
             if (std::ranges::contains(noted, v)) return;
             noted.push_back(v), r.deps.push_back({sym, w, v});
             if (!via) via = r.n;
@@ -4314,12 +4335,12 @@ struct Preprocessor {
     }
     void note_tests(usize j, bool def_only, bool ifndef = false) {
         static const u32 s_define = interner().intern("define"), s_endif = interner().intern("endif");
-        if (ifndef && in[j].kind == Tok::Ident && value_of(in[j].sym) == "\x01" && in[j + 1].kind == Tok::Hash
+        if (ifndef && in[j].kind == Tok::Ident && value_of(in[j].sym) == Undefined && in[j + 1].kind == Tok::Hash
             && in[j + 1].line_start && name_sym(in[j + 2]) == s_define && in[j + 3].kind == Tok::Ident
             && in[j + 3].sym == in[j].sym && in[j + 4].kind != Tok::LParen) {
             usize k = j + 4;
             while (in[k].kind != Tok::Eof && !in[k].line_start) ++k;
-            if (in[k].kind == Tok::Hash && name_sym(in[k + 1]) == s_endif) return note_dep(in[j].sym, "\x03");
+            if (in[k].kind == Tok::Hash && name_sym(in[k + 1]) == s_endif) return note_dep(in[j].sym, GuardedDefine);
         }
         bool after_defined = false;
         for (; in[j].kind != Tok::Eof && !in[j].line_start; ++j) {
@@ -4328,26 +4349,26 @@ struct Preprocessor {
                 after_defined = true;
                 continue;
             }
-            String v = value_of(in[j].sym);
-            note_dep(in[j].sym, (def_only || after_defined) && v != "\x01" ? String("\x02") : v);
+            u32 v = value_of(in[j].sym);
+            note_dep(in[j].sym, (def_only || after_defined) && v != Undefined ? u32(Defined) : v);
             after_defined = false;
         }
     }
     // Reads share their nested reads, so the search enters each of them once.
-    String first_value(u32 n, u32 sym) const {
+    u32 first_value(u32 n, u32 sym) {
         UnorderedSet<u32> seen;
         return first_value(n, sym, seen);
     }
-    String first_value(u32 n, u32 sym, UnorderedSet<u32>& seen) const {
-        if (!seen.insert(n).second) return "\x04";
+    u32 first_value(u32 n, u32 sym, UnorderedSet<u32>& seen) {
+        if (!seen.insert(n).second) return SetInRead;
         auto it = reads.find(n);
         for (u32 k = it == reads.end() ? 0 : it->second.first; it != reads.end() && k < it->second.second; ++k)
             if (const UnitChange& c = read_log[k]; c.kind == 2) {
-                if (String v = first_value(c.read, sym, seen); v != "\x04") return v;
+                if (u32 v = first_value(c.read, sym, seen); v != SetInRead) return v;
             } else if (c.kind < 2 && c.sym == sym) {
-                return c.kind ? macro_value(&c.m) : "\x01";
+                return c.kind ? macro_value_id(c.m) : u32(Undefined);
             }
-        return "\x04";
+        return SetInRead;
     }
     bool branch_guarded(u32 id) const { return id < read_guards.size() && read_guards[id].sym && !read_guards[id].plain; }
     bool nested_hold(u32 n) {
@@ -4357,7 +4378,7 @@ struct Preprocessor {
             if (!has_read(m, read_guard_sym[m])) continue;
             for (const Use& u : used_from.find(m)->second) {
                 if (u.sym < def_read.size() && (def_read[u.sym] & ~text_bit) == m) continue;
-                if (u.value == "\x02") {
+                if (u.value == Defined) {
                     if (!is_defined(u.sym)) return false;
                     continue;
                 }
@@ -4374,14 +4395,18 @@ struct Preprocessor {
         const Macro* m = macros.find(sym);
         return m ? m->serial : 0;
     }
-    bool deps_hold(const Vec<Dep>& deps, u32 n) const {
+    bool deps_hold(u32 n) {
+        auto it = read_deps.find(n);
+        return it == read_deps.end() || deps_hold(it->second, n);
+    }
+    bool deps_hold(const Vec<Dep>& deps, u32 n) {
         return std::ranges::all_of(deps, [&](const Dep& d) {
-            bool cond = d.value.starts_with('\x06'), has = d.via && unit_read_of.contains(read_file[d.via]);
+            bool cond = conditional_of[d.value] != 0, has = d.via && unit_read_of.contains(read_file[d.via]);
             if (cond ? !has : has && !branch_guarded(read_file[d.via])) return true;
-            String v = d.sym == builtin_syms[BCounter] ? std::to_string(next_counter) : value_of(d.sym);
-            StringView want = StringView(d.value).substr(cond);
-            if (want == "\x03") return v == "\x01" || v == first_value(n, d.sym);
-            return v == want || (want == "\x02" && v != "\x01");
+            u32 v = d.sym == builtin_syms[BCounter] ? value_id(std::to_string(next_counter)) : value_of(d.sym);
+            u32 want = cond ? conditional_of[d.value] : d.value;
+            if (want == GuardedDefine) return v == Undefined || v == first_value(n, d.sym);
+            return v == want || (want == Defined && v != Undefined);
         });
     }
     bool has_pragma_once(u32 file) {
@@ -4865,7 +4890,7 @@ struct Preprocessor {
         if (!skip && (g || po || bg))
             if (auto it = file_reads.find(id); it != file_reads.end())
                 for (const FileRead& r : it->second)
-                    if (r.ctx == include_ctx && deps_hold(r.deps, r.n) && nested_hold(r.n) && plain_hold(r.n)
+                    if (r.ctx == include_ctx && deps_hold(r.n) && nested_hold(r.n) && plain_hold(r.n)
                         && types_hold(r.n)) {
                         same = r.n;
                         break;
@@ -4941,7 +4966,7 @@ struct Preprocessor {
             for (u32 f : r.statics) {
                 auto c = unit_read_of.find(program_files->id[f]);
                 auto x = c == unit_read_of.end() ? own_ctx.end() : own_ctx.find(c->second);
-                r.kept = r.kept && x != own_ctx.end() && x->second == r.ctx && deps_hold(read_deps[c->second], c->second) && nested_hold(c->second)
+                r.kept = r.kept && x != own_ctx.end() && x->second == r.ctx && deps_hold(c->second) && nested_hold(c->second)
                     && plain_hold(c->second);
             }
         }
@@ -4953,7 +4978,7 @@ struct Preprocessor {
             statics_in[r.n] = std::move(r.statics);
         }
         read_kept[r.n] = r.kept;
-        read_deps[r.n] = r.deps;
+        read_deps[r.n] = std::move(r.deps);
         Vec<u32> inside;
         if (auto it = reads_inside.find(r.n); it != reads_inside.end())
             for (u32 c : it->second) {
@@ -4964,7 +4989,7 @@ struct Preprocessor {
         inside.erase(std::unique(inside.begin(), inside.end()), inside.end());
         if (!inside.empty()) used_inside[r.n] = std::move(inside);
         Vec<FileRead>& fr = file_reads[read_file[r.n]];
-        if (fr.size() < 32 && r.kept && !r.own) fr.push_back({std::move(r.ctx), std::move(r.deps), r.n});
+        if (fr.size() < 32 && r.kept && !r.own) fr.push_back({std::move(r.ctx), r.n});
     }
     bool sharing() const { return share && (!unit_langs || (*unit_langs)[unit]); }
     void end_sharing() {

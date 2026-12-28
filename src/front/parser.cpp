@@ -1660,7 +1660,8 @@ void Parser::set_entry_view(Entry& e, u32 sym, SrcLoc loc) {
     bool own_name = e.kind == EntryKind::Type && static_cast<Type*>(e.p)->is_class()
         && class_head_name(static_cast<Type*>(e.p), sym) && !in_header_unnamed();
     if (!cxx() || in_runtime() || in_user_std_ || e.member || own_name || in_tu_main(loc)
-        || (e.kind != EntryKind::Type && e.kind != EntryKind::EnumConst))
+        || (e.kind != EntryKind::Type && e.kind != EntryKind::EnumConst
+            && !(e.kind == EntryKind::Template && several_templates_.contains(sym))))
         return;
     Pair<u32, u32> v{u32(tu_count_), read_of_line(loc.line)};
     if (entry_views_.empty() || entry_views_.back() != v) entry_views_.push_back(v);
