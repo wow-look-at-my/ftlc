@@ -2457,6 +2457,10 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     if (!vector_only && any_of(nb->insts, noreturn_call)) noreturn_blocks.insert(nb);
                     for (Inst* i : nb->insts)
                         if (i->op == Op::Call && inlining_edge(i, f)) {
+                            if (!done_before(i->callee, s)) {
+                                ++delta[u32(id(i->callee))];
+                                continue;
+                            }
                             if (g->late_size && !f->is_runtime && !vector_only && !m.optimize_size
                                 && i->callee->is_runtime
                                 && (i->callee->attrs & FnAttr::Const)
@@ -2464,10 +2468,6 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                                                        [](const Inst* o) { return o && (o->is_const() || o->op == Op::FConst); })) {
                                 i->late = true, late_calls.store(true, std::memory_order_relaxed);
                                 f->late_size += size_of[id(i->callee)];
-                                continue;
-                            }
-                            if (!done_before(i->callee, s)) {
-                                ++delta[u32(id(i->callee))];
                                 continue;
                             }
                             if (cold_site) cold_clones.insert(i);
