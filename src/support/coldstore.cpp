@@ -99,6 +99,7 @@ void unpack(const u8* in, uptr at, u64* words) {
 #include <sched.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 #if defined(__FTLC__)
@@ -206,12 +207,15 @@ struct Store {
     std::atomic<usize> chunks{0};
     std::atomic<i64> open_bytes{0}, stored{0}, packed{0};
     std::atomic<u64> restores{0}, faults{0};
-    i64 budget = 0;
+    // The store keeps the resident memory of the process below the limit. The budget is its share for open blocks.
+    i64 limit = 0;
+    std::atomic<i64> budget{0};
+    int statm = -1;
     usize hand = 0;
     int mem = -1;
     bool started = false, off = false, heap = false;
     std::atomic<bool> paused{false};
-    u32 since_scan = 0;
+    u32 since_scan = ~0u >> 1;
     SpinLock adding, evicting;
     Pool pools[2];
     Pool& pool(const Chunk& c) { return pools[usize(c.phase)]; }
@@ -226,10 +230,22 @@ Store& store() {
     return s;
 }
 
-i64 memory_budget() {
+i64 memory_limit() {
     if (const char* e = std::getenv("FTLC_COLD_MB"); e && *e) return i64(std::strtoll(e, nullptr, 10)) << 20;
     i64 pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
-    return max<i64>(pages > 0 && size > 0 ? pages * size / 8 : 0, i64{512} << 20);
+    return max<i64>(pages > 0 && size > 0 ? pages * size / 16 * 11 : 0, i64{1} << 30);
+}
+// Reads the resident memory and sets the budget from it. Returns false below the limit.
+bool measure() {
+    Store& s = store();
+    char text[128];
+    long n = pread(s.statm, text, sizeof text, 0), at = 0;
+    while (at < n && text[at] != ' ') ++at;
+    i64 pages = 0;
+    for (++at; at < n && text[at] >= '0' && text[at] <= '9'; ++at) pages = pages * 10 + (text[at] - '0');
+    i64 room = s.limit - pages * i64(sysconf(_SC_PAGESIZE));
+    s.budget = max(s.open_bytes + room, s.limit / 16);
+    return n > 0 && room < 0;
 }
 
 usize table_slot(uptr base) { return usize((base >> 21) * 0x9E3779B97F4A7C15ull >> 46) & (2 * max_chunks - 1); }
@@ -360,6 +376,7 @@ bool restore(uptr addr) {
             c->used = ++s.faults;
         }
     }
+    if (was_stored && s.restores % 16 == 0) measure();
     if (was_stored && s.open_bytes > s.budget) evict(s.budget, 4);
     return true;
 }
@@ -391,6 +408,8 @@ bool start() {
         ::close(s.mem);
         return false;
     }
+    // A huge page keeps its memory while any part of it is open.
+    prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
     struct sigaction sa{};
     sa.sa_sigaction = on_fault;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
@@ -454,12 +473,13 @@ void add(void* chunk, Phase phase) {
         if (!s.table) {
             s.table = static_cast<std::atomic<Chunk*>*>(map_pages(2 * max_chunks * sizeof(void*)));
             s.ring = static_cast<Chunk**>(map_pages(max_chunks * sizeof(void*)));
-            s.budget = memory_budget();
+            s.limit = memory_limit();
+            s.statm = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
         }
         u8 state[chunk_blocks] = {};
         if (!enroll(base, phase, state)) return;
         if (s.started && s.heap && ++s.since_scan >= 32) s.since_scan = 0, scan_heap();
-        if (s.open_bytes <= s.budget) return;
+        if (!measure()) return;
         if (!s.started) {
             s.started = true;
             if (!start()) {
@@ -468,7 +488,7 @@ void add(void* chunk, Phase phase) {
             }
         }
     }
-    evict(s.budget - s.budget / 8, SIZE_MAX);
+    evict(s.budget - s.limit / 64, SIZE_MAX);
 }
 
 void remove(void* chunk) {

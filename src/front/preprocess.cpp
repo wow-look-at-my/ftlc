@@ -4234,9 +4234,11 @@ struct Preprocessor {
         Vec<u8> braces;
         u32 name = 0, ended = 0, last = 0;
         bool is_static = false, is_const = false, call = false, ns = false, in_static = false, first = true, init = false;
-        bool ns_last = false, tmpl = false, wrapped = false;
+        bool ns_last = false, tmpl = false, wrapped = false, sure = false;
+        // `static T x(a);` can be an object. The start of a parameter list decides: () or ... or a type.
+        enum Params : u8 { Unknown, Start, TypeName, Sure } params = Unknown;
         void fresh() {
-            is_const = call = ns = init = tmpl = wrapped = false, parens = 0, name = 0, first = true;
+            is_const = call = ns = init = tmpl = wrapped = false, parens = 0, name = 0, first = true, params = Unknown;
             is_static = unnamed && !inside;
         }
         Found next(const Token& tok) {
@@ -4244,6 +4246,13 @@ struct Preprocessor {
             bool opens_unnamed = exchange(ns_last, t == Tok::KwNamespace) && t == Tok::LBrace && !inside;
             u32 before = exchange(last, t == Tok::Ident ? tok.sym : 0);
             if (t == Tok::Semi && first) return Nothing;
+            if (params == TypeName) params = t == Tok::LParen || t == Tok::LBrace ? Unknown : Sure;
+            else if (params == Start)
+                params = t == Tok::RParen || t == Tok::Ellipsis || t == Tok::KwConst || t == Tok::KwStruct || t == Tok::KwClass
+                        || t == Tok::KwEnum || t == Tok::KwTypename ? Sure
+                    : t == Tok::KwInt || t == Tok::KwLong || t == Tok::KwShort || t == Tok::KwChar || t == Tok::KwBool
+                        || t == Tok::KwVoid || t == Tok::KwUnsigned || t == Tok::KwSigned || t == Tok::KwDouble
+                        || t == Tok::KwFloat ? TypeName : Unknown;
             if (t == Tok::KwNamespace || (t == Tok::KwExtern && first)) ns = true;
             else if (t == Tok::KwStatic) is_static = true;
             else if (t == Tok::KwTemplate) tmpl |= first;
@@ -4253,7 +4262,7 @@ struct Preprocessor {
             else if (t == Tok::LParen) {
                 // `static char (&f(int))[2];`: the name is inside the first parentheses.
                 if (parens == 0 && !before) wrapped = true;
-                if (before && (parens == 0 || (parens == 1 && wrapped && !name))) name = before;
+                if (before && (parens == 0 || (parens == 1 && wrapped && !name))) name = before, params = Start;
                 ++parens, call = true;
             }
             else if (t == Tok::RParen && parens) --parens;
@@ -4261,7 +4270,7 @@ struct Preprocessor {
             if (t == Tok::Assign && parens == 0) init = true;
             bool ends = t == Tok::Semi || (parens == 0 && (t == Tok::Assign || t == Tok::LBrace));
             Found found = Nothing;
-            if (ends) ended = name;
+            if (ends) ended = name, sure = params == Sure;
             if (ends && is_static && !(call && tmpl) && (!inside || in_static)) {
                 if (call && t == Tok::LBrace) found = inside ? Nothing : Definition;
                 else if (call && !inside && !init) found = Prototype;
@@ -4324,7 +4333,7 @@ struct Preprocessor {
             StaticScan::Found f = statics.next((*dst)[statics.at]);
             if (f == StaticScan::Object) found = true;
             else if (f == StaticScan::Prototype) {
-                if (!lone_prototype(statics.ended)) static_prototypes.push_back({statics.ended, ++static_prototype_count});
+                if (!statics.sure || !lone_prototype(statics.ended)) static_prototypes.push_back({statics.ended, ++static_prototype_count});
             }
             else if (f == StaticScan::Definition && !static_prototypes.empty()) 
                 erase_if(static_prototypes, [&](const Pair<u32, u32>& p) { return p.first == statics.ended; });

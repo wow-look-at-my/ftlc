@@ -6,7 +6,7 @@
 // lately, and it gives their pages back to the system. An access to such a block faults, and the fault handler restores
 // the block at the same address. So the store changes no pointer and no result.
 //
-// A program below the budget never starts it. The budget is an eighth of the machine's memory; FTLC_COLD_MB sets it.
+// A process below its memory limit never starts it. The limit is 11/16 of the machine's memory; FTLC_COLD_MB sets it.
 namespace Ftl::Cold {
 
 // Memory of one phase goes away at the end of the phase, and then its packed form does too.
