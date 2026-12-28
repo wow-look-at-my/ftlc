@@ -6986,6 +6986,9 @@ Func* Parser::global_init_func() {
 void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
     bool was_ref = g->referenced;
     usize n_objs = static_objs_.size();
+    if (partial_)
+        if (auto it = unit_var_names_.find(g); it != unit_var_names_.end() && it->second.bind == UnitBind::Tentative)
+            it->second.bind = lazy ? UnitBind::Weak : UnitBind::Strong;
     Override defer(constinit_lazy_, lazy);
     struct TlsRedirect {
         Parser* p;
@@ -7000,6 +7003,7 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
         }
     } redirect{this, g, g->tls && cxx() && !in_runtime(), global_init_, 0};
     if (redirect.on) global_init_ = tls_lazy_func(dloc), redirect.before = global_init_->body->list().size();
+    usize n_code = global_init_ ? global_init_->body->list().size() : 0;
     usize tm = temps_.size();
     Expr* init = nullptr;
     Override saved_fn(fn_, global_init_func());
@@ -7067,6 +7071,7 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
     }
     global_temps(tm, dloc);
     static_dtor_only(g, n_objs, dloc, lazy, was_ref);
+    unit_init_span(global_init_, n_code, g);
 }
 
 bool Parser::constant_initialization(Var* g, Expr*& c) {
@@ -7116,6 +7121,7 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
         guard->tls = true;
         tls_objs_.push_back({g, guard});
     }
+    if (partial_) c = unit_note_static(c, g, guard, loc);
     return c;
 }
 
@@ -7496,6 +7502,16 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         if (tu_main_lines_ && (!ds.is_extern || init || paren) && !ds.is_inline && !decl_internal_) tu_var_definition(g, loc, !init && !paren);
     }
     g->align = u16(max<u32>(g->align, ds.align));
+    if (partial_ && (!decl_internal_ || in_runtime()))
+        name_global(g, name, cxx() ? cur_ns_ : 0, ds.is_extern && !init && !paren,
+                    ds.is_inline || in_runtime() || weak_definition() || pragma_weak(name) || (!cxx() && fcommon && !init));
+    struct InitSpan {
+        Parser* p;
+        Func* f;
+        usize from;
+        Var* g;
+        ~InitSpan() { p->unit_init_span(f, from, g); }
+    } init_span{this, global_init_, global_init_ ? global_init_->body->list().size() : 0, g};
     if (lx_.sections) [[unlikely]]
         add_section(g, var_attrs_->section);
     if (ds.is_constinit) constinit_vars_.insert(g);

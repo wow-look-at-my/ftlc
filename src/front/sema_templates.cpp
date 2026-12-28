@@ -3113,7 +3113,7 @@ void Parser::type_key_to(Type* t, String& k) {
                 k += interner().name(t->sd->name);
             } else if (t->sd->local_id) {
                 k += interner().name(t->sd->name);
-                k += '@';
+                k += partial_ ? "@!" : "@";
                 k += std::to_string(t->sd->local_id);
             } else {
                 StructDef* sd = t->sd;
@@ -3174,7 +3174,7 @@ void Parser::type_key_to(Type* t, String& k) {
         case TypeKind::Dep:
             if (t->tmpl && t->count != Type::ctad_count) {
                 k += "tt:", k += interner().name(t->tmpl->name);
-                append_key_id(k, t->tmpl);
+                append_key_id(k, t->tmpl, 3);
                 k += '<';
                 for (Type* e : t->params) {
                     if (e) type_key_to(e, k);
@@ -3188,8 +3188,22 @@ void Parser::type_key_to(Type* t, String& k) {
     }
 }
 
-void Parser::append_key_id(String& k, const void* entity) {
-    k += '@';
+void Parser::append_key_id(String& k, const void* entity, u8 kind) {
+    if (partial_) {
+        // An id of one process means nothing in another one.
+        String own, buf = std::move(key_buf_);
+        own = kind == 1 ? unit_key(static_cast<const Var*>(entity))
+            : kind == 2        ? unit_key(static_cast<Func*>(const_cast<void*>(entity)))
+                               : String();
+        if (const auto* t = kind == 3 ? static_cast<const TemplateDef*>(entity) : nullptr) {
+            ns_prefix_to(t->ns, own);
+            if (t->owner) own += type_key(t->owner);
+            own += "::T";
+        }
+        key_buf_ = std::move(buf);
+        k += own.empty() ? "@!" : "@{" + own + "}";
+        if (!own.empty()) return;
+    } else k += '@';
     k += std::to_string(key_ids_.try_emplace(entity, u32(key_ids_.size())).first->second);
 }
 
@@ -3198,7 +3212,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
         static const char* hex = "0123456789abcdef";
         if (a.ref) {
             k += "ref:", k += interner().name(o->name);
-            append_key_id(k, o);
+            append_key_id(k, o, 1);
             return;
         }
         type_key_to(o->ty, k);
@@ -3209,7 +3223,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
         }
         for (const Var::Reloc& r : o->relocs) {
             k += ':', k += std::to_string(r.offset), k += ':', k += std::to_string(r.string_index);
-            append_key_id(k, r.target);
+            append_key_id(k, r.target, 1);
             k += '+';
             k += std::to_string(r.addend);
         }
@@ -3218,7 +3232,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
     }
     if (TemplateDef* t = a.tt) {
         k += "tt:", k += interner().name(t->name);
-        append_key_id(k, t);
+        append_key_id(k, t, 3);
         return;
     }
     if (Func* f = a.fn) {
@@ -3227,7 +3241,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
         else k += interner().name(f->name);
         k += ':';
         type_key_to(f->ty, k);
-        if (f->tmpl_inst || (f->attrs & FnAttr::Internal)) append_key_id(k, f);
+        if (f->tmpl_inst || (f->attrs & FnAttr::Internal)) append_key_id(k, f, 2);
         return;
     }
 }

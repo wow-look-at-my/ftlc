@@ -34,6 +34,7 @@
 #include "front/sema_contracts.cpp"
 #include "front/sema_consteval.cpp"
 #include "front/sema_coroutines.cpp"
+#include "front/sema_units.cpp"
 #include "plugin/view.cpp"
 #include "plugin/collect.cpp"
 #include "plugin/load.cpp"

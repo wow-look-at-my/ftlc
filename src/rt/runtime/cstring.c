@@ -221,6 +221,54 @@ int atexit(void (*f)(void)) {
   __ftl_atexit_hook = __ftl_run_atexit;
   return 0;
 }
+// A batched link keeps the static objects in a list that the program fills. *guard is the place of the object in the
+// order of the construction.
+struct __ftl_static_note { long* guard; void (*destroy)(void); };
+struct __ftl_static_notes { struct __ftl_static_note* v; int n, cap; };
+struct __ftl_static_notes __ftl_static_list;
+__thread struct __ftl_static_notes __ftl_tls_list;
+static void __ftl_note_add(struct __ftl_static_notes* l, long* guard, void (*destroy)(void)) {
+  if (l->n == l->cap) {
+    int c = l->cap ? 2 * l->cap : 32;
+    struct __ftl_static_note* r = (struct __ftl_static_note*)realloc(l->v, (unsigned long)c * sizeof *r);
+    if (!r) abort();
+    l->v = r, l->cap = c;
+  }
+  int k = l->n++;
+  for (; k > 0 && *l->v[k - 1].guard > *guard; k--) l->v[k] = l->v[k - 1];
+  l->v[k].guard = guard, l->v[k].destroy = destroy;
+}
+void __ftl_statics_note(long* guard, void (*destroy)(void)) {
+  int locked = __builtin_ftl_threads_used() && __ftl_threaded;
+  if (locked) __ftl_mutex_lock(&__ftl_exit_mu);
+  __ftl_note_add(&__ftl_static_list, guard, destroy);
+  if (locked) __ftl_mutex_unlock(&__ftl_exit_mu);
+}
+void __ftl_tls_note(long* guard, void (*destroy)(void)) { __ftl_note_add(&__ftl_tls_list, guard, destroy); }
+void __ftl_tls_run(long after) {
+  struct __ftl_static_notes* l = &__ftl_tls_list;
+  while (l->n) {
+    struct __ftl_static_note x = l->v[--l->n];
+    *x.guard = after;
+    x.destroy();
+  }
+  free(l->v);
+  l->v = 0, l->cap = 0;
+}
+void __ftl_statics_run(void) {
+  struct __ftl_static_notes* l = &__ftl_static_list;
+  __ftl_tls_run(-1);
+  do {
+    while (l->n) {
+      long k = *l->v[l->n - 1].guard;
+      if (__ftl_run_atexit_after(k)) continue;
+      struct __ftl_static_note x = l->v[--l->n];
+      if (__ftl_static_seq_p) *__ftl_static_seq_p = k - 1;
+      *x.guard = 0x7fffffffffffffffL;
+      x.destroy();
+    }
+  } while (__ftl_run_atexit_after(0));
+}
 int at_quick_exit(void (*f)(void)) { return __ftl_exit_push(&__ftl_qexit_recs, &__ftl_qexit_n, &__ftl_qexit_cap, f, 0); }
 void quick_exit(int code) {
   while (__ftl_qexit_n > 0) __ftl_qexit_recs[--__ftl_qexit_n].f();

@@ -6,6 +6,7 @@
 namespace Ftl {
 
 Program Parser::run() {
+    if (partial_) prog_.unit = std::make_unique<UnitFacts>();
     if (has_exc_) init_exceptions();
     install_diag_context();
     if (unit_c_std && !unit_c_std->empty()) use_c_std((*unit_c_std)[0]);
@@ -161,6 +162,7 @@ Program Parser::run() {
         finish_exceptions();
     }
     exc_current_body();
+    if (partial_) drain_lazy();
     if (sanitize.checks) {
         prog_.ubsan = rt(HookId::rt_ubsan);
         drain_lazy();
@@ -177,7 +179,10 @@ Program Parser::run() {
     wrap_main_for_statics();
     if (Func* f = runtime_func(HookId::rt_tls_init); f && !f->body)
         f->body = mk_stmt(StmtKind::Block, {});
-    if (tls_lazy_ && tls_lazy_->body->list().size() == 1
+    if (partial_)
+        if (Func* f = runtime_func(HookId::rt_tls_fini); f && !f->body)
+            f->body = block_of({expr_stmt(rt_call("__ftl_tls_run", {int_lit(0, long_type)}, SrcLoc{}), SrcLoc{})}, SrcLoc{});
+    if (!partial_ && tls_lazy_ && tls_lazy_->body->list().size() == 1
         && none_of(prog_.globals, [](const Var* g) { return g && g->tls_undef; })) {
         tls_lazy_->body->list()[0] = mk_stmt(StmtKind::Empty, tls_lazy_->loc);
         tls_flag_->tls = tls_flag_->lazy_guard = false;
@@ -243,7 +248,10 @@ Program Parser::run() {
                 dtor_regs.push_back(global_init_->body->list().back());
         if (prio <= 65535 && global_init_->body->list().size() > at) init_prio_code_.push_back({prio, at, at + 1});
     }
-    if (!init_prio_code_.empty()) {
+    if (partial_)
+        for (const PrioCode& pc : init_prio_code_)
+            for (usize k = pc.begin; k < pc.end; ++k) unit_prio_of_.try_emplace(global_init_->body->list()[k], i32(pc.prio));
+    if (!partial_ && !init_prio_code_.empty()) {
         std::ranges::stable_sort(init_prio_code_, {}, &PrioCode::prio);
         Vec<Stmt*>& list = global_init_->body->list();
         Vec<Stmt*> order;
@@ -258,7 +266,10 @@ Program Parser::run() {
     finish_gates();
     if (!fp_cast_sites_.empty()) [[unlikely]]
         warn_fp_casts();
-    if (global_init_ && !global_init_->body->list().empty() && prog_.main) {
+    if (partial_) {
+        for (const Stmt* s : dtor_regs) unit_prio_of_[s] = -1;
+        unit_inits_done();
+    } else if (global_init_ && !global_init_->body->list().empty() && prog_.main) {
         Stmt* b = mk_stmt(StmtKind::Block, prog_.main->loc);
         Stmt* init = expr_stmt(call(global_init_, {}, prog_.main->loc), prog_.main->loc);
         if (prog_.main == statics_main_) {
@@ -274,7 +285,7 @@ Program Parser::run() {
         if (!f->runtime && f->body && interner().name(f->name) == "main") prog_.main = f;
     if (!prog_.main && !tu_main_lines_ && !parse_setup.main_optional) fatal("no definition of 'main'");
     if constexpr (target_has_host_names)
-        if (!prog_.main && global_init_ && !global_init_->body->list().empty()) prog_.roots.push_back(global_init_);
+        if (!partial_ && !prog_.main && global_init_ && !global_init_->body->list().empty()) prog_.roots.push_back(global_init_);
     std::erase(prog_.globals, nullptr);
     prog_.vec_layout = hook(HookId::vec_layout);
     prog_.str_layout = hook(HookId::str_layout);
@@ -282,6 +293,7 @@ Program Parser::run() {
     prog_.vec_grow[1] = hook(HookId::rt_vec_grow);
     if (view_on_) prog_.view = build_view();
     prog_.fn_ids = first_func_id + i64(func_by_id_.size()) - 1;
+    if (partial_) unit_names_done();
     return std::move(prog_);
 }
 
@@ -1975,7 +1987,7 @@ Func* Parser::unhide_func(u32 name, Type* ty, const ParamCv& pcv) {
 void Parser::unit_header_statics() {
     UnorderedMap<Var*, Var*> copies;
     for (auto& [sym, v] : header_statics_) {
-        if (v->tls_dyn || !v->global || v->header_code_use) continue;
+        if (partial_ || v->tls_dyn || !v->global || v->header_code_use) continue;
         auto& st = table_[sym];
         usize i = st.size();
         while (i > 0 && !(st[i - 1].depth == 0 && st[i - 1].p == v)) --i;

@@ -103,6 +103,7 @@ void Parser::add_elem_cleanup(Expr* calls_of, usize mark, Expr* elem) {
 
 void Parser::push_static_init(Var* g, Expr* c, SrcLoc loc, bool lazy, bool was_referenced) {
     global_init_->body->list().push_back(expr_stmt(c, loc));
+    unit_init_span(global_init_, global_init_->body->list().size() - 1, g);
     if (!lazy) return;
     lazy_statics_.push_back({global_init_, global_init_->body->list().size() - 1, g});
     g->referenced = was_referenced;

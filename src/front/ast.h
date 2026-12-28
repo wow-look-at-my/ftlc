@@ -429,6 +429,7 @@ struct Var {
     bool weak_undef = false;
     bool undefined = false;
     bool lazy_guard = false;
+    bool unit_id = false;
     bool addr_taken = false;
     bool written = false;
     bool referenced = false;
@@ -745,7 +746,59 @@ inline MethodList::AllIter MethodList::All::begin() const {
 
 inline bool const_lref_obj(const Func* f) { return f->const_method && !f->vol_method; }
 
+// The facts that a child of a batched link gives to its parent.
+enum class UnitBind : u8 { Local, Tentative, Weak, Strong };
+struct UnitFacts {
+    // A function whose switch needs the arms of every unit. Its own body is the answer for an unknown value.
+    struct Open {
+        Func* fn = nullptr;
+        i32 sel = 0;
+        i32 load_off = -1;
+        Vec<String> groups;
+        Vec<Pair<String, i64>> bases;
+        u32 first = 0;
+        bool sret = false, any_shape = false, any_count = false, data = false, wide = false;
+        u8 rank = 0;
+    };
+    struct Arm {
+        String group;
+        Var* id = nullptr;
+        i64 fn_id = 0;
+        Func* target = nullptr;
+        Var* global = nullptr;
+        i64 value = 0;
+        bool by_signature = false, data = false, method = false;
+    };
+    struct Init {
+        Func* fn;
+        const Var* of;
+        i32 prio;
+        bool tls;
+    };
+    struct Exc {
+        Var* id = nullptr;
+        bool pointer = false, null = false;
+        Vec<Pair<String, i64>> caught;
+    };
+    struct Name {
+        String key;
+        UnitBind bind = UnitBind::Local;
+    };
+    Vec<Open> opens;
+    Vec<Arm> arms;
+    Vec<Var*> classes;
+    Vec<Exc> excs;
+    Vec<Init> inits;
+    Vec<Func*> fn_ids;
+    Vec<Pair<String, bool>> callables;
+    i64 first_fn_id = 0;
+    Vec<Pair<Func*, bool>> thread_fns;
+    UnorderedMap<const Func*, Name> fn_names;
+    UnorderedMap<const Var*, Name> var_names;
+};
+
 struct Program {
+    Unique<UnitFacts> unit;
     Vec<Func*> funcs;
     Vec<Var*> globals;
     Vec<Var*> global_aliases;

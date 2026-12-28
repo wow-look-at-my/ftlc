@@ -482,6 +482,7 @@ class Parser {
                 if (toks_[i].sym == S_throw || toks_[i].sym == S_try
                     || (lib_words && !has_exc_ && exc_library_word(toks_[i].sym)))
                     has_exc_ = true;
+                has_exc_ |= parse_setup.partial;
                 if (toks_[i].sym - S_contract_assert <= S_pre - S_contract_assert) [[unlikely]]
                     contract_word(i, user_start);
                 if (toks_[i].sym == sym_aw || toks_[i].sym == sym_y || toks_[i].sym == sym_r) {
@@ -1090,7 +1091,7 @@ class Parser {
     String targ_key(const Vec<TArg>& args);
     StringView targ_key_view(const Vec<TArg>& args);
     String key_buf_;
-    void append_key_id(String& k, const void* entity);
+    void append_key_id(String& k, const void* entity, u8 kind = 0);
     UnorderedMap<const void*, u32> key_ids_;
     struct InstHit {
         const TemplateDef* td = nullptr;
@@ -2415,6 +2416,7 @@ class Parser {
         g->global = true;
         g->data.assign(ty->size, 0);
         prog_.globals.push_back(g);
+        if (partial_ && in_runtime()) name_global(g, g->name, 0, false, true);
         return g;
     }
     Stmt* static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u8& dcv, Type*& auto_first);
@@ -3437,7 +3439,64 @@ class Parser {
     usize fp_cands_epoch_ = 0;
     UnorderedMap<Func*, i64> func_ids_;
     Vec<Func*> func_by_id_;
-    static constexpr i64 first_func_id = 16;
+    // The ids of a batch are values that nothing else in a program has. The parent finds them and gives the real ones.
+    static constexpr i64 unit_func_ids = 0x4f7c5a3100000000;
+    static constexpr i64 unit_callable_ids = i64(0x8f7c5a3100000000);
+    const bool partial_ = parse_setup.partial;
+    usize unit_callables_done_ = 0;
+    UnorderedSet<String> unit_wrapped_;
+    void unit_wrapper_arms(Func* d, Type* fty, const Vec<Type*>& users);
+    Expr* wrapper_call(Type* c, Type* fty, Func* d, usize first, Vec<Expr*> a);
+    const i64 first_func_id = parse_setup.partial ? unit_func_ids : 16;
+    String unit_key(Func* f);
+    String unit_key(const Var* v);
+    StringView instance_key(const Func* f);
+    void name_unit_var(const Var* v, String key, UnitBind bind);
+    UnitBind unit_bind(const Func* f) const;
+    Var* unit_id_var(const String& key, i64 low);
+    Var* unit_exc_var(int id);
+    Var* unit_class_var(Type* cls, i32 id);
+    Expr* exc_id_lit(int id, SrcLoc loc);
+    Expr* class_id_lit(Type* cls, i32 id);
+    UnitFacts::Open& unit_open(Func* f, i32 sel, i32 load_off = -1);
+    UnitFacts::Arm& unit_arm(String group, Var* id, Func* target = nullptr);
+    Func* unit_thunk(const Func* d, StringView name);
+    bool unit_owns_class(Type* c);
+    Vec<i32> unit_ids_of(const Type* c) const;
+    bool unit_downcast(Type* c, Type* from, Type* target, u32* ot);
+    String unit_dispatch_group(Func* f);
+    bool unit_class_facts();
+    void unit_delete_facts(Type* c, Type* t, Var* id);
+    void unit_polymorphism();
+    String unit_sig(Type* fty);
+    void unit_callables();
+    Func* unit_callable_arm(Type* c, Func* d);
+    Expr* callable_action(Type* c, Func* d);
+    void unit_final_facts();
+    void unit_exc_facts(Type* t, int id);
+    void unit_exceptions();
+    void unit_split_init(Func* all, bool tls);
+    void unit_names_done();
+    void unit_exc_current();
+    void unit_exc_arms();
+    void name_global(Var* g, u32 name, u32 ns, bool is_extern, bool weak);
+    void unit_init_span(const Func* f, usize from, const Var* g);
+    Expr* unit_note_static(Expr* c, Var* g, Var* guard, SrcLoc loc);
+    void unit_main();
+    void unit_static_dtors();
+    Func* exc_current_ = nullptr;
+    Vec<Pair<Func*, Var*>> unit_statics_;
+    usize unit_statics_done_ = 0;
+    void unit_inits_done();
+    Stmt* dispatch_call(Func* f, Func* d, Func* impl, Type* c, u32 at, u32 io);
+    UnorderedMap<const Func*, String> instance_keys_, unit_names_;
+    UnorderedMap<const Var*, UnitFacts::Name> unit_var_names_;
+    UnorderedMap<String, Var*> unit_id_vars_;
+    UnorderedSet<const StructDef*> unit_classes_done_;
+    Vec<Pair<const Stmt*, const Var*>> unit_init_of_;
+    UnorderedMap<const Stmt*, i32> unit_prio_of_;
+    u32 unit_thunks_ = 0;
+    usize unit_exc_done_ = 0;
     Func* func_of_id(i64 id) const {
         u64 k = u64(id - first_func_id);
         return k < func_by_id_.size() ? func_by_id_[k] : nullptr;
@@ -4316,7 +4375,7 @@ class Parser {
         Var* v;
     };
     Vec<WrGated> wr_gated_;
-    bool wr_open(const Var* v) const { return unit_langs_ || v->written || v->addr_taken || v->has_init; }
+    bool wr_open(const Var* v) const { return unit_langs_ || partial_ || v->written || v->addr_taken || v->has_init; }
     void empty_if(Stmt* s);
     void finish_gates();
     Expr* sf_const(Type* t, SfBits b, SrcLoc loc);

@@ -4932,7 +4932,7 @@ Expr* Parser::primary_full() {
         static const u32 sym_cancel = interner().intern("__ftl_co_cancel_t");
         if (const Entry* ce = lookup_in(0, sym_cancel); ce && ce->kind == EntryKind::Type) {
             Expr* cancel = bin(ExprKind::Eq, int_type, var_ref(exc_type_, loc),
-                               int_lit(exc_type_id(static_cast<Type*>(ce->p)), int_type, loc));
+                               exc_id_lit(exc_type_id(static_cast<Type*>(ce->p)), loc));
             Expr* any = bin(ExprKind::Add, int_type, var_ref(exc_active_, loc), var_ref(exc_parked_, loc));
             v = bin(ExprKind::Sub, int_type, v, bin(ExprKind::LogAnd, int_type, cancel, any));
         }
@@ -5491,7 +5491,7 @@ Expr* Parser::exception_ptr_call(StringView name, Type* pt, Type* et, Vec<Expr*>
         seq = comma(
             seq, assign(member(var_ref(r, loc), member_off(pt, HookId::exc_obj), ptr(void_type)), cast(var_ref(p, loc), ptr(void_type)))
         );
-        seq = comma(seq, assign(member(var_ref(r, loc), member_off(pt, HookId::exc_type), int_type), int_lit(exc_type_id(t), int_type, loc)));
+        seq = comma(seq, assign(member(var_ref(r, loc), member_off(pt, HookId::exc_type), int_type), exc_id_lit(exc_type_id(t), loc)));
     }
     temp_dtor(r);
     return comma(seq, var_ref(r, loc));
