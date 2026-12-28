@@ -601,6 +601,16 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                     if (f->ns == cur_ns_ && same_redecl_signature(f) && !cv_differs(f)) return set_defaults(f, params), f;
     Func** chain = nullptr;
     bool used_chain = false;
+    // Each unit has its own copy of an internal function that an earlier unit defines.
+    auto unit_copy = [&](Func* f, Func** at) -> Func* {
+        if (!cxx() || !decl_internal_ || !tu_main_lines_ || !f->body || in_runtime()) return nullptr;
+        if (auto d = tu_defs_.find(f); d == tu_defs_.end() || d->second.unit == tu_count_) return nullptr;
+        Func* nf = make();
+        nf->next_overload = f->next_overload;
+        if (read_of_line(f->loc.line)) nf->next_overload = f, f->view_exact = nf->view_exact = true;
+        *at = nf, forget_lookup(name);
+        return nf;
+    };
     bool lib_set = false;
     if (e && e->kind == EntryKind::Func) {
         Func* head = static_cast<Func*>(e->p);
@@ -670,15 +680,11 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                     && !f->runtime && !f->extern_c)
                     if (int via = inline_ns_redeclared(f, name, e->ns, loc); via > 0) return declared_anew();
                 if (decl_internal_ && !collecting_ && in_tu_main(loc) && !tu_funcs_.contains(f)) return declared_anew();
-                if (cxx() && decl_internal_ && tu_main_lines_ && f->body && !in_runtime())
-                    if (auto d = tu_defs_.find(f); d != tu_defs_.end() && d->second.unit != tu_count_) {
-                        Func* nf = make();
-                        nf->next_overload = f->next_overload;
-                        if (read_of_line(f->loc.line)) nf->next_overload = f, f->view_exact = nf->view_exact = true;
-                        if (at) *at = nf;
-                        else const_cast<Entry*>(e)->p = nf, forget_lookup(name);
-                        return nf;
-                    }
+                Func* first = f;
+                if (Func* nf = unit_copy(f, at ? at : &first)) {
+                    if (!at) const_cast<Entry*>(e)->p = nf;
+                    return nf;
+                }
                 if (!cxx() && tu_main_lines_ && !in_runtime() && !ty->noproto && !f->ty->noproto
                     && !ty->variadic && !f->ty->variadic
                     && (f->link || f->ty->params.size() != ty->params.size() || c_types_split(f->ty, ty))
@@ -750,8 +756,9 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                         if (tu_main_lines_) note_fn_view(f, name, loc);
                         return f;
                     }
-        for (Func* f = used_tmpl ? nullptr : td->plain; f; f = f->next_overload)
-            if (same_signature(f->ty, ty) && !cv_differs(f)) {
+        for (Func** at = &td->plain; Func* f = used_tmpl ? nullptr : *at; at = &f->next_overload)
+            if (!(f->file_local && !decl_seen(f->unit, f->loc.line)) && same_signature(f->ty, ty) && !cv_differs(f)) {
+                if (Func* nf = unit_copy(f, at)) return nf;
                 set_defaults(f, params);
                 if (tu_main_lines_) note_fn_view(f, name, loc);
                 return f;
