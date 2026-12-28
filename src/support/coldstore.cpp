@@ -241,7 +241,7 @@ struct Pool {
     char *cur = nullptr, *end = nullptr;
     // The first cell of a slab holds the address of the slab before it.
     char* slabs = nullptr;
-    usize used = 0;
+    usize used = 0, mapped = 0;
     static usize cells(usize n) { return (n + Cell::payload - 1) / Cell::payload; }
     Cell* put(const u8* p, usize n) {
         Cell *head = nullptr, **to = &head;
@@ -253,7 +253,7 @@ struct Pool {
                 } else {
                     if (cur == end) {
                         cur = static_cast<char*>(map_pages(slab)), end = cur + slab;
-                        std::memcpy(cur, &slabs, sizeof slabs), slabs = cur;
+                        std::memcpy(cur, &slabs, sizeof slabs), slabs = cur, mapped += slab;
                         cur += sizeof(Cell);
                     }
                     *to = reinterpret_cast<Cell*>(cur), cur += sizeof(Cell);
@@ -284,7 +284,7 @@ struct Pool {
         while (slabs) {
             char* s = slabs;
             std::memcpy(&slabs, s, sizeof slabs);
-            munmap(s, slab);
+            munmap(s, slab), mapped -= slab;
         }
         cur = end = nullptr, free = nullptr;
     }
@@ -713,16 +713,17 @@ void report(const char* when) {
         if (pread(fd, text, sizeof text - 1, 0) > 0) std::sscanf(text, "%ld %ld", &total, &resident);
         ::close(fd);
     }
-    usize open[kinds] = {}, stored[kinds] = {}, packed[kinds] = {};
+    usize open[kinds] = {}, stored[kinds] = {}, packed[kinds] = {}, known = 0;
     for (usize k = 0, n = s.chunks.load(); k < n; ++k)
         if (const Chunk& c = *s.ring[k]; c.live)
             for (usize b = 0; b < chunk_blocks; ++b)
                 if (c.state[b] == Stored) ++stored[usize(c.kind)], packed[usize(c.kind)] += Pool::cells(c.size[b]) * sizeof(Cell);
                 else ++open[usize(c.kind)];
     static const char* names[] = {"nodes", "tree", "tokens", "text", "names", "heap", "ir"};
-    std::fprintf(stderr, "MEM %-10s rss %6ld MB, open/stored/packed:", when, resident >> 8);
+    for (usize k = 0; k < kinds; ++k) known += (open[k] >> 4) + (s.pools[k].mapped >> 20);
+    std::fprintf(stderr, "MEM %-9s rss %ld MB, other %ld, budget %ld; open/stored/packed/pool:", when, resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
     for (usize k = 0; k < kinds; ++k)
-        std::fprintf(stderr, " %s %zu/%zu/%zu", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20);
+        std::fprintf(stderr, " %s %zu/%zu/%zu/%zu", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20);
     std::fputc(10, stderr);
 }
 Stats stats() {
