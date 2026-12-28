@@ -271,6 +271,8 @@ struct LowerShared {
     LowerOptions opts;
     Module mod{};
     Mutex mu{};
+    // Each function is cleaned when it is lowered.
+    bool early_clean = false;
     UnorderedMap<const Type*, i32> dbg_types{};
     struct Node {
         Function* irf;
@@ -419,7 +421,7 @@ class Lowerer {
             if (prog.main) l.func_of(prog.main);
             for (Func* r : prog.roots) l.func_of(r);
         }
-        const bool early_clean = mod.large && opts.lifetime_marks && !opts.debug && !prog.ubsan;
+        sh.early_clean = mod.large && opts.lifetime_marks && !opts.debug && !prog.ubsan;
         for (usize done = 0; done < sh.created.size();) {
             Vec<Func*> wave(sh.created.begin() + done, sh.created.end());
             Vec<LoweredRefs*> out;
@@ -437,7 +439,6 @@ class Lowerer {
                 if (h.threaded()) sh.helpers.store(&h, std::memory_order_relaxed), dynamic.store(true);
                 Lowerer l(sh, *out[k]);
                 l.lower_func(wave[k], irf[k]);
-                if (early_clean) clean_lowered(*irf[k], prog.globals.size());
             });
             sh.helpers.store(nullptr, std::memory_order_relaxed);
             done = dynamic ? sh.created.size() : done + wave.size();
@@ -1253,6 +1254,7 @@ class Lowerer {
             if (rt && f->ret_ty != Ty::None && (rt->is_scalar() || rt->kind == TypeKind::Ref))
                 f->debug_vars.push_back({String(), nullptr, rt, -1, 0, 0, false, false});
         }
+        if (sh_.early_clean) clean_lowered(*f, prog_.globals.size(), prog_.has_coroutines);
     }
 
     void debug_vars(Func* src, Function* f) {

@@ -193,10 +193,11 @@ void cleanup_function(const Module& m, Function& f) {
 
 // The part of the cleanup that needs no other function. A large program takes it with the lowering: the lowered form of
 // all functions together is several times larger.
-void clean_lowered(Function& f, usize globals) {
+void clean_lowered(Function& f, usize globals, bool coroutines) {
     if (f.dispatch_arg >= 0 || f.constant_p || f.naked_asm || f.calls_setjmp) return;
     // A coroutine keeps its locals in memory until it is split.
-    if (f.name.starts_with("__ftl_co_")) return;
+    auto splits = [](const Function* g) { return g->name.starts_with("__ftl_co_"); };
+    if (coroutines && (splits(&f) || any_inst(f, [&](const Inst* i) { return i->op == Op::Call && i->callee && splits(i->callee); }))) return;
     f.cleaned = true;
     bool uses = !f.global_uses.loads.empty() || !f.global_uses.taken_in.empty() || !f.global_uses.escaped.empty();
     f.global_uses = {};
