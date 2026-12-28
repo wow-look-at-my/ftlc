@@ -81,15 +81,14 @@ bool Parser::func_has_type(Func* f, Type* fty) {
     return same_type(f->ty->base, fty->base);
 }
 
-String Parser::sig_key(Type* fty) {
-    if (!fty->nx) return type_key(fty);
+String Parser::sig_key(Type* fty, bool by_name) {
     Type plain = *fty;
     plain.nx = false;
-    return type_key(&plain);
+    return by_name ? type_name_key(&plain) : type_key(&plain);
 }
 
 String Parser::wrap_key(Type* fty) {
-    return sig_key(fty) + (fty->fn_const ? " const" : "") + (fty->mref == 2 ? "&&" : "") + (fty->nx ? " noexcept" : "");
+    return sig_key(fty, false) + (fty->fn_const ? " const" : "") + (fty->mref == 2 ? "&&" : "") + (fty->nx ? " noexcept" : "");
 }
 
 i64 Parser::func_id(Func* f, Type* sig) {
@@ -264,13 +263,13 @@ Func* Parser::target_overload(const Expr* e, Type* fty) {
 }
 
 Func* Parser::dispatcher_for(Type* fty, bool wrapper, bool noproto) {
-    String key = (wrapper ? "F:" : noproto ? "N:" : "P:") + (wrapper ? wrap_key(fty) : sig_key(fty));
+    String key = (wrapper ? "F:" : noproto ? "N:" : "P:") + (wrapper ? wrap_key(fty) : sig_key(fty, false));
     auto it = fp_dispatchers_.find(key);
     if (it != fp_dispatchers_.end()) {
         it->second.user_call |= !in_runtime();
         return it->second.fn;
     }
-    u32 name = interner().intern((wrapper ? "__ftl_function_call<" : "__ftl_fnptr_call<") + sig_key(fty) + ">");
+    u32 name = interner().intern((wrapper ? "__ftl_function_call<" : "__ftl_fnptr_call<") + sig_key(fty, false) + ">");
     Vec<Type*> ps;
     bool sret = fty->base->is_aggregate();
     if (sret) ps.push_back(ptr(fty->base));
@@ -1797,8 +1796,22 @@ bool Parser::build_fn_dispatchers() {
         bool data_arms = data_other && !info.fty->variadic && !info.wrapper && fp_words(info.fty);
         Vec<Func*> ext;
         const Vec<Func*>* all = tables_late_ ? &no_fns : &fns;
+        // A class of this name with another size comes from a unit that no call through this type can mean.
+        auto other_size = [&](Func* f) {
+            auto differs = [](const Type* x, const Type* y) { return x->is_class() && y->is_class() && x->sd != y->sd && x->size != y->size; };
+            const Type* vt = visible_func_type(f);
+            if (differs(vt->base, info.fty->base)) return true;
+            for (usize i = 0; i < min(vt->params.size(), info.fty->params.size()); ++i)
+                if (differs(vt->params[i], info.fty->params[i])) return true;
+            return false;
+        };
+        if (class_twins_ && any_of(*all, other_size)) {
+            ext = *all;
+            erase_if(ext, other_size);
+            all = &ext;
+        }
         if (data_arms) {
-            ext = fns;
+            if (all != &ext) ext = fns;
             for (Func* f : fp_data_fns_)
                 if (Type* vt = visible_func_type(f); vt_key(vt) != sk && same_classes(vt, info.fty))
                     ext.push_back(f);

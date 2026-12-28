@@ -155,6 +155,11 @@ Parser::InstHit& Parser::inst_hit(Vec<InstHit>& c, u64 h) {
     return c[h & 1023];
 }
 
+// A call through a pointer matches the types of other units by name, as the linker does.
+String Parser::type_name_key(Type* t) {
+    Override names(name_keys_, true);
+    return type_key(t);
+}
 String Parser::type_key(Type* t) {
     String k;
     type_key_to(t, k);
@@ -3133,8 +3138,13 @@ void Parser::type_key_to(Type* t, String& k) {
                     ns_prefix_to(sd->ns, sd->key_text);
                     sd->key_text += interner().name(sd->name);
                     sd->key_name = sd->name, sd->key_ns = sd->ns;
+                    // Two units can have different classes of one name.
+                    auto [first, fresh] = class_keys_.try_emplace(u64{sd->ns} << 32 | sd->name, sd);
+                    sd->key_twin = !fresh && first->second != sd && !sd->shadows_lib && !first->second->shadows_lib;
+                    class_twins_ |= sd->key_twin;
                 }
                 k += sd->key_text;
+                if (sd->key_twin && !name_keys_) append_key_id(k, sd);
             }
             static const u32 anon_sym = interner().intern("__anon_struct");
             if (t->sd->name == anon_sym) append_key_id(k, t->sd);
@@ -9576,6 +9586,7 @@ void Parser::parse_lazy_body(Func* f) {
         body();
         return;
     }
+    if (f->dispatch_of && !f->lazy) return;
     usize waiting = extern_members_.size();
     if (!f->lazy && !(f->cls && !f->spec_declared && attach_out_of_line(f))) {
         if (extern_members_.size() == waiting && tu_main_lines_ && f->cls && f->cls->is_struct() && f->cls->sd->tmpl && !f->body && !f->spec_declared)

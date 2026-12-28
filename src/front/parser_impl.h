@@ -1104,6 +1104,9 @@ class Parser {
     String targ_key(const Vec<TArg>& args);
     StringView targ_key_view(const Vec<TArg>& args);
     String key_buf_;
+    UnorderedMap<u64, const StructDef*> class_keys_;
+    bool name_keys_ = false, class_twins_ = false;
+    String type_name_key(Type* t);
     void append_key_id(String& k, const void* entity);
     UnorderedMap<const void*, u32> key_ids_;
     struct InstHit {
@@ -3273,6 +3276,13 @@ class Parser {
     }
     bool view_hides(const void* p, bool enums = false, bool class_name = false) const;
     bool class_unseen(const void* p) const;
+    // The text that the parser reads belongs to a template: what a unit declares after it can be visible at the instantiation.
+    bool in_instance() const {
+        if (class_inst_depth_ || (fn_ && fn_->inst_depth)) return true;
+        for (const Type* c = fn_ ? fn_->cls : nullptr; c && c->is_struct() && c->sd; c = c->sd->outer)
+            if (c->sd->tmpl) return true;
+        return false;
+    }
     bool fn_hidden(Func* f) { return f->view_kept && fn_view_hides(f); }
     bool fn_view_hides(Func* f);
     static const void* ns_view_key(u64 id) { return reinterpret_cast<const void*>(uptr(id) * 2 + 1); }
@@ -3558,7 +3568,7 @@ class Parser {
     Type* wide_func_type(const Func* f, Type* t) const;
     Type* decayed_type(const Expr* e);
     bool func_has_type(Func* f, Type* fty);
-    String sig_key(Type* fty);
+    String sig_key(Type* fty, bool by_name = true);
     String wrap_key(Type* fty);
     i64 func_id(Func* f, Type* sig);
     Expr* func_address(Func* f, SrcLoc loc);

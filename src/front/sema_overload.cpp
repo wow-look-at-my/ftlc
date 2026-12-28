@@ -645,7 +645,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
             bool overloads = cxx() && head->name == name && !head->is_static;
             for (Func* f = head; f && overloads; f = f->next_overload) overloads = !same_signature(f->ty, ty);
             Func* nf = make();
-            if (overloads) nf->next_overload = head, nf->hides_rt = !cur_ns_;
+            if (overloads) nf->next_overload = head, nf->hides_rt = !cur_ns_ && !in_user_std_;
             if (name == S_handle_contract_violation && !overloads) head->link = nf;
             if ((!cxx() || (user_extern_c_ && !overloads)) && !decl_internal_ && is(Tok::LBrace)
                 && ((same_signature(head->ty, ty) && same_type(head->ty->base, ty->base))
