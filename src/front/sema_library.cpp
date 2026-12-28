@@ -1735,7 +1735,7 @@ Expr* Parser::vector_push(Expr* v, Expr* x, SrcLoc loc, bool ordered, InitKind k
         Expr* last = x;
         for (; last->kind == ExprKind::Comma; last = last->b) pre = comma(pre, last->a);
         Var* tv = last->kind == ExprKind::Var ? last->var : nullptr;
-        if (tv && tv->prvalue && !tv->alias && !tv->at_ptr && !last->xvalue && last->ty->kind == TypeKind::Struct
+        if (tv && tv->prvalue && !tv->alias && !tv->at_ptr() && !last->xvalue && last->ty->kind == TypeKind::Struct
             && !inert_push_arg(x, tv)) {
             if (observable() || has_exc_ || last->ty->sd != et->sd) {
                 Expr* xv = var_ref(tv, loc);

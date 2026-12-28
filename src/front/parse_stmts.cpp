@@ -1134,7 +1134,7 @@ Expr* Parser::if_flag(Var* flag, Expr* d, SrcLoc loc) {
 Expr* Parser::temp_destroy(Var* t) {
     if (t->alias || t->in_return_slot || t->no_dtor) return nullptr;
     Expr* d = t->ty->kind == TypeKind::Array ? destroy_var(t)->expr : destroy_any(var_ref(t, t->loc));
-    if (d && t->dtor_flag) d = if_flag(t->dtor_flag, d, t->loc);
+    if (d && t->dtor_flag()) d = if_flag(t->dtor_flag(), d, t->loc);
     return d;
 }
 
@@ -1190,7 +1190,7 @@ Expr* Parser::flush_temps_slow(usize mark) {
                     };
                     usize ti = at(x.temp), ai = at(x.arr);
                     bool after = ai != SIZE_MAX ? ai >= end : contains(il_extended_, x.arr);
-                    if (ti < end && after && !x.arr->dtor_flag && (k < x.calls_from || k >= x.calls_to))
+                    if (ti < end && after && !x.arr->dtor_flag() && (k < x.calls_from || k >= x.calls_to))
                         d = comma(
                             d, destroy_any(index(var_ref(x.arr, x.arr->loc), int_lit(x.k, long_type), x.arr->loc))
                         );
@@ -1245,13 +1245,13 @@ Expr* Parser::arm_flags(Expr* sel, usize a0, usize a1, usize b0, usize b1) {
     auto mark = [&](usize from, usize to, Var* f) {
         for (usize i = from; i < to && i < temps_.size(); ++i) {
             Var* t = temps_[i];
-            if (!t->dtor_flag) {
-                t->dtor_flag = f;
+            if (!t->dtor_flag()) {
+                t->more().dtor_flag = f;
                 continue;
             }
             Expr* keep = cond_of({int_type, bin(ExprKind::Ne, cmp_type(), var_ref(f, loc), int_lit(0, int_type)),
-                var_ref(t->dtor_flag, loc), int_lit(0, int_type)}, loc);
-            seq = comma(seq, assign(var_ref(t->dtor_flag, loc), keep));
+                var_ref(t->dtor_flag(), loc), int_lit(0, int_type)}, loc);
+            seq = comma(seq, assign(var_ref(t->dtor_flag(), loc), keep));
         }
     };
     mark(a0, a1, fa);
@@ -1379,9 +1379,9 @@ Expr* Parser::vla_elems_call(Var* v, bool destroy, SrcLoc loc) {
 }
 
 Stmt* Parser::destroy_live(const LiveObj& o) {
-    if (!o.cleanup && o.v->dtor_flag && o.v->is_temp) {
+    if (!o.cleanup && o.v->dtor_flag() && o.v->is_temp) {
         Stmt* s = destroy_var(o.v);
-        s->expr = if_flag(o.v->dtor_flag, s->expr, o.v->loc);
+        s->expr = if_flag(o.v->dtor_flag(), s->expr, o.v->loc);
         return s;
     }
     if (!o.cleanup) return destroy_var(o.v);
@@ -1392,7 +1392,7 @@ Stmt* Parser::destroy_live(const LiveObj& o) {
         c = call(f, {cast(var_ref(o.v, o.v->loc), f->ty->params[0])}, o.v->loc);
     if (cxx() && elem_needs_dtor(vla_types_[o.v]->elem())) {
         Expr* d = vla_elems_call(o.v, true, o.v->loc);
-        c = comma(c, o.v->dtor_flag ? if_flag(o.v->dtor_flag, d, o.v->loc) : d);
+        c = comma(c, o.v->dtor_flag() ? if_flag(o.v->dtor_flag(), d, o.v->loc) : d);
     }
     return expr_stmt(comma(c, rt_call("free", {cast(var_ref(o.v, o.v->loc), ptr(void_type))}, o.v->loc)), o.v->loc);
 }
@@ -1565,14 +1565,14 @@ void Parser::bind_names(Var* obj, const Vec<u32>& names, Vec<Stmt*>& out, SrcLoc
             if (ti && (ti->kind != TypeKind::Ref || tv->is_scalar())
                 && !same_type(Types::unqual(tv), Types::unqual(m->ty))) {
                 Var* r = add_local(names[i], ti == tv ? ti : Types::unqual(tv), loc);
-                r->sb_decl_ty = ti;
+                r->more().sb_decl_ty = ti;
                 d->var = r;
                 d->expr = r->ty->is_class() ? init_object(r, m, loc) : assign(var_ref(r, loc), m);
                 if (!global) register_live(r);
                 else d->expr = register_static_dtor(r, d->expr, loc);
             } else if (ti && m->is_lvalue() && ref_binds_converted(tv, m)) {
                 Var* r = add_local(names[i], ti, loc);
-                r->sb_decl_ty = ti;
+                r->more().sb_decl_ty = ti;
                 d->var = r;
                 usize tmark = temps_.size();
                 Expr* p = bind_reference(ti, m);
@@ -1581,13 +1581,13 @@ void Parser::bind_names(Var* obj, const Vec<u32>& names, Vec<Stmt*>& out, SrcLoc
                 d->expr = bin(ExprKind::Assign, r->ty, var_node(r, r->ty, loc), p);
             } else if (m->is_lvalue()) {
                 Var* r = add_local(names[i], Types::ref(tv && same_type(Types::unqual(tv), Types::unqual(m->ty)) ? tv : m->ty), loc);
-                r->sb_decl_ty = ti ? ti : m->ty;
+                r->more().sb_decl_ty = ti ? ti : m->ty;
                 d->var = r;
                 Expr* ve = var_node(r, r->ty, loc);
                 d->expr = bin(ExprKind::Assign, r->ty, ve, addr_of(m));
             } else {
                 Var* r = add_local(names[i], tv ? tv : m->ty, loc);
-                if (ti) r->sb_decl_ty = ti;
+                if (ti) r->more().sb_decl_ty = ti;
                 d->var = r;
                 d->expr = r->ty->is_class() ? init_object(r, m, loc) : assign(var_ref(r, loc), m);
                 if (!global) register_live(r);
@@ -1639,12 +1639,12 @@ void Parser::bind_names(Var* obj, const Vec<u32>& names, Vec<Stmt*>& out, SrcLoc
             const Field& f = o->ty->sd->fields[i];
             if (f.bit_width || obj->global) {
                 Var* b = new_var(names[i], f.ty);
-                b->bf_obj = obj;
-                b->bf = &f;
+                b->more().bf_obj = obj;
+                b->more().bf = &f;
                 u8 add = cxx() && !f.is_mutable && (obj_const(o) || named_const) ? Type::cv_const : 0;
                 if (cxx() && (obj_vol(o) || (by_ref ? (obj->ty->pcv & Type::cv_volatile) : (obj->cv & Var::obj_vol))))
                     add |= Type::cv_volatile;
-                if (add) b->sb_decl_ty = Types::qual(f.ty, f.ty->cv | add);
+                if (add) b->more().sb_decl_ty = Types::qual(f.ty, f.ty->cv | add);
                 declare(names[i], EntryKind::Var, b, 0, loc);
                 continue;
             }
@@ -1658,7 +1658,7 @@ void Parser::bind_names(Var* obj, const Vec<u32>& names, Vec<Stmt*>& out, SrcLoc
         bool mut = o->ty->is_struct() && o->ty->sd->fields[i].is_mutable;
         bool ocv = cxx() && ((!mut && (obj_const(m) || named_const))
                              || (o->ty->is_struct() && o->ty->sd->fields[i].is_const));
-        r->sb_decl_ty = o->ty->is_struct() && o->ty->sd->fields[i].ty->kind == TypeKind::Ref
+        r->more().sb_decl_ty = o->ty->is_struct() && o->ty->sd->fields[i].ty->kind == TypeKind::Ref
             ? o->ty->sd->fields[i].ty
             : Types::qual(m->ty, (ocv ? Type::cv_const : 0) | acv);
         Stmt* d = decl_stmt(r, loc);
@@ -1679,8 +1679,8 @@ void Parser::bind_anon_union(Var* v, SrcLoc loc) {
     for (const Field& f : v->ty->sd->fields) {
         if (!f.name || interner().name(f.name).starts_with("__")) continue;
         Var* b = new_var(f.name, f.ty);
-        b->bf_obj = v;
-        b->bf = &f;
+        b->more().bf_obj = v;
+        b->more().bf = &f;
         declare(f.name, EntryKind::Var, b, 0, loc);
     }
 }
@@ -2060,7 +2060,7 @@ Stmt* Parser::local_decl() {
                 group->list().push_back(d);
                 if (!in_runtime()) {
                     v->cleanup = ds.cleanup;
-                    v->dtor_flag = built;
+                    v->more().dtor_flag = built;
                     live_.push_back({v, depth(), false, true});
                 }
                 if (built)

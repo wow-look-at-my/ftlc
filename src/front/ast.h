@@ -428,49 +428,58 @@ struct Var {
     static constexpr u8 pointee_const = 2;
     static constexpr u8 obj_vol = 4;
     static constexpr u8 closure_const = 8;
-    bool global = false;
-    bool tls = false;
-    bool tls_dyn = false;
-    bool tls_undef = false;
-    bool weak_undef = false;
-    bool undefined = false;
-    bool lazy_guard = false;
-    bool addr_taken = false;
-    bool written = false;
-    bool referenced = false;
-    bool is_const = false;
-    bool restrict_ptr = false;
-    bool has_init = false;
-    bool const_init = false;
-    bool outer_auto = false;
-    bool const_image = false;
-    bool const_agg = false;
-    bool ro_image = false;
-    u8 is_temp = 0;
+    bool global : 1 = false;
+    bool tls : 1 = false;
+    bool tls_dyn : 1 = false;
+    bool tls_undef : 1 = false;
+    bool weak_undef : 1 = false;
+    bool undefined : 1 = false;
+    bool lazy_guard : 1 = false;
+    bool addr_taken : 1 = false;
+    bool written : 1 = false;
+    bool referenced : 1 = false;
+    bool is_const : 1 = false;
+    bool restrict_ptr : 1 = false;
+    bool has_init : 1 = false;
+    bool const_init : 1 = false;
+    bool outer_auto : 1 = false;
+    bool const_image : 1 = false;
+    bool const_agg : 1 = false;
+    bool ro_image : 1 = false;
+    u8 is_temp : 2 = 0;
     static constexpr u8 call_copy = 2;
-    bool cap_ref = false;
-    bool fold_only = false;
-    bool nttp = false;
-    bool prvalue = false;
+    bool cap_ref : 1 = false;
+    bool fold_only : 1 = false;
+    bool nttp : 1 = false;
+    bool prvalue : 1 = false;
     u8 no_dtor = 0;
     static constexpr u8 stolen = 2;
-    bool in_return_slot = false;
-    u8 header_static = 0;
-    bool header_code_use = false;
+    bool in_return_slot : 1 = false;
+    u8 header_static : 2 = 0;
+    bool header_code_use : 1 = false;
     u32 unit = 0;
-    bool spec_def = false;
-    bool unused_cand = false;
-    bool viewed = false;
+    bool spec_def : 1 = false;
+    bool unused_cand : 1 = false;
+    bool viewed : 1 = false;
     SrcLoc loc;
     Type* ty;
     struct Func* cleanup = nullptr;
     i64 const_value = 0;
     Var* alias = nullptr;
-    Var* at_ptr = nullptr;
-    Var* bf_obj = nullptr;
-    const struct Field* bf = nullptr;
-    Type* sb_decl_ty = nullptr;
-    Var* dtor_flag = nullptr;
+    // What few variables have: more() makes it.
+    struct More {
+        Var* at_ptr = nullptr;
+        Var* bf_obj = nullptr;
+        const struct Field* bf = nullptr;
+        Type* sb_decl_ty = nullptr;
+        Var* dtor_flag = nullptr;
+    };
+    [[nodiscard]] Var* at_ptr() const { return more_.p ? more_.p->at_ptr : nullptr; }
+    [[nodiscard]] Var* bf_obj() const { return more_.p ? more_.p->bf_obj : nullptr; }
+    [[nodiscard]] const Field* bf() const { return more_.p ? more_.p->bf : nullptr; }
+    [[nodiscard]] Type* sb_decl_ty() const { return more_.p ? more_.p->sb_decl_ty : nullptr; }
+    [[nodiscard]] Var* dtor_flag() const { return more_.p ? more_.p->dtor_flag : nullptr; }
+    More& more() { return more_.p ? *more_.p : *(more_.p = node_arena().make<More>()); }
     Vec<u8> data;
     struct Reloc {
         u32 offset;
@@ -479,6 +488,14 @@ struct Var {
         i64 addend = 0;
     };
     Vec<Reloc> relocs;
+
+   private:
+    struct OwnMore {
+        More* p = nullptr;
+        OwnMore() = default;
+        OwnMore(const OwnMore& o) : p(o.p ? node_arena().make<More>(*o.p) : nullptr) {}
+        OwnMore& operator=(const OwnMore& o) { return p = o.p ? node_arena().make<More>(*o.p) : nullptr, *this; }
+    } more_;
 };
 
 enum class ExprKind : u8 {

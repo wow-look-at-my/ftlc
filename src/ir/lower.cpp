@@ -807,7 +807,7 @@ class Lowerer {
     static bool fresh_temporary(const Expr* a) {
         if (a->kind != ExprKind::AddrOf || a->a->kind != ExprKind::Var) return false;
         const Var* v = a->a->var;
-        return v->prvalue && !v->global && !v->at_ptr;
+        return v->prvalue && !v->global && !v->at_ptr();
     }
     Inst* iconst(i64 v, Ty ty) {
         Inst* i = emit(Op::Const, ty);
@@ -1109,7 +1109,7 @@ class Lowerer {
         for (Var* v : src->locals) v->id = id++;
         slots_.resize(id, nullptr);
         for (Var* v : src->locals)
-            if (!v->alias && !v->in_return_slot && !v->at_ptr) {
+            if (!v->alias && !v->in_return_slot && !v->at_ptr()) {
                 slots_[v->id] = new_alloca(v->ty->size, max<u32>(v->ty->align, v->align));
                 if (v->is_temp == Var::call_copy) [[unlikely]] slots_[v->id]->call_copy = true;
             }
@@ -1187,7 +1187,7 @@ class Lowerer {
         Block* last = cur_;
         Vec<Var*> zeroed;
         for (Var* v : src->locals)
-            if (v->ty->needs_zero_init() && !v->alias && !v->in_return_slot && !v->at_ptr
+            if (v->ty->needs_zero_init() && !v->alias && !v->in_return_slot && !v->at_ptr()
                 && (saw_goto_ || !decl_lowered_[v->id])
                 && !contains(src->params, v))
                 zeroed.push_back(v);
@@ -2547,7 +2547,7 @@ class Lowerer {
 #endif
         Var* a = v;
         while (a->alias) a = a->alias;
-        if (a->at_ptr) return load(a->at_ptr->ty, slots_[a->at_ptr->id]);
+        if (a->at_ptr()) return load(a->at_ptr()->ty, slots_[a->at_ptr()->id]);
         return slots_[v->id];
     }
     Inst* addr(Expr* e) {

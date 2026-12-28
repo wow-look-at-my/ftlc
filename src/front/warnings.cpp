@@ -2603,7 +2603,7 @@ static bool format_type_known(const Expr* e, bool cxx) {
     switch (e->kind) {
         case ExprKind::Var: {
             const Var* v = e->var;
-            if (!v || v->is_temp || v->sb_decl_ty) return false;
+            if (!v || v->is_temp || v->sb_decl_ty()) return false;
             if (v->loc.line == 0) return true;
             return diag_source_find_word(v->loc.line, "auto") == 0 && diag_source_find_word(v->loc.line, "decltype") == 0;
         }

@@ -910,7 +910,7 @@ Expr* Parser::elide_into(Expr* dst, Expr* src) {
     if (cxx() && !src->b->var->alias && dst->is_lvalue() && !trivial_temp_type(dst->ty)) {
         Var* tv = src->b->var;
         Var* at = new_temp(ptr(dst->ty), dst->loc);
-        tv->at_ptr = at;
+        tv->more().at_ptr = at;
         Expr* set = assign(var_ref(at, dst->loc), addr_of(dst));
         if (dst->ty->needs_zero_init())
             set = comma(

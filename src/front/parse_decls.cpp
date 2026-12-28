@@ -1178,7 +1178,7 @@ Expr* e = expression();
                         if (ref_var && rv->ty->copy_in) {
                             base = Types::qual(rv->ty->base, rv->cv & Var::obj_const ? Type::cv_const : 0);
                         } else if (ref_var) {
-                            base = rv->sb_decl_ty ? rv->sb_decl_ty : rv->ty;
+                            base = rv->sb_decl_ty() ? rv->sb_decl_ty() : rv->ty;
                         } else if ((e->xvalue || last->xvalue) && !temp
                                    && !(e->kind == ExprKind::Member && member_access_end)) {
                             const Expr* c = last->kind == ExprKind::Deref ? last->a : last;
@@ -1223,10 +1223,10 @@ Expr* e = expression();
                         base = e->a->ty;
                     if (Var* cv = ref_param && ref_param->kind == EntryKind::Var ? static_cast<Var*>(ref_param->p)
                                                                                  : nullptr;
-                        cv && cv->sb_decl_ty)
-                        base = cv->sb_decl_ty;
+                        cv && cv->sb_decl_ty())
+                        base = cv->sb_decl_ty();
                     else if (cv && !cv->global && !lambdas_.empty() && fn_ && !contains(fn_->locals, cv)
-                             && !cv->bf && !cv->ty->copy_in && !cv->is_temp
+                             && !cv->bf() && !cv->ty->copy_in && !cv->is_temp
                              && cv->name != S_this)
                         base = cv->ty->kind == TypeKind::Ref
                             ? cv->ty

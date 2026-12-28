@@ -44,7 +44,7 @@ Func* Parser::tls_lazy_func(SrcLoc loc) {
 
 void Parser::outer_auto_use(Var* v, SrcLoc loc) {
     Func* g = fn_;
-    while (g && !owns_var(g, v) && !(v->bf_obj && owns_var(g, v->bf_obj)))
+    while (g && !owns_var(g, v) && !(v->bf_obj() && owns_var(g, v->bf_obj())))
         g = g->cls && g->cls->is_struct() && g->cls->sd->is_closure ? g->cls->sd->closure_of : nullptr;
     for (Type* c = cur_class_; g && c && c->is_struct() && !c->sd->is_closure; c = c->sd->outer)
         if (any_of(c->sd->local_names, [&](const StructDef::LocalName& l) { return l.p == v; })) g = nullptr;
@@ -64,7 +64,7 @@ Expr* Parser::use_var(Var* v, SrcLoc loc) {
         return e;
     }
     if (v->outer_auto && !unevaluated() && fn_ != requires_fn_) [[unlikely]] outer_auto_use(v, loc);
-    if (v->bf && !captures_bitfield(v)) return member(use_var(v->bf_obj, loc), *v->bf);
+    if (v->bf() && !captures_bitfield(v)) return member(use_var(v->bf_obj(), loc), *v->bf());
     if (v->const_agg && !v->global && !constexpr_image_of_.empty() && fn_ && !owns_var(fn_, v))
         if (auto it = constexpr_image_of_.find(v); it != constexpr_image_of_.end()) return var_ref(it->second, loc);
     if (lambdas_.empty() ||v->global || fn_ != lambdas_.back()->fn || owns_var(fn_, v)) return var_ref(v, loc);
@@ -82,8 +82,8 @@ Expr* Parser::use_var(Var* v, SrcLoc loc) {
 }
 
 bool Parser::captures_bitfield(Var* v) {
-    return v->bf->bit_width && !v->bf_obj->global && !lambdas_.empty() && fn_ == lambdas_.back()->fn
-        && !owns_var(fn_, v->bf_obj);
+    return v->bf()->bit_width && !v->bf_obj()->global && !lambdas_.empty() && fn_ == lambdas_.back()->fn
+        && !owns_var(fn_, v->bf_obj());
 }
 
 bool Parser::can_capture(Var* v, usize level) const {
@@ -126,8 +126,8 @@ Expr* Parser::captured_ref(Var* v, usize level, SrcLoc loc) {
         bool init_cap = init;
         if (!init)
             init = level > 0 && !owns_var(lambdas_[level - 1]->fn, v) ? captured_ref(v, level - 1, loc)
-                : v->bf ? member(var_ref(v->bf_obj, loc), *v->bf) : var_ref(v, loc);
-        if (v->bf && by_ref)
+                : v->bf() ? member(var_ref(v->bf_obj(), loc), *v->bf()) : var_ref(v, loc);
+        if (v->bf() && by_ref)
             fatal(loc, "cannot bind bit-field '{}' to a reference", String(interner().name(v->name)));
         if (L->coro_body && !init_cap && !is_this) by_ref = true;
         Type* vt = unref(v->ty);
@@ -314,7 +314,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
                     ie = make_init_list(instantiate_class(static_cast<TemplateDef*>(il->p), {{Types::unqual(et), 0}}), list,
                                         id.loc());
                 } else if (by_ref && is(Tok::Ident) && (toks_[pos_ + 1].kind == Tok::Comma || toks_[pos_ + 1].kind == Tok::RBrack)) {
-                    if (const Entry* e = lookup(peek().sym); e && e->kind == EntryKind::Var && !static_cast<Var*>(e->p)->bf)
+                    if (const Entry* e = lookup(peek().sym); e && e->kind == EntryKind::Var && !static_cast<Var*>(e->p)->bf())
                         ie = use_var(static_cast<Var*>(e->p), peek().loc()), next();
                 }
                 init_caps.push_back({id.sym, ie ? ie : assignment()});
@@ -449,7 +449,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     usize enclosing = lambdas_.size();
     lambdas_.push_back(L);
     for (auto& [ev, r] : L->explicit_caps)
-        if (!ev->global && (!ev->bf || captures_bitfield(ev))) captured_ref(ev, lambdas_.size() - 1, loc);
+        if (!ev->global && (!ev->bf() || captures_bitfield(ev))) captured_ref(ev, lambdas_.size() - 1, loc);
     Stmt* body = function_block(depth());
     if (lambdas_.size() > enclosing) lambdas_.resize(enclosing);
     for (auto& c : L->caps)
@@ -785,10 +785,10 @@ Expr* Parser::generic_lambda(LambdaCtx* L, Vec<Pair<u32, Var*>>& init_vars, SrcL
                 if (!e || e->depth != d || e->kind != EntryKind::Var) continue;
                 Var* v = static_cast<Var*>(e->p);
                 if (v->global || interner().name(sym).starts_with("__")) continue;
-                if (v->bf ? !v->bf->bit_width || v->bf_obj->global : !in_lambda || owns_var(fn_, v)) continue;
+                if (v->bf() ? !v->bf()->bit_width || v->bf_obj()->global : !in_lambda || owns_var(fn_, v)) continue;
                 if ((v->name != S_this && !mentioned(sym)) || constexpr_image_of_.contains(v)) continue;
                 if (in_lambda && !can_capture(v, lambdas_.size() - 1)) continue;
-                if (v->bf && L->default_ref)
+                if (v->bf() && L->default_ref)
                     fatal(loc, "cannot bind bit-field '{}' to a reference", String(interner().name(sym)));
                 if (!captured(v)) caps.push_back({v, L->default_ref && v->name != S_this});
             }
@@ -1363,13 +1363,13 @@ void Parser::lambda_body(GenericLambda* g, Type* cls, Func* f, Vec<Var*>& params
         if (!c.by_ref && !fd.is_const && !own) r->cv |= Var::closure_const;
         if (c.by_ref ? (Types::pointee_cv(fd.ty) & Type::cv_volatile) != 0 : fd.is_volatile) r->cv |= Var::obj_vol;
         if (c.var && c.var->const_init) r->const_init = true, r->const_value = c.var->const_value;
-        if (c.var && !c.var->is_temp && (c.var->sb_decl_ty || (c.var->ty->kind == TypeKind::Ref && !c.var->ty->copy_in)))
-            r->sb_decl_ty = c.var->sb_decl_ty ? c.var->sb_decl_ty : c.var->ty;
-        else if (c.var && !c.var->is_temp && !c.var->bf)
-            r->sb_decl_ty = Types::qual(c.var->ty->copy_in ? c.var->ty->base : c.var->ty, (c.var->is_const || (c.var->cv & Var::obj_const) ? Type::cv_const : 0)
+        if (c.var && !c.var->is_temp && (c.var->sb_decl_ty() || (c.var->ty->kind == TypeKind::Ref && !c.var->ty->copy_in)))
+            r->more().sb_decl_ty = c.var->sb_decl_ty() ? c.var->sb_decl_ty() : c.var->ty;
+        else if (c.var && !c.var->is_temp && !c.var->bf())
+            r->more().sb_decl_ty = Types::qual(c.var->ty->copy_in ? c.var->ty->base : c.var->ty, (c.var->is_const || (c.var->cv & Var::obj_const) ? Type::cv_const : 0)
                                                        | (c.var->cv & Var::obj_vol ? Type::cv_volatile : 0));
         else if (!c.by_ref && (!c.var || c.var->is_temp))
-            r->sb_decl_ty = Types::unqual(vt);
+            r->more().sb_decl_ty = Types::unqual(vt);
         Expr* self_e = var_node(self, self->ty, loc);
         Expr* m = member(pointee_obj(cls, self_e), fd);
         Stmt* d = decl_stmt(r, loc);
@@ -1419,7 +1419,7 @@ void Parser::deduce_return(Expr* e, bool parens, Var* id_var) {
         return;
     }
     if (f->ty->base != decltype_auto_ret_) id_var = nullptr;
-    Type* dt = id_var ? (id_var->sb_decl_ty ? id_var->sb_decl_ty : id_var->ty) : nullptr;
+    Type* dt = id_var ? (id_var->sb_decl_ty() ? id_var->sb_decl_ty() : id_var->ty) : nullptr;
     if (dt && dt->kind == TypeKind::Ref && !dt->copy_in) {
         f->ty->base = dt;
         return;

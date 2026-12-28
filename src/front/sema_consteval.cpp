@@ -797,7 +797,7 @@ struct ConstEval {
         }
         if (!v->alias && !v->in_return_slot)
             if (u32* slot = env_find(v)) return ptr_of(*slot, 0);
-        if (v->at_ptr) return load(var_addr(v->at_ptr), v->at_ptr->ty);
+        if (v->at_ptr()) return load(var_addr(v->at_ptr()), v->at_ptr()->ty);
         if (Var* a = elided(v)) return a == v ? ret_slot() : var_addr(a);
         u32 b = new_block(width(v->ty));
         if (!ok) return 0;
@@ -2021,7 +2021,7 @@ struct ConstEval {
     void jumped_past(Stmt* s) {
         if (s->kind == StmtKind::Block && !s->is_default)
             for (Stmt* c : s->clist()) jumped_past(c);
-        if (Var* v = s->kind == StmtKind::Decl ? s->var : nullptr; v && !v->global && !v->at_ptr && !v->in_return_slot
+        if (Var* v = s->kind == StmtKind::Decl ? s->var : nullptr; v && !v->global && !v->at_ptr() && !v->in_return_slot
             && !elided(v) && (!s->expr || s->expr->kind == ExprKind::Int) && s->clist().empty())
             if (u32 b = decl_block(v); ok) uninit_check(b, s);
     }

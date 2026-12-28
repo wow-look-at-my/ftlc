@@ -169,7 +169,7 @@ void Parser::contract_result() {
     Var* r = post_exit_->result;
     if (ret_slot_) {
         r = new_temp(rt, loc);
-        r->at_ptr = ret_slot_, r->no_dtor = true;
+        r->more().at_ptr = ret_slot_, r->no_dtor = true;
     } else {
         r->is_temp = false;
         r->ty = rt;

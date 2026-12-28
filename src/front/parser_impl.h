@@ -2129,7 +2129,7 @@ class Parser {
         if (x->kind == ExprKind::InitList)
             for (Expr* a : x->args()) list_prvalues(a, out);
         else if (x->kind == ExprKind::Comma && x->b->kind == ExprKind::Var && x->b->var->prvalue)
-            out.push_back({x->b->var, x->b->var->at_ptr, x->b->var->no_dtor});
+            out.push_back({x->b->var, x->b->var->at_ptr(), x->b->var->no_dtor});
     }
     template <class F>
     bool probe_list(Expr* list, F f) {
@@ -2140,7 +2140,7 @@ class Parser {
         Vec<Expr*> cleanups;
         for (Expr* c : calls) cleanups.push_back(c->b);
         bool ok = softly(f);
-        for (Elided& e : was) e.v->at_ptr = e.at_ptr, e.v->no_dtor = e.no_dtor;
+        for (Elided& e : was) e.v->more().at_ptr = e.at_ptr, e.v->no_dtor = e.no_dtor;
         for (usize i = 0; i < calls.size(); ++i) calls[i]->b = cleanups[i];
         return ok;
     }
