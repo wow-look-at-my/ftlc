@@ -608,11 +608,12 @@ u32 Parser::ns_depth(u32 n) const {
 }
 
 bool Parser::using_visible(usize at) const {
-    if (at < tu_start_ && view_pos() >= tu_start_ && !using_views_.empty() && !in_instance()
-        && tu_count_ < parse_setup.unit_reads->size())
-        if (auto it = using_views_.find(at); it != using_views_.end() && it->second.first != tu_count_
-            && !(it->second.second && reads_have((*parse_setup.unit_reads)[tu_count_], it->second.second)))
+    if (at < tu_start_ && !using_views_.empty() && !in_instance() && tu_count_ < parse_setup.unit_reads->size()) {
+        const usize unit = unit_at_pos();
+        if (auto it = using_views_.find(at); it != using_views_.end() && it->second.first != unit
+            && !(it->second.second && reads_have((*parse_setup.unit_reads)[unit], it->second.second)))
             return false;
+    }
     if (at <= view_pos() || in_instance()) return true;
     for (Type* c = cur_class_; c; c = c->sd->outer)
         if (c->sd->tmpl) return true;
