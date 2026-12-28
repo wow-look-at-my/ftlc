@@ -895,18 +895,13 @@ bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, Src
             }))
             return false;
         if (fwd || t->class_fwd) return true;
-        // __COUNTER__ gives each reading of one definition other numbers, and other names that end with a number.
-        auto numbered = [&](const Token& x) {
-            StringView n = interner().name(x.sym);
-            return !n.empty() && n.back() >= '0' && n.back() <= '9';
-        };
+        // Macros can change the text of one definition from unit to unit: __COUNTER__ does.
+        if (diag_where(toks_[t->pos].loc()) == diag_where(toks_[td->pos].loc())) return true;
         for (usize i = t->pos, j = td->pos, depth = 0;; ++i, ++j) {
             // The class parser moves `friend` to the front of a declaration.
             while (toks_[i].kind == Tok::Ident && toks_[i].sym == S_friend) ++i;
             while (toks_[j].kind == Tok::Ident && toks_[j].sym == S_friend) ++j;
-            const Token &x = toks_[i], &y = toks_[j];
-            if (x.kind == Tok::Eof || x.kind != y.kind) return false;
-            if (x.kind == Tok::Ident && x.sym != y.sym && !(numbered(x) && numbered(y))) return false;
+            if (toks_[i].kind == Tok::Eof || !c_same_text(i, j, 1)) return false;
             depth += toks_[i].kind == Tok::LBrace;
             if (toks_[i].kind == Tok::RBrace && --depth == 0) return true;
         }
