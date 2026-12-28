@@ -1031,13 +1031,13 @@ Type* Parser::gnu_vector(Type* elem, i64 bytes, SrcLoc loc) {
     String key = Types::str(elem) + "," + std::to_string(bytes);
     Type*& t = gnu_vector_types_[key];
     if (t) return t;
-    t = arena().make<Type>();
+    t = node_arena().make<Type>();
     t->kind = TypeKind::Struct;
     t->size = u32(bytes);
     t->align = u32(min<i64>(bytes, 64));
     t->base = elem;
     t->count = bytes / elem->size;
-    t->sd = arena().make<StructDef>();
+    t->sd = node_arena().make<StructDef>();
     t->sd->name = interner().intern("__vector(" + key + ")");
     t->sd->fields.push_back({interner().intern("__ftl_vlanes"), array(elem, t->count), 0, nullptr});
     mark_member_name(t->sd->fields.back().name);
@@ -1976,7 +1976,7 @@ bool Parser::c_declares_const(usize k, bool spec_const) const {
 Type* Parser::const_ptr_of(Type* base, bool pointee) {
     Type*& t = (pointee ? pointee_const_ptrs_ : const_ptrs_)[base];
     if (!t) {
-        t = arena().make<Type>();
+        t = node_arena().make<Type>();
         *t = *ptr(base);
         t->ptr_cache = nullptr;
         if (pointee) t->pcv |= Type::cv_const;
@@ -1994,7 +1994,7 @@ Type* Parser::qualified_type(Type* base, bool atomic) {
     }
     Type*& t = (atomic ? atomic_types_ : volatile_types_)[base];
     if (!t) {
-        t = arena().make<Type>();
+        t = node_arena().make<Type>();
         *t = *base;
         t->ptr_cache = nullptr;
         t->quals = nullptr;

@@ -3,12 +3,14 @@
 
 #include "front/ast.h"
 #include "front/lexer.h"
+#include "support/coldstore.h"
 
 namespace Ftl {
 
 void* AstArena::refill(usize size, usize align) {
     usize chunk = size + align > arena_chunk_size ? size + align : arena_chunk_size;
     void* m = chunk == arena_chunk_size ? new_arena_chunk() : std::malloc(chunk);
+    if (chunk == arena_chunk_size) Cold::add(m, Cold::Phase::Front);
     chunks.push_back({m, chunk});
     cur = reinterpret_cast<usize>(m);
     end = cur + chunk;
@@ -180,7 +182,7 @@ Type *char8_type, *char16_type, *char32_type, *wchar_type;
 Type *schar_type, *llong_type, *ullong_type, *ldouble_type, *float32_type, *float64_type, *float32x_type;
 
 static Type* basic(TypeKind k, u32 size) {
-    Type* t = arena().make<Type>();
+    Type* t = node_arena().make<Type>();
     t->kind = k;
     t->size = size;
     t->align = size ? size : 1;
@@ -204,7 +206,7 @@ void init() {
     double_type = basic(TypeKind::Double, 8);
     string_type = basic(TypeKind::Struct, 0);
     string_type->std_string = true;
-    string_type->sd = arena().make<StructDef>();
+    string_type->sd = node_arena().make<StructDef>();
     string_type->sd->name = interner().intern("basic_string");
     string_type->sd->std_string = true;
     string_type->sd->complete = true;
@@ -276,7 +278,7 @@ Type* qual(Type* t, u8 cv) {
     if (t->kind == TypeKind::Array && !t->cv) {
         Type* b = qual(t->base, cv);
         if (b == t->base) return t;
-        Type* a = arena().make<Type>();
+        Type* a = node_arena().make<Type>();
         *a = *t;
         a->ptr_cache = nullptr;
         a->quals = nullptr;
@@ -288,7 +290,7 @@ Type* qual(Type* t, u8 cv) {
     cv |= t->cv;
     for (Type* q = u->quals; q; q = q->quals)
         if (q->cv == cv) return q;
-    Type* q = arena().make<Type>();
+    Type* q = node_arena().make<Type>();
     *q = *u;
     q->ptr_cache = nullptr;
     q->cv = cv;
@@ -360,7 +362,7 @@ Type* vector(Type* elem) {
     t->align = vector_align;
     t->base = elem;
     t->std_vector = true;
-    auto* sd = arena().make<StructDef>();
+    auto* sd = node_arena().make<StructDef>();
     sd->name = interner().intern("vector");
     sd->std_vector = true;
     sd->complete = true;

@@ -85,7 +85,8 @@ String read_source(const char* path) {
     return s;
 }
 
-StringView read_included_file(const char* path, String& owned) {
+// A caller that copies the text passes keep = false, and 'owned' then holds it.
+StringView read_included_file(const char* path, String& owned, bool keep = true) {
     if (int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC); fd >= 0) {
         struct stat st;
         bool known = fstat(fd, &st) == 0;
@@ -95,7 +96,9 @@ StringView read_included_file(const char* path, String& owned) {
         }
         if (known && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < (1 << 20)) {
             usize want = usize(st.st_size), n = 0;
-            char* buf = static_cast<char*>(Ftl::arena().alloc(want, 1));
+            if (!keep) owned.resize(want);
+            char* buf = keep ? static_cast<char*>(Ftl::arena().alloc(want + 1, 1)) : owned.data();
+            buf[want] = 0;
             for (long k; n < want && (k = read(fd, buf + n, want - n)) > 0;) n += usize(k);
             close(fd);
             if (n == want) {
@@ -112,8 +115,8 @@ StringView read_included_file(const char* path, String& owned) {
 }
 
 String (*included_text_filter)(StringView) = nullptr;
-StringView read_included(const char* path, String& owned) {
-    StringView s = read_included_file(path, owned);
+StringView read_included(const char* path, String& owned, bool keep = true) {
+    StringView s = read_included_file(path, owned, keep);
     if (included_text_filter) owned = included_text_filter(s), s = owned;
     return s;
 }
@@ -555,9 +558,7 @@ struct IncludePlan : Ftl::ProgramFiles {
             } else {
                 String& owned = *p->late_owned.emplace_back(std::make_unique<String>());
                 body = read_included(found.c_str(), owned);
-                if (owned.empty()) owned = String(body);
-                body = owned;
-                lines = u32(std::ranges::count(owned, '\n')) + 2;
+                lines = u32(std::ranges::count(body, '\n')) + 2;
             }
             p->late_files.push_back({body, p->next_line});
             p->map.push_back({.file = found, .first = p->next_line, .orig_line = 1});
@@ -921,7 +922,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                     auto [file, fresh] = file_of(found, dir_at, search_of[f], system[f]);
                     if (fresh) {
                         String owned;
-                        StringView body = read_included(found.c_str(), owned);
+                        StringView body = read_included(found.c_str(), owned, false);
                         usize off_b = usize(b - text.data()), off_e = usize(e - text.data()),
                               off_h = usize(h - text.data()), off_c = usize(counted - text.data());
                         add(body, {});

@@ -265,7 +265,7 @@ Type* Parser::nested_type_full(Type* base) {
     if ((base->kind == TypeKind::TParam || (base->kind == TypeKind::Dep && base->count != Type::ctad_count))
         && is(Tok::ColonColon) && peek(1).kind == Tok::Ident) {
         while (tree_mode_ && is(Tok::ColonColon) && peek(1).kind == Tok::Ident && peek(2).kind != Tok::Lt) {
-            auto* n = arena().make<DepNode>();
+            auto* n = node_arena().make<DepNode>();
             n->op = DepOp::Member, n->sym = peek(1).sym, n->pos = u32(pos_), n->qual = base;
             base = dep_type();
             base->dep = n;
@@ -851,7 +851,7 @@ DeclSpec Parser::decl_spec_impl(Type* base) {
                             Type* top = nullptr;
                             Type** link = &top;
                             for (Type* t = base; t->kind == TypeKind::Array || (t->is_ptr() && !t->cv); t = t->base) {
-                                Type* c = arena().make<Type>();
+                                Type* c = node_arena().make<Type>();
                                 *c = *t;
                                 c->ptr_cache = c->quals = nullptr;
                                 *link = c, link = &c->base;
@@ -997,7 +997,7 @@ DeclSpec Parser::decl_spec_impl(Type* base) {
                     next();
                     Type* sig = type_name();
                     if (sig->kind == TypeKind::Func && last_ref_qual_ == 2 && n == "move_only_function") {
-                        Type* rs = arena().make<Type>();
+                        Type* rs = node_arena().make<Type>();
                         *rs = *sig;
                         rs->mref = 2;
                         sig = rs;
@@ -1571,7 +1571,7 @@ Type* Parser::struct_spec() {
     if (!slot || own_class || shadow || (cxx() && depth() == 0 && slot->sd->local_fn && !anon)
         || (slot->sd->complete && (is(Tok::LBrace) || (cxx() && is(Tok::Colon))) && depth() > 0)) {
         if (!anon && fn_ && depth() > 0) block_tags_.push_back({depth(), key, slot});
-        StructDef* sd = arena().make<StructDef>();
+        StructDef* sd = node_arena().make<StructDef>();
         sd->name = name;
         sd->ns = cur_ns_;
         sd->outer = nest ? nested_outer_ : nullptr;
@@ -1586,7 +1586,7 @@ Type* Parser::struct_spec() {
             if (in->cls && in->cls->is_struct()) sd->local_in = in->cls;
         }
         nested_outer_ = nullptr;
-        slot = arena().make<Type>();
+        slot = node_arena().make<Type>();
         slot->kind = TypeKind::Struct;
         slot->sd = sd;
         sd->is_union = is_union;
@@ -1840,7 +1840,7 @@ Type* Parser::enum_spec(StructDef* owner) {
     };
     auto scope_prefix = [&] { return owner ? String(interner().name(owner->name)) + "::" : ns_prefix(cur_ns_); };
     auto new_enum = [&](String key) {
-        Type* t = arena().make<Type>();
+        Type* t = node_arena().make<Type>();
         retype(t, underlying, true);
         enum_key_used_.insert(key);
         EnumDef& d = enums_[t];
@@ -1863,7 +1863,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         if (prior) {
             enum_ty = prior;
         } else if (!in_runtime()) {
-            enum_ty = arena().make<Type>();
+            enum_ty = node_arena().make<Type>();
             retype(enum_ty, int_type, false);
             enums_[enum_ty].c_fwd = true;
             enums_[enum_ty].c_fwd_packed = packed;
@@ -2141,7 +2141,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         }
         if (!cxx() && !fixed && enum_ty == int_type && !any_negative) enum_ty = uint_type;
         if (!cxx() && !fixed && !in_runtime() && !consts.empty()) {
-            Type* d = c_forward ? c_forward : arena().make<Type>();
+            Type* d = c_forward ? c_forward : node_arena().make<Type>();
             Type *pc = c_forward ? c_forward->ptr_cache : nullptr, *uq = c_forward ? c_forward->unq : nullptr;
             Type* qs = c_forward ? c_forward->quals : nullptr;
             *d = *enum_ty;
@@ -3480,7 +3480,7 @@ bool Parser::nx_operand_at(Vec<Var*>* params, const Vec<u32>& packs, bool& ne) {
     Override sv_con(last_contracts_, last_contracts_);
     Override sv_fn(fn_, fn_);
     if (!fn_) {
-        fn_ = arena().make<Func>();
+        fn_ = node_arena().make<Func>();
         fn_->ty = Types::func(void_type, {}, false);
     }
     bool evaluated = noexcept_operand(params, packs, ne);
@@ -3489,7 +3489,7 @@ bool Parser::nx_operand_at(Vec<Var*>* params, const Vec<u32>& packs, bool& ne) {
 }
 
 void Parser::declare_this(Type* cls, u8 cv) {
-    this_var_ = arena().make<Var>();
+    this_var_ = node_arena().make<Var>();
     this_var_->name = S_this;
     this_var_->ty = ptr(cv ? Types::qual(cls, cv) : cls);
     if (cv & Type::cv_const) this_var_->cv = Var::pointee_const;
@@ -4412,13 +4412,13 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
             restore_quals();
             Func* saved_fn = fn_;
             Var* saved_this = this_var_;
-            if (!trailing_fn_) trailing_fn_ = arena().make<Func>();
+            if (!trailing_fn_) trailing_fn_ = node_arena().make<Func>();
             if (!fn_) fn_ = trailing_fn_;
             Type* cls = cur_class_ ? cur_class_ : body_class_ ? body_class_ : qc;
             bool other_this = cls && this_var_ && this_var_->name == S_this && this_var_->ty->kind == TypeKind::Ptr
                 && this_var_->ty->base->is_struct() && this_var_->ty->base->sd != cls->sd;
             if (cls && (!this_var_ || other_this)) {
-                this_var_ = arena().make<Var>();
+                this_var_ = node_arena().make<Var>();
                 this_var_->name = S_this;
                 u8 tcv = (last_const_qual_ ? Type::cv_const : 0) | (last_vol_qual_ ? Type::cv_volatile : 0);
                 this_var_->ty = ptr(tcv ? Types::qual(cls, tcv) : cls);
@@ -4604,7 +4604,7 @@ void Parser::using_declaration() {
                     return;
                 }
                 if (!e && is_concept_sym(mapped)) {
-                    ConceptDef* alias = arena().make<ConceptDef>(*concept_defs_[mapped]);
+                    ConceptDef* alias = node_arena().make<ConceptDef>(*concept_defs_[mapped]);
                     alias->ns = cur_ns_;
                     add_concept(sym, alias);
                     pos_ += k + 4;
@@ -4698,7 +4698,7 @@ void Parser::using_declaration() {
         ConceptDef* c = concept_defs_[sym];
         while (c->other && ns_effective(c->ns) != ns_effective(u32(q))) c = c->other;
         if (ns_effective(c->ns) == ns_effective(cur_ns_)) return;
-        ConceptDef* alias = arena().make<ConceptDef>(*c);
+        ConceptDef* alias = node_arena().make<ConceptDef>(*c);
         alias->ns = cur_ns_;
         add_concept(sym, alias);
         return;
@@ -5217,7 +5217,7 @@ void Parser::file_scope_asm() {
             g->data = std::move(bytes);
             g->has_init = true;
             if (align > 1) {
-                Type* et = arena().make<Type>();
+                Type* et = node_arena().make<Type>();
                 *et = *char_type;
                 et->align = align;
                 g->ty = Types::array(et, i64(g->data.size()));
@@ -5540,7 +5540,7 @@ void Parser::file_scope_asm() {
     out += "\x0F\x0B";
     lx_.strings.push_back(std::move(out));
     af.code = lx_.strings.size() - 1;
-    af.host = arena().make<Func>();
+    af.host = node_arena().make<Func>();
     af.host->name = interner().intern("__ftl_asm_code" + std::to_string(file));
     af.host->ty = func(void_type, {}, false);
     af.host->loc = loc;
@@ -5614,7 +5614,7 @@ bool Parser::guide_decl(TemplateDef* td) {
     const Entry* e = toks_[k + 1].kind == Tok::Arrow ? lookup(peek(off).sym) : nullptr;
     if (!e || e->kind != EntryKind::Template || !static_cast<TemplateDef*>(e->p)->is_class) return false;
     pos_ += off;
-    TemplateDef* g = td ? td : arena().make<TemplateDef>();
+    TemplateDef* g = td ? td : node_arena().make<TemplateDef>();
     if (!td) g->ns = cur_ns_, g->owner = static_cast<TemplateDef*>(e->p)->owner;
     g->name = peek().sym;
     g->is_ctor = true;
@@ -5994,7 +5994,7 @@ void Parser::top_level() {
                 if (std_alias(n, false) || ranges_alias(n)) return;
                 int target = namespace_alias_target();
                 if (target >= 0)
-                    declare(n, EntryKind::Namespace, arena().make<u8>(), target, peek().loc());
+                    declare(n, EntryKind::Namespace, node_arena().make<u8>(), target, peek().loc());
                 cur_ns_ = saved;
                 return;
             }
@@ -6376,7 +6376,7 @@ void Parser::top_level() {
                             best = td, best_args = std::move(got);
                             break;
                         }
-                        Func* sf = arena().make<Func>();
+                        Func* sf = node_arena().make<Func>();
                         sf->ty = ty;
                         sf->inst_of = td;
                         stand_ins.push_back(sf);
@@ -6407,7 +6407,7 @@ void Parser::top_level() {
                     deleted_templates_ = true;
                 }
                 if (!spec_pending_ && !in_runtime()) {
-                    Func* d = arena().make<Func>();
+                    Func* d = node_arena().make<Func>();
                     d->name = name;
                     d->ns = cur_ns_;
                     d->ty = ty;
@@ -6554,7 +6554,7 @@ void Parser::top_level() {
                     && warn_on(Warn::IncompleteParameter))
                     incomplete_params(f, dloc);
                 if (!fn_try && in_runtime() && f->runtime && f->ty->base != auto_ret_) {
-                    f->lazy = arena().make<LazyBody>(pos_, params);
+                    f->lazy = node_arena().make<LazyBody>(pos_, params);
                     skip_braces();
                     return;
                 }
@@ -6562,7 +6562,7 @@ void Parser::top_level() {
                     && !f->referenced && !(f->attrs & FnAttr::Naked)
                     && !header_statics_parsed_.insert(u64{diag_text_line(dloc.line)} << 32 | f->name).second) {
                     f->def_loc = dloc;
-                    f->lazy = arena().make<LazyBody>(pos_, params);
+                    f->lazy = node_arena().make<LazyBody>(pos_, params);
                     skip_braces();
                     return;
                 }
@@ -6923,7 +6923,7 @@ void Parser::leave_bodies(usize n) {
 
 Func* Parser::global_init_func() {
     if (!global_init_) {
-        global_init_ = arena().make<Func>();
+        global_init_ = node_arena().make<Func>();
         global_init_->name = interner().intern("__ftl_global_init");
         global_init_->ty = func(void_type, {}, false);
         global_init_->body = mk_stmt(StmtKind::Block, {});

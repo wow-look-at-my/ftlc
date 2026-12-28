@@ -707,7 +707,7 @@ void Parser::made_weak(const void* e) {
 }
 
 Type* Parser::aligned_type(Type* base, u32 align) {
-    Type* t = arena().make<Type>();
+    Type* t = node_arena().make<Type>();
     *t = *base;
     t->ptr_cache = nullptr;
     t->quals = nullptr;
@@ -804,7 +804,7 @@ Func* Parser::make_method(Type* cls, u32 name, Type* fty, Vec<Var*>& params, boo
         fty->params.insert(fty->params.begin(), self->ty);
     }
     add_sret_param(fty, params);
-    Func* f = arena().make<Func>();
+    Func* f = node_arena().make<Func>();
     f->pack_syms = packs_of(fty);
     MethodPrefix& mp = method_prefixes_[cls->sd];
     if (!mp.set || mp.name != cls->sd->name || mp.ns != cls->sd->ns) {
@@ -1255,7 +1255,7 @@ bool Parser::declares_member(StructDef* sd, u32 name) {
 i64 Parser::static_slot(StructDef* sd, u32 name, bool enumerators) {
     MethodIndex* ix = (enumerators ? sd->enumerators.size() : sd->statics.size()) <= 16 ? nullptr
         : sd->method_index                                                             ? sd->method_index
-                                                                                       : (sd->method_index = arena().make<MethodIndex>());
+                                                                                       : (sd->method_index = node_arena().make<MethodIndex>());
     if (enumerators)
         return first_named(ix ? ix->enumerators : no_slots_, sd->enumerators, name, [](const auto& e) { return e.sym; });
     return first_named(ix ? ix->statics : no_slots_, sd->statics, name, [](const auto& e) { return e.first; });
@@ -2965,7 +2965,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             Type* sv_qual = qual_class_;
             Type* ft = declarator(ds, &fname, &params);
             if (is_friend) qual_class_ = sv_qual;
-            if (ft == ds.ty && ft->kind == TypeKind::Func) ft = arena().make<Type>(*ft);
+            if (ft == ds.ty && ft->kind == TypeKind::Func) ft = node_arena().make<Type>(*ft);
             nx_defer_ok_ = false;
             usize nx_at = nx_defer_at_ ? settle_member_nx(ft, params) : 0;
             usize decl_end = pos_;
@@ -3006,7 +3006,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 }
                 if (is_friend && is(Tok::Assign) && is_ident(S_delete, 1)) {
                     if (!in_runtime()) {
-                        Func* d = arena().make<Func>();
+                        Func* d = node_arena().make<Func>();
                         d->name = fname;
                         d->ns = friend_ns >= 0 ? u32(friend_ns) : cur_ns_;
                         d->ty = ft;
@@ -3043,7 +3043,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     if (is(Tok::LBrace)) {
                         friends.push_back({f, params, pos_});
                         if (sd->tmpl && !f->body) {
-                            f->lazy = arena().make<LazyBody>(pos_, params);
+                            f->lazy = node_arena().make<LazyBody>(pos_, params);
                             f->friend_of = st;
                         }
                         skip_braces();
@@ -3082,7 +3082,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 break;
             }
             if (is_static || ds.is_static) {
-                Var* g = arena().make<Var>();
+                Var* g = node_arena().make<Var>();
                 String full = String(interner().name(sd->name)) + "::" + String(interner().name(fname));
                 g->name = interner().intern(full);
                 g->global = true;
@@ -3880,7 +3880,7 @@ Type* Parser::class_body(Type* st, u32 name) {
         if (fr.f->body) continue;
         fr.f->in_class = true;
         if (sd->tmpl || class_body_depth_ > 1) {
-            fr.f->lazy = arena().make<LazyBody>(fr.at, fr.params);
+            fr.f->lazy = node_arena().make<LazyBody>(fr.at, fr.params);
             fr.f->friend_of = st;
             continue;
         }
@@ -3988,7 +3988,7 @@ bool Parser::explicit_spec() {
     i64 v = 1;
     Func* sv_fn = fn_;
     if (!fn_) {
-        fn_ = arena().make<Func>();
+        fn_ = node_arena().make<Func>();
         fn_->ty = Types::func(void_type, {}, false);
     }
     bool formed = false;
@@ -4155,7 +4155,7 @@ void Parser::declare_lazy_decls(Type* st, const Vec<usize>& todo) {
         u32 fname;
         Vec<Var*> params;
         Type* ft = declarator(ds, &fname, &params);
-        if (ft == ds.ty && ft->kind == TypeKind::Func) ft = arena().make<Type>(*ft);
+        if (ft == ds.ty && ft->kind == TypeKind::Func) ft = node_arena().make<Type>(*ft);
         complete_lazy(ft);
         deduced_return(ds, ft);
         Func* f = make_method(st, fname, ft, params, ds.is_static);
@@ -4367,7 +4367,7 @@ void Parser::member_tail_rest(Func* f, Vec<Var*>& params, bool listed) {
                    && (mn == "operator<=>" || mn == "operator==" || mn == "operator!=" || mn == "operator<"
                        || mn == "operator<=" || mn == "operator>" || mn == "operator>=")) {
             if (defaulted_cmp(f->ty, f, f->cls->sd, mn)) {
-                f->lazy = arena().make<LazyBody>(0, params);
+                f->lazy = node_arena().make<LazyBody>(0, params);
                 expect(Tok::Semi);
                 return;
             }
@@ -4380,7 +4380,7 @@ void Parser::member_tail_rest(Func* f, Vec<Var*>& params, bool listed) {
             f->default_assign = !f->is_ctor && f->method == S_assign;
             f->defaulted = true;
             if (f->constexpr_kind == 1) f->constexpr_kind = 0;
-            f->lazy = arena().make<LazyBody>(0, params);
+            f->lazy = node_arena().make<LazyBody>(0, params);
         } else if (is_ident(S_delete)) {
             next();
             bool copy_move = false;
@@ -4414,7 +4414,7 @@ void Parser::member_tail_rest(Func* f, Vec<Var*>& params, bool listed) {
     }
     if (is(Tok::LBrace) || is(Tok::Colon)
         || (is_ident(S_try) && (peek(1).kind == Tok::LBrace || peek(1).kind == Tok::Colon))) {
-        f->lazy = f->req_pos ? arena().make<LazyBody>(pos_, params) : arena().make<LazyBody>(pos_, std::move(params));
+        f->lazy = f->req_pos ? node_arena().make<LazyBody>(pos_, params) : node_arena().make<LazyBody>(pos_, std::move(params));
         f->in_class = true;
         skip_method_body();
         accept(Tok::Semi);
@@ -4492,7 +4492,7 @@ void Parser::finish_class(Type* st) {
             f->const_method = false;
             f->implicit = true;
             f->is_noexcept = f->strict_noexcept = !dtor_may_throw(st, false);
-            f->lazy = arena().make<LazyBody>(0, params);
+            f->lazy = node_arena().make<LazyBody>(0, params);
             sd->dtor = f;
         }
         if (methods_named(sd, S_assign).empty() && !sd->sm.del(SmCopyAssign)) {
@@ -4513,7 +4513,7 @@ void Parser::finish_class(Type* st) {
                 f->const_method = false;
                 f->implicit = true;
                 f->defaulted = f->default_assign = true;
-                f->lazy = arena().make<LazyBody>(0, params);
+                f->lazy = node_arena().make<LazyBody>(0, params);
             }
         }
         auto overrides_secondary = [&](auto& self, const StructDef* c, Func* m, int depth) -> bool {
@@ -6034,7 +6034,7 @@ Func* Parser::implicit_copy_fn(Type* cls, bool move, bool assign) {
         cls->sd->methods.pop_back();
         f->implicit = f->defaulted = f->default_assign = true;
         f->is_noexcept = nothrow_assign(cls, move), f->noexcept_false = false;
-        f->lazy = arena().make<LazyBody>(0, params);
+        f->lazy = node_arena().make<LazyBody>(0, params);
     } else {
         f = synthesized_ctor(cls, func(void_type, {pt}, false), params);
     }
@@ -6051,7 +6051,7 @@ Func* Parser::synthesized_ctor(Type* cls, Type* fty, Vec<Var*>& params) {
     f->defaulted = true;
     Type* p = fty->params.empty() ? nullptr : fty->params[0];
     f->is_noexcept = nothrow_special(cls, !p ? 0 : p->rref ? 2 : 1, true), f->noexcept_false = false;
-    f->lazy = arena().make<LazyBody>(0, params);
+    f->lazy = node_arena().make<LazyBody>(0, params);
     return f;
 }
 
@@ -6821,7 +6821,7 @@ Func* Parser::full_dtor_slow(Type* cls) {
     Func* f = make_method(cls, S_dtor, func(void_type, {}, false), params, false);
     f->ref_qual = 0;
     f->const_method = false;
-    f->lazy = arena().make<LazyBody>(0, params);
+    f->lazy = node_arena().make<LazyBody>(0, params);
     f->defaulted = f->implicit = true;
     f->is_noexcept = f->strict_noexcept = !dtor_may_throw(cls, false);
     sd->dtor = f;
@@ -7716,7 +7716,7 @@ void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params
         cls->sd->no_implicit_eq |= interner().name(target->method) == "operator<=>" && cls->sd->default_cmp < 2;
         defaulted_cmp(target->ty, target, cls->sd, interner().name(target->method));
         target->default_assign = !target->is_ctor && target->method == S_assign;
-        target->lazy = arena().make<LazyBody>(0, params);
+        target->lazy = node_arena().make<LazyBody>(0, params);
         parse_lazy(target);
         return;
     }
@@ -7743,7 +7743,7 @@ Expr* Parser::virtual_call(Func* f, Vec<Expr*>& args, SrcLoc loc) { return call_
 Func* Parser::dispatcher_of(Func* f) {
     Func*& d = dispatchers_[f];
     if (!d) {
-        d = arena().make<Func>();
+        d = node_arena().make<Func>();
         *d = *f;
         d->name = interner().intern(String(interner().name(f->name)) + ".dispatch");
         d->dispatch_of = f;
@@ -8011,7 +8011,7 @@ Expr* Parser::typeid_object(Type* t, SrcLoc loc) {
     if (internal) key += "#" + std::to_string(reinterpret_cast<uptr>(sd));
     Var*& g = typeids_[key];
     if (!g) {
-        g = arena().make<Var>();
+        g = node_arena().make<Var>();
         String m = mangle(t);
         String gn = "__ftl_typeid<" + m + ">";
         if (typeid_names_[gn]++) gn += "." + key;
@@ -8967,7 +8967,7 @@ void Parser::wrap_main_for_statics() {
         if (Func* d = full_dtor(static_objs_[i].obj->ty->elem()); d && !d->body) use(d), drain_lazy();
     Func* user = prog_.main;
     user->name = interner().intern("main.user");
-    Func* w = arena().make<Func>();
+    Func* w = node_arena().make<Func>();
     w->name = interner().intern("main");
     w->ty = user->ty;
     w->loc = user->loc;

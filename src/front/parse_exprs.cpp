@@ -380,7 +380,7 @@ bool Parser::has_user_copy_ops(Type* t, bool instances) {
 
 Type* Parser::ordering_type(int k) {
     if (!ordering_types_[k]) {
-        Type* t = arena().make<Type>();
+        Type* t = node_arena().make<Type>();
         *t = *int_type;
         t->ptr_cache = nullptr;
         t->unq = t->quals = nullptr;
@@ -757,7 +757,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
     if (Type* vt = a->ty->is_vector() ? a->ty : b->ty->is_vector() ? b->ty : nullptr;
         cxx() && vt && !same_type(a->ty, b->ty) && probe_convertible((vt == a->ty ? b : a)->ty, Types::unqual(vt))) {
         Expr* r = owned_result(Types::unqual(vt));
-        if (vt->cv) (r = arena().make<Expr>(*r))->ty = vt;
+        if (vt->cv) (r = node_arena().make<Expr>(*r))->ty = vt;
         return r;
     }
     if (cxx() && (a->ty->kind == TypeKind::Void) != (b->ty->kind == TypeKind::Void)) {
@@ -1553,7 +1553,7 @@ Expr* Parser::real_imag() {
 }
 
 Expr* Parser::dependent_size(SrcLoc loc) {
-    Var* dv = arena().make<Var>();
+    Var* dv = node_arena().make<Var>();
     dv->ty = ulong_type;
     dv->name = interner().intern("__ftl_dependent_size");
     return var_ref(dv, loc);
@@ -5325,7 +5325,7 @@ Expr* Parser::finish_named_cast(StringView name, Type* ty, Expr* v, SrcLoc loc) 
         if (Expr* r = downcast(v, ty, loc)) return r;
     bool same_cls = v->ty->is_class() && v->ty->sd == ty->sd;
     if (name == "static_cast" && cxx() && same_cls && ty->cv && !v->is_lvalue() && !in_runtime()) {
-        Expr* r = arena().make<Expr>(*v);
+        Expr* r = node_arena().make<Expr>(*v);
         r->ty = ty;
         return r;
     }

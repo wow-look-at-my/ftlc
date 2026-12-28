@@ -367,7 +367,7 @@ Type* Parser::int128_type(bool uns) {
 
 Type* Parser::bitint_field_type(Type* decl, u32 w) {
     Type* own = bitint_type(w, int_unsigned(decl));
-    Type* t = arena().make<Type>();
+    Type* t = node_arena().make<Type>();
     *t = *own;
     t->ptr_cache = nullptr;
     t->unq = t->quals = nullptr;
@@ -386,7 +386,7 @@ Type* Parser::bitint_type(u32 n, bool uns) {
             : n <= 16    ? (uns ? ushort_type : short_type)
             : n <= 32    ? (uns ? uint_type : int_type)
                          : (uns ? ulong_type : long_type);
-        t = arena().make<Type>();
+        t = node_arena().make<Type>();
         *t = *c;
         t->ptr_cache = nullptr;
         t->unq = t->quals = nullptr;

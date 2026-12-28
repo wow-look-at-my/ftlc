@@ -13,6 +13,7 @@
 
 #include <thread>
 
+#include "support/coldstore.h"
 #include "support/common.h"
 #include "support/parallel.h"
 
@@ -20,6 +21,40 @@ namespace Ftl {
 
 thread_local Arena thread_arena;
 Arena& arena() { return thread_arena; }
+static std::atomic<u32> node_round{0};
+static Mutex node_chunks_mu;
+static Vec<void*> node_chunks;
+static NodeSpan* node_spans = nullptr;
+NodeArena& node_arena() {
+    thread_local NodeArena a;
+    if (u32 now = node_round.load(std::memory_order_relaxed); a.round() != now) [[unlikely]]
+        a.start_round(now);
+    return a;
+}
+NodeSpan* NodeArena::add_span(usize item, u32 last_size, void (*destroy)(NodeSpan&)) {
+    u32 n = last_size ? min(2 * last_size, 512u) : 4;
+    auto* s = new (alloc(sizeof(NodeSpan) + n * item, 8)) NodeSpan;
+    s->destroy = destroy, s->size = n;
+    Guard lock(node_chunks_mu);
+    s->next = node_spans, node_spans = s;
+    return s;
+}
+void release_nodes(bool owned) {
+    Guard lock(node_chunks_mu);
+    ++node_round;
+    for (NodeSpan* s = std::exchange(node_spans, nullptr); s && owned; s = s->next) s->destroy(*s);
+    for (void* m : node_chunks) release_arena_chunk(m, arena_chunk_size);
+    node_chunks.clear();
+}
+void* Arena::new_chunk() {
+    void* m = new_arena_chunk();
+    if (use_ != Plain) Cold::add(m, use_ == Nodes ? Cold::Phase::Front : Cold::Phase::Back);
+    if (use_ == Nodes) {
+        Guard lock(node_chunks_mu);
+        node_chunks.push_back(m);
+    }
+    return m;
+}
 namespace {
 char* map_aligned_chunks(usize n) {
     constexpr usize size = arena_chunk_size;
@@ -60,8 +95,10 @@ struct ChunkPrefetch {
     Mutex mu;
     bool started = false;
 };
+// Threads wait on this object and on Pool. They are not in the heap, because the cold store can pack the heap.
 ChunkPrefetch& chunk_prefetch() {
-    static ChunkPrefetch* c = new ChunkPrefetch;
+    alignas(ChunkPrefetch) static char at[sizeof(ChunkPrefetch)];
+    static ChunkPrefetch* c = new (at) ChunkPrefetch;
     return *c;
 }
 int job_request = 0, job_count = 0;
@@ -85,6 +122,7 @@ void enable_arena_chunk_prefault() { prefetching = true; }
 
 void release_arena_chunk(void* m, usize size) {
     if (size == arena_chunk_size) {
+        Cold::remove(m);
         munmap(m, size);
         return;
     }
@@ -120,7 +158,8 @@ struct Pool {
     u32 placed = 0;
 };
 Pool& pool() {
-    static Pool* p = new Pool;
+    alignas(Pool) static char at[sizeof(Pool)];
+    static Pool* p = new (at) Pool;
     return *p;
 }
 thread_local u32 worker_placed = 0;
@@ -644,6 +683,8 @@ static int open_file_number(StringView path) {
     return -1;
 }
 void write_output_file(const char* path, InitList<StringView> parts, bool executable) {
+    Cold::use(path, std::strlen(path));
+    for (StringView p : parts) Cold::use(p.data(), p.size());
     if (output_copy)
         for (StringView p : parts) output_copy->append(p);
     auto put_all = [&](int fd) {
@@ -694,6 +735,7 @@ String current_dir() {
 
 }
 
+#include "support/coldstore.cpp"
 #include "support/diag_options.cpp"
 #include "support/diag_render.cpp"
 #include "support/diag.cpp"

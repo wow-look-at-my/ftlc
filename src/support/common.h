@@ -110,6 +110,9 @@ void enable_arena_chunk_prefault();
 
 class Arena {
    public:
+    // The cold store (support/coldstore.h) can pack the memory of Bodies and of Nodes.
+    enum Use : u8 { Plain, Bodies, Nodes };
+    constexpr explicit Arena(Use use = Plain) : use_(use) {}
     void* alloc(usize size, usize align = 16) {
 #ifdef FTLC_ASAN_ARENA
         void* own = nullptr;
@@ -119,7 +122,7 @@ class Arena {
         usize p = (cur_ + align - 1) & ~(align - 1);
         if (p + size > end_) {
             usize chunk = size + align > chunk_size ? size + align : chunk_size;
-            cur_ = reinterpret_cast<usize>(chunk == chunk_size ? new_arena_chunk() : std::malloc(chunk));
+            cur_ = reinterpret_cast<usize>(chunk == chunk_size ? new_chunk() : std::malloc(chunk));
             end_ = cur_ + chunk;
             p = (cur_ + align - 1) & ~(align - 1);
         }
@@ -131,12 +134,55 @@ class Arena {
         return new (alloc(sizeof(T), alignof(T))) T(std::forward<A>(args)...);
     }
 
+    void forget() { cur_ = end_ = 0; }
+
    private:
     static constexpr usize chunk_size = arena_chunk_size;
+    [[gnu::noinline]] void* new_chunk();
     usize cur_ = 0, end_ = 0;
+    Use use_;
 };
 
 Arena& arena();
+
+// The front end's types, variables, functions and templates. It keeps the nodes of one type together, so
+// release_nodes() can also free what they own.
+struct NodeSpan {
+    NodeSpan* next = nullptr;
+    void (*destroy)(NodeSpan&) = nullptr;
+    u32 used = 0, size = 0;
+    void* items() { return reinterpret_cast<char*>(this) + sizeof(NodeSpan); }
+};
+static_assert(sizeof(NodeSpan) % 8 == 0);
+class NodeArena : public Arena {
+   public:
+    constexpr NodeArena() : Arena(Nodes) {}
+    template <class T, class... A>
+    T* make(A&&... args) {
+        if constexpr (std::is_trivially_destructible_v<T>) {
+            return Arena::make<T>(std::forward<A>(args)...);
+        } else {
+            static_assert(alignof(T) <= 8);
+            thread_local NodeSpan* at = nullptr;
+            thread_local u32 round = 0;
+            if (!at || at->used == at->size || round != round_) [[unlikely]] {
+                at = add_span(sizeof(T), at && round == round_ ? at->size : 0, [](NodeSpan& s) {
+                    for (u32 k = 0; k < s.used; ++k) static_cast<T*>(s.items())[k].~T();
+                });
+                round = round_;
+            }
+            return new (static_cast<T*>(at->items()) + at->used++) T(std::forward<A>(args)...);
+        }
+    }
+    void start_round(u32 n) { round_ = n, forget(); }
+    [[nodiscard]] u32 round() const { return round_; }
+
+   private:
+    NodeSpan* add_span(usize item, u32 last_size, void (*destroy)(NodeSpan&));
+    u32 round_ = 0;
+};
+NodeArena& node_arena();
+void release_nodes(bool owned);
 
 template <class C>
 Vec<C>& spare_containers() {
