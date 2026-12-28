@@ -1404,7 +1404,7 @@ bool Parser::elaborated_template_id(usize k) const {
     Tok t = toks_[++e].kind;
     if (t == Tok::Ident) return toks_[e].sym != S_final;
     return t == Tok::Star || t == Tok::Amp || t == Tok::AmpAmp || t == Tok::LParen || t == Tok::RParen
-        || t == Tok::Comma || t == Tok::Gt;
+        || t == Tok::Comma || t == Tok::Gt || t == Tok::Shr || t == Tok::Ellipsis || t == Tok::KwConst || t == Tok::KwVolatile;
 }
 
 Type* Parser::struct_spec() {
