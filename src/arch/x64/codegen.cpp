@@ -2302,6 +2302,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     Vec<u8> reach_fwd_, reach_use_;
     bool reloadable_far(Block* lb, usize k, bool st) {
+        if (far_work_ > far_work_max) return false;
         Inst* l = lb->insts[k];
         Vec<Inst*>& reads = far_reads_;
         reads.clear();
@@ -2341,10 +2342,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
             for (Block* s : work[w]->succs)
                 if (!reach_fwd_[s->id] && reach_use_[s->id]) reach_fwd_[s->id] = 1, work.push_back(s);
         bool ok = reloadable_path(l, lb, k, work);
+        far_work_ += back.size();
         for (Block* b : back) reach_use_[b->id] = 0;
         for (Block* b : work) reach_fwd_[b->id] = 0;
         return ok;
     }
+    // Each load can walk the whole function. A very large function stops after this many steps.
+    static constexpr usize far_work_max = usize{1} << 23;
+    usize far_work_ = 0;
     Vec<Block*> reach_back_, reach_work_;
     Vec<Inst*> cand_tests_, cand_adds_;
     Vec<Pair<Block*, usize>> cand_stores_;
@@ -2359,6 +2364,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     if (u->block == b) last = max(last, pos_[u->id]);
                 while (to > from && pos_[b->insts[to - 1]->id] >= last) --to;
             }
+            far_work_ += to - min(from, to);
             for (usize j = from; j < to; ++j) {
                 Inst* x = b->insts[j];
                 if (x->op == Op::Store ? !store_misses(x, l) : writes_memory(x) && !calls_miss(x, l)) return false;

@@ -1664,6 +1664,15 @@ Expr* Parser::wrapper_call(Type* c, Type* fty, Func* d, usize first, Vec<Expr*> 
     return is_function_wrapper(c) ? call_function(obj, a, loc) : method_call(obj, S_operator_call, a, loc);
 }
 
+// The signature with each integer or pointer as a long, or null for a signature that passes a class or a reference.
+// A float and a bool result keep their type: a foreign function sets only their own bits.
+Type* Parser::fp_shape(Type* t) {
+    if (abi_kind(t->base) == 3 || any_of(t->params, [](const Type* p) { return abi_kind(p) == 3; })) return nullptr;
+    auto wide = [](Type* p) { return abi_kind(p) == 2 && p->size <= 8 ? long_type : Types::unqual(p); };
+    Vec<Type*> ps;
+    for (Type* p : t->params) ps.push_back(wide(p));
+    return func(t->base->kind == TypeKind::Bool ? Types::unqual(t->base) : wide(t->base), ps, false);
+}
 bool Parser::build_fn_dispatchers() {
     bool changed = build_callable_manager();
     auto bare = [&](Type* t) {
@@ -1707,8 +1716,19 @@ bool Parser::build_fn_dispatchers() {
             info.sk = sig_key(&t);
         }
         const String& sk = info.sk;
-        bool open = info.noproto || (!info.wrapper && !info.fty->variadic && fp_open_.contains(sk));
-        bool data_in = !info.wrapper && data_sigs != fp_cast_from_.end() && data_sigs->second.contains(sk);
+        bool any = info.noproto || (!info.wrapper && !info.fty->variadic && fp_open_.contains(sk));
+        // All signatures of one shape have the same candidates. Only the dispatcher of the shape lists them.
+        Func* shared = nullptr;
+        Type* shape = any && !info.noproto ? fp_shape(info.fty) : nullptr;
+        if (String k = shape ? sig_key(shape) : String(); shape && k != sk) {
+            bool known = fp_dispatchers_.contains("P:" + sig_key(shape, false));
+            shared = dispatcher_for(shape, false);
+            if (!known) fp_dispatchers_.find("P:" + sig_key(shape, false))->second.user_call = false, changed = true;
+            changed |= fp_open_.insert(k).second;
+            if (fp_raw_.contains(sk)) changed |= fp_raw_.insert(k).second;
+        }
+        bool open = any && !shared;
+        bool data_in = !info.wrapper && !shared && data_sigs != fp_cast_from_.end() && data_sigs->second.contains(sk);
         if (open) {
             if (fp_cands_.size() != func_by_id_.size()) {
                 usize from = fp_cands_.size();
@@ -1739,7 +1759,7 @@ bool Parser::build_fn_dispatchers() {
         }
         Vec<Func*> with_bases;
         UnorderedMap<Func*, Vec<Type*>> via_base;
-        if (auto mb = mfp_bases_.find(sk); !open && mb != mfp_bases_.end()) {
+        if (auto mb = mfp_bases_.find(sk); !any && mb != mfp_bases_.end()) {
             with_bases = addr_taken_[sk];
             Vec<Pair<const MfpBase*, Vec<Type*>>> steps;
             for (const MfpBase& b : mb->second) steps.push_back({&b, {b.base}});
@@ -1760,7 +1780,7 @@ bool Parser::build_fn_dispatchers() {
             }
         }
         Vec<Func*> merged;
-        if (unit_langs_ && !open && via_base.empty()) {
+        if (unit_langs_ && !any && via_base.empty()) {
             if (info.c_key.empty()) {
                 Type c_view = plain();
                 info.c_key = bare(&c_view);
@@ -1782,9 +1802,9 @@ bool Parser::build_fn_dispatchers() {
             return upcast(v, cls);
         };
         auto& cls = wrapper_users_[info.wrapper ? wrap_key(info.fty) : sk];
-        bool from_data = fp_raw_.contains(sk);
+        bool from_data = !shared && fp_raw_.contains(sk);
         bool data_other = data_in && any_of(fp_data_fns_, [&](Func* f) { return vt_key(visible_func_type(f)) != sk; });
-        usize to_wide = open ? !fp_wide_fns_.empty() : data_other ? 2 + fp_data_fns_.size() : 0;
+        usize to_wide = shared ? 1 : open ? !fp_wide_fns_.empty() : data_other ? 2 + fp_data_fns_.size() : 0;
         usize fresh_cls = 0;
         if (tables_late_) {
             if (info.built_cls == cls.size()) continue;
@@ -1950,6 +1970,12 @@ bool Parser::build_fn_dispatchers() {
         bool wide = (open || (data_other && info.fty->variadic)) && !info.noproto && !info.wrapper && !(open ? fp_wide_fns_ : fp_data_fns_).empty()
             && fp_words(info.fty);
         auto no_function = [&](Stmt* to) {
+            if (shared) {
+                Vec<Expr*> a;
+                for (usize i = first; i < args_end; ++i) a.push_back(var_ref(fn_->params[i], loc));
+                Expr* id = var_ref(fn_->params[d->fp_id], loc);
+                return returned(to, abi_result(call_dispatcher(shared, id, abi_args(shape->params, 0, a, loc), loc), info.fty->base, loc));
+            }
             if (raw_fn && !wide) return returned(to, fp_raw_call(raw_fn, fn_, info.fty->base, loc));
             if (wide) {
                 if (raw_fn) to->list().push_back(fp_raw_test(raw_fn, fn_, info.fty->base, loc));
@@ -1988,7 +2014,7 @@ bool Parser::build_fn_dispatchers() {
         };
         auto arm_of = [&](Func* f) {
             Func*& t = info.thunks[f];
-            u8 mode = u8(1 + wide + 2 * (raw_fn != nullptr));
+            u8 mode = u8(1 + wide + 2 * (raw_fn != nullptr) + 4 * (shared != nullptr));
             if (t && (f || info.null_arm_mode == mode)) return t;
             if (!f) info.null_arm_mode = mode;
             bool convert = f && (unknown(f) || other_type(f));
