@@ -24,6 +24,18 @@ void Parser::pack_bodies() {
     pack_unit_bodies(keep);
 }
 
+// The large tables that have one entry per symbol or per string: most entries belong to units that are over.
+void Parser::cold_tables() {
+    // A smaller buffer moves when it grows.
+    auto add = [](const void* p, usize bytes, Cold::Phase phase) {
+        if (bytes >> 25) Cold::add_range(p, bytes, phase);
+    };
+    add(table_.data(), table_.size() * sizeof(table_[0]), Cold::Phase::Front);
+    add(lx_.strings.data(), lx_.strings.size() * sizeof(String), Cold::Phase::Back);
+    auto [names, hashes] = interner().memory();
+    add(names.data(), names.size(), Cold::Phase::Back), add(hashes.data(), hashes.size(), Cold::Phase::Back);
+}
+
 Program Parser::run() {
     begin_bodies(tables_late_ && !view_on_);
     if (has_exc_) init_exceptions();
@@ -38,7 +50,10 @@ Program Parser::run() {
                 if (body_packing) pack_bodies();
                 held_entries_.clear();
                 // Later units read few of these tokens: templates, and definitions that another unit repeats.
-                if (cold_tokens_ >> 24) Cold::pack_range(&toks_[from], (tu_start_ - from) * sizeof(Token));
+                if (cold_tokens_ >> 24) {
+                    Cold::pack_range(&toks_[from], (tu_start_ - from) * sizeof(Token));
+                    if (tu_count_ % 32 == 1) cold_tables();
+                }
                 if (unit_c_std && tu_count_ < unit_c_std->size()) use_c_std((*unit_c_std)[tu_count_]);
                 if (unit_langs_) set_lang(lang_at(pos_));
                 continue;
@@ -2164,7 +2179,9 @@ void Parser::set_lang(bool cxx) {
 }
 
 static Parser* last_parser = nullptr;
-void release_parser() { delete exchange(last_parser, nullptr); }
+void release_parser() {
+    delete exchange(last_parser, nullptr);
+}
 Program parse(LexResult& lx, usize user_start, bool cxx) {
     Types::init();
     strip_attributes(lx, user_start, cxx);

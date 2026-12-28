@@ -448,6 +448,11 @@ class Interner {
     i64 find(StringView s) const { return find_in_layers(s, hash_call(s)); }
     i64 find_hashed(StringView s, u64 h) const { return find_in_layers(s, h); }
     const Vec<u64>& slots() const { return slots_; }
+    // The name and the hash of a symbol lie in two arrays that keep their addresses once they are large.
+    [[nodiscard]] Pair<StringView, StringView> memory() const {
+        return {{reinterpret_cast<const char*>(names_.data()), names_.size() * sizeof(StringView)},
+                {reinterpret_cast<const char*>(hashes_.data()), hashes_.size() * sizeof(u64)}};
+    }
     void spread(usize k) { while (slots_.size() < k * names_.size()) grow(); }
     void set_base(StringView blob, const char* starts, const char* slots, u32 nsym, u32 nslots) {
 #ifdef FTL_CHECKED

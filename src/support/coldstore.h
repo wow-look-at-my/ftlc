@@ -16,7 +16,8 @@ enum class Phase : u8 { Front, Back };
 void add(void* chunk, Phase phase);
 // Ends the registration. The caller then unmaps the chunk.
 void remove(void* chunk);
-// The same for the whole chunks inside a buffer. An owner that keeps the contents asks for them back.
+// The same for the whole chunks inside a buffer that stays where it is. A second call adds what the buffer grew by. An
+// owner that keeps the contents asks for them back.
 void add_range(const void* p, usize bytes, Phase phase);
 void remove_range(const void* p, usize bytes, bool keep);
 

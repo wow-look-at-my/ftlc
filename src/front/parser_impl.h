@@ -564,11 +564,13 @@ class Parser {
     }
 
     Program run();
+    ~Parser() { Cold::remove_range(table_.data(), table_.size() * sizeof(table_[0]), true); }
 
    private:
     LexResult& lx_;
     Vec<Token>& toks_;
     usize cold_tokens_ = 0;
+    void cold_tables();
     usize user_start_;
     usize user_pos_ = 0;
     usize pos_ = 0;

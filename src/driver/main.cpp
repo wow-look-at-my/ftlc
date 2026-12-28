@@ -3189,7 +3189,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Cold::watch_heap(lx.plugins_used.empty());
     // Only a diagnostic reads the text after this.
     Cold::add_range(src.data(), src.size(), Cold::Phase::Back);
-    if (large_text) Cold::pack_range(src.data(), src.size());
+    if (large_text)
+        for (const String* text : {&src, &lx.spliced}) {
+            Cold::add_range(text->data(), text->size(), Cold::Phase::Back);
+            Cold::pack_range(text->data(), text->size());
+        }
     Program prog = parse(lx, user_start, cxx);
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");

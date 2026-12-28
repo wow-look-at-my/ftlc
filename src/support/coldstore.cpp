@@ -587,6 +587,7 @@ void add(void* chunk, Phase phase) {
             s.limit = memory_limit();
             s.statm = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
         }
+        if (const Chunk* c = find_chunk(base); c && c->live) return;
         u8 state[chunk_blocks] = {};
         if (!enroll(base, phase, state)) return;
         if (s.started && s.heap && ++s.since_scan >= 32) s.since_scan = 0, scan_heap();
