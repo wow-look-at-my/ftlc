@@ -300,12 +300,13 @@ struct Store {
     i64 limit = 0;
     std::atomic<i64> budget{0};
     int statm = -1;
-    usize hand = 0;
+    std::atomic<usize> hand{0};
+    std::atomic<int> evictors{0};
     int mem = -1;
     bool started = false, off = false, heap = false;
     std::atomic<bool> paused{false};
     u32 since_scan = ~0u >> 1;
-    SpinLock adding, evicting;
+    SpinLock adding;
     Pool pools[2];
     Pool& pool(const Chunk& c) { return pools[usize(c.phase)]; }
     // A buffer for one block in the handler, whose stack is small.
@@ -410,13 +411,13 @@ void evict(i64 goal, usize steps) {
     Store& s = store();
     if (s.paused) return;
     // Several threads can restore blocks faster than one of them stores blocks. Far above the budget all of them help.
-    if (s.open_bytes > s.budget + s.budget / 8) s.evicting.lock();
-    else if (!s.evicting.try_lock()) return;
+    bool alone = s.evictors.fetch_add(1) == 0;
+    if (s.paused || (!alone && s.open_bytes <= s.budget + s.budget / 8)) return void(s.evictors.fetch_sub(1));
     usize n = s.chunks.load(std::memory_order_acquire);
     bool threads = steps > 64 && !in_parallel_job() && jobs() > 1;
     for (steps = min(steps, 2 * n); steps && s.open_bytes > goal;) {
-        usize k = threads ? min<usize>(steps, 32) : 1, from = s.hand;
-        s.hand = (s.hand + k) % n, steps -= k;
+        usize k = threads ? min<usize>(steps, 32) : 1, from = s.hand.fetch_add(k, std::memory_order_relaxed);
+        steps -= k;
         if (!threads) {
             visit(*s.ring[from % n]);
             continue;
@@ -426,7 +427,7 @@ void evict(i64 goal, usize steps) {
             for (usize j; (j = next.fetch_add(1, std::memory_order_relaxed)) < k;) visit(*s.ring[(from + j) % n]);
         });
     }
-    s.evicting.unlock();
+    s.evictors.fetch_sub(1);
 }
 
 // The caller holds the chunk's lock.
@@ -647,7 +648,7 @@ void watch_heap(bool on) {
     Store& s = store();
     s.heap = on, s.paused = !on;
     // Another thread can still be inside evict().
-    if (!on) SpinGuard wait(s.evicting);
+    while (!on && s.evictors.load()) sched_yield();
 }
 
 void use(const void* p, usize bytes) {
