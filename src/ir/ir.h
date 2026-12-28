@@ -513,6 +513,7 @@ struct Function {
     bool constant_p = false;
     bool naked_asm = false;
     u8 lowered_scan = 0;
+    bool cleaned = false;
     bool cross_valid = false;
     bool float_selects = true;
     bool reg_ret = false;

@@ -195,6 +195,9 @@ void cleanup_function(const Module& m, Function& f) {
 // all functions together is several times larger.
 void clean_lowered(Function& f, usize globals) {
     if (f.dispatch_arg >= 0 || f.constant_p || f.naked_asm || f.calls_setjmp) return;
+    // A coroutine keeps its locals in memory until it is split.
+    if (f.name.starts_with("__ftl_co_")) return;
+    f.cleaned = true;
     bool uses = !f.global_uses.loads.empty() || !f.global_uses.taken_in.empty() || !f.global_uses.escaped.empty();
     f.global_uses = {};
     simplify_cfg(f);

@@ -418,7 +418,7 @@ class Lowerer {
             if (prog.main) l.func_of(prog.main);
             for (Func* r : prog.roots) l.func_of(r);
         }
-        const bool early_clean = prog.funcs.size() > large_program && opts.lifetime_marks && !opts.debug && !prog.has_coroutines && !prog.ubsan;
+        const bool early_clean = prog.funcs.size() > large_program && opts.lifetime_marks && !opts.debug && !prog.ubsan;
         for (usize done = 0; done < sh.created.size();) {
             Vec<Func*> wave(sh.created.begin() + done, sh.created.end());
             Vec<LoweredRefs*> out;

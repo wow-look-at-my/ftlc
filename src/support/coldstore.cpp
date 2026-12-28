@@ -368,19 +368,31 @@ void give_buffer(u8* p) {
 
 bool protect(const Chunk& c, usize b, usize n, int prot) { return mprotect(c.at(b), n * block_size, prot) == 0; }
 
+bool copy_block(const Chunk& c, usize b, u8* words, bool in) {
+    // This access goes round the page protection.
+    for (usize done = 0; done < block_size;) {
+        auto at = static_cast<off_t>(c.base + b * block_size + done);
+        long k = in ? pread(store().mem, words + done, block_size - done, at) : pwrite(store().mem, words + done, block_size - done, at);
+        if (k <= 0) return false;
+        done += usize(k);
+    }
+    return true;
+}
+
 void store_block(Chunk& c, usize b) {
     Store& s = store();
-    // A reader can go on until the pages go away. A writer faults and waits for the chunk's lock.
-    if (!protect(c, b, 1, PROT_READ)) return;
-    u8* out = take_buffer();
-    usize n = pack(reinterpret_cast<const u64*>(c.at(b)), c.base + b * block_size, out);
-    Cell* keep = s.pool(c).put(out, n);
-    give_buffer(out);
-    if (!protect(c, b, 1, PROT_NONE)) {
-        s.pool(c).give(keep, n);
-        c.state[b] = protect(c, b, 1, PROT_READ | PROT_WRITE) ? Open : Watched;
-        return;
+    // No thread can use the block now: one that tries waits for the lock of the chunk.
+    if (c.state[b] == Open && !protect(c, b, 1, PROT_NONE)) return;
+    c.state[b] = Watched;
+    u8 *words = take_buffer(), *out = take_buffer();
+    Cell* keep = nullptr;
+    usize n = 0;
+    if (copy_block(c, b, words, true)) {
+        n = pack(reinterpret_cast<const u64*>(words), c.base + b * block_size, out);
+        keep = s.pool(c).put(out, n);
     }
+    give_buffer(words), give_buffer(out);
+    if (!keep) return;
     madvise(c.at(b), block_size, MADV_DONTNEED);
     c.packed[b] = keep, c.size[b] = u32(n), c.state[b] = Stored;
     s.open_bytes -= i64(block_size), s.stored += i64(block_size), s.packed += i64(n);
@@ -438,12 +450,8 @@ void restore_stored(Chunk& c, usize b) {
     Pool::get(c.packed[b], c.size[b], form);
     unpack(form, c.base + b * block_size, reinterpret_cast<u64*>(words));
     give_buffer(form);
-    // The write goes round the page protection, so no other thread can see a part of the block.
-    for (usize done = 0; done < block_size;) {
-        long k = pwrite(s.mem, words + done, block_size - done, static_cast<off_t>(c.base + b * block_size + done));
-        if (k <= 0) fatal("internal: the cold store cannot restore a block: {}", std::strerror(errno));
-        done += usize(k);
-    }
+    // No other thread sees a part of the block: the page is still protected.
+    if (!copy_block(c, b, words, false)) fatal("internal: the cold store cannot restore a block: {}", std::strerror(errno));
     give_buffer(words);
     s.pool(c).give(c.packed[b], c.size[b]);
     s.open_bytes += i64(block_size), s.stored -= i64(block_size), s.packed -= i64(c.size[b]);
