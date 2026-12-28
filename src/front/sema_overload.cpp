@@ -2400,7 +2400,7 @@ Func* Parser::pick_overload(const Vec<Func*>& cands, Vec<Expr*>& args, SrcLoc lo
                     if (!fn_hidden(f)) seen.push_back(f);
                 if (seen.size() == cands.size()) break;
                 if (!seen.empty()) return pick_overload(seen, args, loc, what, name, obj_first, copy_init);
-                if (pos_ >= tu_start_) break;
+                if (view_pos() >= tu_start_) break;
             }
         }
         if (!asm_same_func_.empty() && any_of(cands, [](Func* f) { return f->extern_c; })) {

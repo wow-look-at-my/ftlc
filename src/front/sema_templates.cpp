@@ -6947,7 +6947,7 @@ Vec<TArg> Parser::bind_placeholders(const TemplateDef* td) {
 bool Parser::deduce(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out) {
     if ((td->deleted || td->unit_bound) && !td->owner && view_filter_ && !td->runtime && unseen_exact(td)) {
         Override at_home(view_home_, true);
-        if (pos_ >= tu_start_ || td->seq > seq_at(pos_) || unseen_exact(td)) return false;
+        if (view_pos() >= tu_start_ || td->seq > seq_at(pos_) || unseen_exact(td)) return false;
     }
     for (usize i = 0; i < out.size() && i < td->params.size(); ++i)
         if (const TArg& a = out[i]; !a.ty && !a.obj && !a.fn && !a.tt && !a.vph && !td->params[i].is_type

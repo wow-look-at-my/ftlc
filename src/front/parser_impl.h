@@ -2177,6 +2177,8 @@ class Parser {
     void drop_synthetic(usize start, usize n);
     Pair<usize, usize> synth_{SIZE_MAX, 0};
     usize user_tok_pos() const { return pos_ < synth_.first ? pos_ : pattern_pos(); }
+    // The place in the units that decides which names are visible: the copy of a pack expansion stands for its pattern.
+    usize view_pos() const { return pos_ < synth_.first ? pos_ : synth_.second; }
     usize pattern_pos() const;
     Expr* parse_synthetic(Vec<Token>& tk, bool comma_expr);
     bool expand_pack(Vec<Expr*>& out);
