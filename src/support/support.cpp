@@ -555,7 +555,13 @@ void alternate_signal_stack() {
     stack_t ss{};
     ss.ss_size = usize{64} << 10;
 #if !defined(__wasi__)
+#if defined(__linux__)
+    // The cold store can protect the heap, and the kernel writes to this stack.
+    ss.ss_sp = mmap(nullptr, ss.ss_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (ss.ss_sp != MAP_FAILED) sigaltstack(&ss, nullptr);
+#else
     if ((ss.ss_sp = std::malloc(ss.ss_size))) sigaltstack(&ss, nullptr);
+#endif
 #else
     static_cast<void>(ss);
 #endif

@@ -199,8 +199,7 @@ struct SpinGuard {
 };
 
 // Open: code uses the block. Watched: its pages are here, and the next access faults. Stored: only 'packed' has it.
-// Foreign: the store leaves the block alone.
-enum State : u8 { Open, Watched, Stored, Foreign };
+enum State : u8 { Open, Watched, Stored };
 struct Cell;
 struct Chunk {
     uptr base = 0;
@@ -528,20 +527,19 @@ bool enroll(uptr base, Phase phase, const u8* state) {
     return true;
 }
 
-// The allocator never unmaps a run of small blocks, and it never assumes that a used one is zero.
+// A run of small blocks marks a piece of a heap chunk. The allocator never unmaps a heap chunk, and it never assumes
+// that a used block is zero.
 void scan_heap() {
 #if defined(__FTLC__)
     if (!&__ftl_cls_map) return;
-    constexpr usize top_kib = usize{1} << 24, chunk_kib = arena_chunk_size >> 10, block_kib = block_size >> 10;
+    constexpr usize top_kib = usize{1} << 24, chunk_kib = arena_chunk_size >> 10;
     for (usize top = 0; top < 8192; ++top) {
         const u8* runs = __atomic_load_n(&__ftl_cls_map[top], __ATOMIC_ACQUIRE);
         for (usize at = 0; runs && at < top_kib; at += chunk_kib) {
-            u8 state[chunk_blocks];
-            for (usize b = 0; b < chunk_blocks; ++b)
-                state[b] = std::memchr(runs + at + b * block_kib, 0, block_kib) ? Foreign : Open;
-            if (usize(std::count(state, state + chunk_blocks, u8(Open))) < chunk_blocks / 2) continue;
+            if (!std::any_of(runs + at, runs + at + chunk_kib, [](u8 cls) { return cls != 0; })) continue;
             uptr base = uptr(top) << 34 | uptr(at) << 10;
             if (const Chunk* c = find_chunk(base); c && c->live) continue;
+            u8 state[chunk_blocks] = {};
             if (!enroll(base, Phase::Back, state)) return;
         }
     }
@@ -585,7 +583,7 @@ void remove(void* chunk) {
     c->live = false;
     for (usize b = 0; b < chunk_blocks; ++b) {
         if (c->state[b] != Stored) {
-            if (c->state[b] != Foreign) s.open_bytes -= i64(block_size);
+            s.open_bytes -= i64(block_size);
             continue;
         }
         s.pool(*c).give(c->packed[b], c->size[b]);
