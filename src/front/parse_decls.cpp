@@ -5935,7 +5935,7 @@ void Parser::top_level() {
                         for (auto* td = static_cast<TemplateDef*>(te->p); td; td = td->next) tds.push_back(td);
                     if (tds.empty()) return false;
                     for (TemplateDef* td : tds) {
-                        if (td->is_class || td->is_var || td->is_alias || (td->fwd_decl && !td->def)) continue;
+                        if (td->is_class || td->is_var || td->is_alias || (td->fwd_decl && !td->def && !(partial_ && td->owner))) continue;
                         Vec<TArg> got;
                         deduce_spec_rest(td, got, ty);
                         if (got.size() == td->params.size() && !any_dependent(got)) picks.push_back({td, std::move(got)});

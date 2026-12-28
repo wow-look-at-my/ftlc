@@ -42,6 +42,9 @@ String Parser::unit_key(Func* f) {
         return "C:" + String(f->extern_c ? name.substr(name.rfind(':') + 1) : name);
     if (!f->ty || f->ty->kind != TypeKind::Func) return {};
     if (f->cls && f->cls->is_struct() && f->cls->sd->is_closure) return {};
+    if (f->inst_of && !f->inst_of->owner && !f->runtime)
+        for (usize k = f->inst_of->pos; k < f->inst_of->pos + 8 && toks_[k].sym != f->inst_of->name && toks_[k].kind != Tok::LParen; ++k)
+            if (toks_[k].kind == Tok::KwStatic) return {};
     String k = f->cls ? type_key(f->cls) + "::" : String();
     k += name;
     if (f->inst_of) {
@@ -281,14 +284,27 @@ void Parser::unit_polymorphism() {
     }
 }
 
-// A pointer to a function reaches every function whose type has the same key. The key ignores what C ignores.
-String Parser::unit_sig(Type* fty) {
-    Override c_enums(c_enum_keys_, true);
-    String k = sig_key(fty);
-    for (const char* cv : {"~kv", "~k", "~v"})
-        for (usize a; (a = k.find(cv)) != String::npos;) k.erase(a, std::strlen(cv));
-    return "sig:" + k;
+// A pointer to a function reaches every function that takes and returns the same machine words. Two units can give one
+// type two names, and a program can cast one pointer type to another.
+static String unit_words(Type* ret, const Vec<Type*>& ps, usize from, bool variadic) {
+    String k = "sig:";
+    auto word = [&](const Type* t) {
+        if (t->kind == TypeKind::Void) k += 'v';
+        else if (t->kind == TypeKind::Ref || t->is_ptr() || t->mem_of) k += '8';
+        else if (t->kind == TypeKind::Float) k += 'f';
+        else if (t->kind == TypeKind::Double) k += 'd';
+        else if (t->is_scalar() && t->size == 8) k += '8';
+        else if (t->is_scalar() && t->size == 4) k += '4';
+        else if (t->is_scalar() && t->size < 4) k += t->size == 1 ? (t->is_unsigned() ? 'B' : 'b') : (t->is_unsigned() ? 'H' : 'h');
+        else k += '(', k += Types::str(t), k += ')';
+    };
+    if (ret->is_aggregate()) k += 'S';
+    else word(ret);
+    for (usize i = from; i < ps.size(); ++i) word(ps[i]);
+    if (variadic) k += "...";
+    return k;
 }
+String Parser::unit_sig(Type* fty) { return unit_words(fty->base, fty->params, 0, fty->variadic); }
 
 void Parser::unit_callables() {
     if (callable_mgr_)
@@ -310,6 +326,7 @@ void Parser::unit_callables() {
         o.bases.clear();
         Vec<Pair<String, i64>> steps{{sk, 0}};
         StringSet seen{sk};
+        bool shifted = false;
         for (usize w = 0; w < steps.size(); ++w)
             if (auto mb = mfp_bases_.find(steps[w].first); mb != mfp_bases_.end())
                 for (const MfpBase& b : mb->second) {
@@ -319,12 +336,16 @@ void Parser::unit_callables() {
                     bool down = !is_base_of(b.base, b.derived, &off) && is_base_of(b.derived, b.base, &off);
                     i64 total = steps[w].second + (down ? -i64(off) : i64(off));
                     steps.push_back({b.base_sig, total});
-                    String g = b.base_sig;
-                    for (const char* cv : {"~kv", "~k", "~v"})
-                        for (usize a; (a = g.find(cv)) != String::npos;) g.erase(a, std::strlen(cv));
-                    o.bases.push_back({"sig:" + g, total});
+                    if (total) shifted = true;
+                    o.bases.push_back({"exact:" + b.base_sig, total});
                 }
-        String name = "fnptr:" + key;
+        // Only a pointer to a member of a class with a base at an offset needs the exact type.
+        String name = "fnptr:";
+        if (shifted) o.groups = {"exact:" + sk}, name += "exact:" + key;
+        else {
+            o.bases.clear();
+            name += info.wrapper ? key : (info.noproto ? "N:" : "P:") + o.groups[0];
+        }
         if (!unit_local_text(name)) unit_names_[info.fn] = std::move(name);
     }
     for (int sse = 0; sse < 2; ++sse)
@@ -359,29 +380,21 @@ void Parser::unit_final_facts() {
         if (constraint_ids_.contains(f) || only.contains(f)) u.fn_ids[k] = nullptr;
     }
     StringSet told;
-    for (auto& [sig, fs] : addr_taken_) {
-        String g = sig;
+    for (auto& [sig, fs] : addr_taken_)
         for (Func* f : fs) {
             i64 id = func_ids_[f];
             if (!u.fn_ids[usize(id - first_func_id)]) continue;
-            String bare = g;
-            {
-                Override c_enums(c_enum_keys_, true);
-                if (!f->cls || f->is_static) bare = sig_key(visible_func_type(f));
-            }
-            for (const char* cv : {"~kv", "~k", "~v"})
-                for (usize a; (a = bare.find(cv)) != String::npos;) bare.erase(a, std::strlen(cv));
-            if (!told.insert(std::to_string(id) + ":" + bare).second) continue;
-            UnitFacts::Arm& a = u.arms.emplace_back();
-            a.group = "sig:" + bare, a.fn_id = id, a.target = f, a.by_signature = true;
+            UnitFacts::Arm a;
+            bool sret = f->ty->base->is_aggregate();
+            a.group = unit_words(f->ty->base, f->ty->params, sret, f->ty->variadic);
+            a.fn_id = id, a.target = f, a.by_signature = true;
             a.data = data.contains(f), a.method = f->cls && !f->is_static;
-            if (wide.contains(f)) {
-                UnitFacts::Arm w = a;
-                w.group = "wide";
-                u.arms.push_back(std::move(w));
+            if (told.insert(std::to_string(id)).second) {
+                u.arms.push_back(a);
+                if (wide.contains(f)) a.group = "wide", u.arms.push_back(a);
             }
+            if (a.method) a.group = "exact:" + sig, u.arms.push_back(a);
         }
-    }
     for (usize a = 0; exc_active_ && a < exc_types_.size(); ++a) unit_exc_facts(exc_types_[a], int(a) + 1);
 }
 
@@ -623,8 +636,11 @@ void Parser::unit_inits_done() {
     do {
         drain_lazy();
         unit_static_dtors();
+        UnorderedSet<const Func*> only(constraint_only_.begin(), constraint_only_.end());
+        for (; unit_ids_used_ < func_by_id_.size(); ++unit_ids_used_)
+            if (Func* f = func_by_id_[unit_ids_used_]; !constraint_ids_.contains(f) && !only.contains(f) && !f->on_placeholders) use(f);
         if (exc_active_ && unit_exc_done_ < exc_types_.size()) unit_exc_arms();
-    } while (!lazy_queue_.empty() || unit_statics_done_ < unit_statics_.size());
+    } while (!lazy_queue_.empty() || unit_ids_used_ < func_by_id_.size() || unit_statics_done_ < unit_statics_.size());
     unit_final_facts();
 }
 

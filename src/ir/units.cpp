@@ -321,6 +321,7 @@ class Writer {
         if (g.find("@!") != StringView::npos || g.find("(anonymous") != StringView::npos || g.find("__lambda") != StringView::npos
             || g.find("__anon") != StringView::npos)
             own = String(g) + "\n" + unit_.salt, g = own;
+        if (std::getenv("FTLC_UNIT_KEYS")) std::fprintf(stderr, "G %.*s\n", int(g.size()), g.data());
         Hash128 h = hash128(g);
         auto [it, fresh] = groups_.try_emplace(h.lo ^ h.hi, u32(groups_.size()));
         if (fresh) group_names_.hash(h);

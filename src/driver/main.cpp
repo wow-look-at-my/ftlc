@@ -2866,12 +2866,16 @@ Ftl::Backend::CodegenOptions codegen_options(const Options& opt, bool cxx) {
 // What a unit gives to the other units, and what the facts of the unit name.
 void unit_roots(Ftl::Program& prog) {
     using namespace Ftl;
+    auto of_template = [](const Type* c) {
+        while (c && c->is_struct() && !c->sd->tmpl) c = c->sd->outer;
+        return c && c->is_struct();
+    };
     UnitFacts& u = *prog.unit;
     for (Func* f : prog.funcs) {
         if (!f->body || f->dispatcher || f->dispatch_of) continue;
         auto n = u.fn_names.find(f);
         if (n == u.fn_names.end()) continue;
-        if (n->second.bind == UnitBind::Strong || (!f->runtime && !f->implicit && (f->spec_declared || f->inst_of || (f->cls && f->cls->sd->tmpl))))
+        if (n->second.bind == UnitBind::Strong || (!f->runtime && !f->implicit && (f->spec_declared || f->inst_of || of_template(f->cls))))
             prog.roots.push_back(f);
     }
     for (const UnitFacts::Init& i : u.inits) prog.roots.push_back(i.fn);

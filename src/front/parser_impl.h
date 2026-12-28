@@ -3486,7 +3486,7 @@ class Parser {
     void unit_static_dtors();
     Func* exc_current_ = nullptr;
     Vec<Pair<Func*, Var*>> unit_statics_;
-    usize unit_statics_done_ = 0;
+    usize unit_statics_done_ = 0, unit_ids_used_ = 0;
     void unit_inits_done();
     Stmt* dispatch_call(Func* f, Func* d, Func* impl, Type* c, u32 at, u32 io);
     UnorderedMap<const Func*, String> instance_keys_, unit_names_;

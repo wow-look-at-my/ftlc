@@ -674,7 +674,7 @@ void Parser::finish_exceptions() {
         for (const UnitFacts::Open& o : prog_.unit->opens)
             if (!o.fn->is_noexcept && !o.fn->strict_noexcept) o.fn->may_throw = true;
         for (auto& [f, d] : dispatchers_) d->may_throw |= !f->is_noexcept && !f->strict_noexcept;
-        for (auto& [k, info] : fp_dispatchers_) info.fn->may_throw |= !info.fty->nx;
+        for (auto& [k, info] : fp_dispatchers_) info.fn->may_throw = true;
         prog_.has_handlers = true;
     }
     if (!rewritten.empty()) {
