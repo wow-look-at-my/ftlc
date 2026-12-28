@@ -221,10 +221,11 @@ Program Parser::run() {
     }
     for (const char* n : {"program_invocation_name", "program_invocation_short_name"})
         if (const Entry* e = lookup(interner().intern(n)); e && e->kind == EntryKind::Var
-            && static_cast<Var*>(e->p)->referenced && prog_.main) {
+            && static_cast<Var*>(e->p)->referenced && (prog_.main || partial_)) {
+                SrcLoc at = prog_.main ? prog_.main->loc : SrcLoc{};
             if (Func* f = runtime_func("__ftl_progname_init")) {
                 Override in_init(fn_, global_init_func());
-                global_init_->body->list().push_back(expr_stmt(call(f, {}, prog_.main->loc), prog_.main->loc));
+                global_init_->body->list().push_back(expr_stmt(call(f, {}, at), at));
             }
             break;
         }
@@ -246,7 +247,8 @@ Program Parser::run() {
         else if (Func* ax = runtime_func("atexit"))
             global_init_->body->list().push_back(expr_stmt(call(ax, {func_address(f, f->loc)}, f->loc), f->loc)),
                 dtor_regs.push_back(global_init_->body->list().back());
-        if (prio <= 65535 && global_init_->body->list().size() > at) init_prio_code_.push_back({prio, at, at + 1});
+        if ((prio <= 65535 || partial_) && global_init_->body->list().size() > at)
+            init_prio_code_.push_back({prio <= 65535 ? prio : 65537, at, at + 1});
     }
     if (partial_)
         for (const PrioCode& pc : init_prio_code_)
