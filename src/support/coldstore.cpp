@@ -23,9 +23,62 @@ template <class T> T take(const u8*& p) {
     std::memcpy(&v, p, sizeof v), p += sizeof v;
     return v;
 }
+// Text has few repeated words. Its form is a row of literal runs and copies of earlier bytes.
+// Each step: the two lengths in a byte (15: more bytes follow), the literals, the distance of the copy.
+constexpr usize copy_min = 4;
+usize pack_text(const u8* in, u8* out, usize room, u16* seen) {
+    std::fill(seen, seen + 4096, u16(0));
+    usize i = 0, from = 0;
+    u8 *p = out, *stop = out + room;
+    auto length = [&](usize n) {
+        for (n -= 15; n >= 255; n -= 255) *p++ = 255;
+        *p++ = u8(n);
+    };
+    auto step = [&](usize copy, usize back) {
+        usize lit = i - from;
+        if (p + lit + lit / 255 + copy / 255 + 8 > stop) return false;
+        *p++ = u8(min<usize>(lit, 15) << 4 | min<usize>(copy, 15));
+        if (lit >= 15) length(lit);
+        std::memcpy(p, in + from, lit), p += lit;
+        put(p, u16(back));
+        if (copy >= 15) length(copy);
+        return true;
+    };
+    while (i + 8 <= block_size) {
+        u32 v;
+        std::memcpy(&v, in + i, 4);
+        u16& slot = seen[v * 0x9E3779B1u >> 20];
+        usize at = exchange(slot, u16(i));
+        if (at >= i || std::memcmp(in + at, in + i, 4) != 0) {
+            i += 1 + ((i - from) >> 6);
+            continue;
+        }
+        usize n = 4;
+        while (i + n < block_size && in[at + n] == in[i + n]) ++n;
+        if (!step(n - copy_min + 1, i - at)) return SIZE_MAX;
+        from = i += n;
+    }
+    i = block_size;
+    return step(0, 0) ? usize(p - out) : SIZE_MAX;
+}
+void unpack_text(const u8* p, u8* out) {
+    auto length = [&](usize n) {
+        if (n == 15)
+            for (u8 more = 255; more == 255; n += more) more = *p++;
+        return n;
+    };
+    for (;;) {
+        u8 both = *p++;
+        usize lit = length(both >> 4);
+        std::memcpy(out, p, lit), p += lit, out += lit;
+        usize back = take<u16>(p), copy = length(both & 15);
+        if (!copy) return;
+        for (copy += copy_min - 1; copy; --copy, ++out) *out = out[-isize(back)];
+    }
+}
 }
 
-usize pack(const u64* words, uptr at, u8* out) {
+usize pack_words(const u64* words, uptr at, u8* out) {
     Dict d;
     u8* p = out + block_words / 2;
     for (usize i = 0; i < block_words; ++i) {
@@ -56,7 +109,7 @@ usize pack(const u64* words, uptr at, u8* out) {
     return usize(p - out);
 }
 
-void unpack(const u8* in, uptr at, u64* words) {
+void unpack_words(const u8* in, uptr at, u64* words) {
     Dict d;
     const u8* p = in + block_words / 2;
     for (usize i = 0; i < block_words; ++i) {
@@ -92,6 +145,23 @@ void unpack(const u8* in, uptr at, u64* words) {
     }
 }
 
+// The first byte tells the form.
+usize pack(const u64* words, uptr at, u8* out) {
+    usize n = pack_words(words, at, out + 1);
+    out[0] = 0;
+    if (n <= block_size / 2) return n + 1;
+    u8* text = out + form_max;
+    usize m = pack_text(reinterpret_cast<const u8*>(words), text, min(n, block_size) - 1, reinterpret_cast<u16*>(text + block_size));
+    if (m == SIZE_MAX) return n + 1;
+    out[0] = 1;
+    std::memcpy(out + 1, text, m);
+    return m + 1;
+}
+
+void unpack(const u8* in, uptr at, u64* words) {
+    if (in[0]) unpack_text(in + 1, reinterpret_cast<u8*>(words));
+    else unpack_words(in + 1, at, words);
+}
 }
 
 #if defined(__linux__) && !defined(FTLC_ASAN_ARENA)
@@ -131,6 +201,7 @@ struct SpinGuard {
 // Open: code uses the block. Watched: its pages are here, and the next access faults. Stored: only 'packed' has it.
 // Foreign: the store leaves the block alone.
 enum State : u8 { Open, Watched, Stored, Foreign };
+struct Cell;
 struct Chunk {
     uptr base = 0;
     bool live = false;
@@ -139,7 +210,7 @@ struct Chunk {
     std::atomic<u64> used{0};
     u8 state[chunk_blocks] = {};
     u32 size[chunk_blocks] = {};
-    u8* packed[chunk_blocks] = {};
+    Cell* packed[chunk_blocks] = {};
     char* at(usize b) const { return reinterpret_cast<char*>(base + b * block_size); }
 };
 
@@ -151,53 +222,65 @@ void* map_pages(usize n) {
     return p;
 }
 
+// A packed block is a chain of cells, so a free cell serves a block of any size.
+struct Cell {
+    static constexpr usize payload = 1024 - sizeof(void*);
+    Cell* next;
+    u8 bytes[payload];
+};
 struct Pool {
-    static constexpr usize unit = 512, slab = usize{32} << 20;
-    struct Free { Free* next; };
+    static constexpr usize slab = usize{32} << 20;
     SpinLock lock;
-    Free* lists[packed_max / unit + 2] = {};
+    Cell* free = nullptr;
     char *cur = nullptr, *end = nullptr;
-    // A slab starts with the address of the slab before it.
+    // The first cell of a slab holds the address of the slab before it.
     char* slabs = nullptr;
     usize used = 0;
-    static usize units(usize n) { return (n + unit - 1) / unit; }
-    u8* take(usize n) {
-        SpinGuard g(lock);
-        usize k = units(n);
-        used += k;
-        if (Free* f = lists[k]) {
-            lists[k] = f->next;
-            return reinterpret_cast<u8*>(f);
-        }
-        if (usize(end - cur) < k * unit) {
-            for (usize left = usize(end - cur) / unit; left;) {
-                usize part = min(left, packed_max / unit);
-                give_units(cur, part);
-                cur += part * unit, left -= part;
+    static usize cells(usize n) { return (n + Cell::payload - 1) / Cell::payload; }
+    Cell* put(const u8* p, usize n) {
+        Cell *head = nullptr, **to = &head;
+        {
+            SpinGuard g(lock);
+            for (usize left = cells(n); left; --left) {
+                if (free) {
+                    *to = free, free = free->next;
+                } else {
+                    if (cur == end) {
+                        cur = static_cast<char*>(map_pages(slab)), end = cur + slab;
+                        std::memcpy(cur, &slabs, sizeof slabs), slabs = cur;
+                        cur += sizeof(Cell);
+                    }
+                    *to = reinterpret_cast<Cell*>(cur), cur += sizeof(Cell);
+                }
+                ++used, to = &(*to)->next;
             }
-            cur = static_cast<char*>(map_pages(slab)), end = cur + slab;
-            std::memcpy(cur, &slabs, sizeof slabs), slabs = cur;
-            cur += unit;
+            *to = nullptr;
         }
-        char* p = cur;
-        cur += k * unit;
-        return reinterpret_cast<u8*>(p);
+        for (Cell* c = head; c; c = c->next) {
+            usize k = min(n, Cell::payload);
+            std::memcpy(c->bytes, p, k), p += k, n -= k;
+        }
+        return head;
     }
-    void give(u8* p, usize n) {
+    static void get(const Cell* c, usize n, u8* out) {
+        for (; n; c = c->next) {
+            usize k = min(n, Cell::payload);
+            std::memcpy(out, c->bytes, k), out += k, n -= k;
+        }
+    }
+    void give(Cell* head, usize n) {
+        if (!head) return;
+        Cell* last = head;
+        while (last->next) last = last->next;
         SpinGuard g(lock);
-        used -= units(n);
-        if (used) return give_units(reinterpret_cast<char*>(p), units(n));
+        last->next = free, free = head;
+        if (used -= cells(n)) return;
         while (slabs) {
             char* s = slabs;
             std::memcpy(&slabs, s, sizeof slabs);
             munmap(s, slab);
         }
-        cur = end = nullptr;
-        std::fill(std::begin(lists), std::end(lists), nullptr);
-    }
-    void give_units(char* p, usize k) {
-        auto* f = reinterpret_cast<Free*>(p);
-        f->next = lists[k], lists[k] = f;
+        cur = end = nullptr, free = nullptr;
     }
 };
 
@@ -284,8 +367,7 @@ void store_block(Chunk& c, usize b) {
     if (!protect(c, b, 1, PROT_READ)) return;
     u8* out = take_buffer();
     usize n = pack(reinterpret_cast<const u64*>(c.at(b)), c.base + b * block_size, out);
-    u8* keep = s.pool(c).take(n);
-    std::memcpy(keep, out, n);
+    Cell* keep = s.pool(c).put(out, n);
     give_buffer(out);
     if (!protect(c, b, 1, PROT_NONE)) {
         s.pool(c).give(keep, n);
@@ -345,7 +427,10 @@ void evict(i64 goal, usize steps) {
 void restore_stored(Chunk& c, usize b) {
     Store& s = store();
     u8* words = take_buffer();
-    unpack(c.packed[b], c.base + b * block_size, reinterpret_cast<u64*>(words));
+    u8* form = take_buffer();
+    Pool::get(c.packed[b], c.size[b], form);
+    unpack(form, c.base + b * block_size, reinterpret_cast<u64*>(words));
+    give_buffer(form);
     // The write goes round the page protection, so no other thread can see a part of the block.
     for (usize done = 0; done < block_size;) {
         long k = pwrite(s.mem, words + done, block_size - done, static_cast<off_t>(c.base + b * block_size + done));
