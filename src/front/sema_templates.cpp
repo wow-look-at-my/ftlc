@@ -906,7 +906,12 @@ bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, Src
         // Macros can change the text of one definition from unit to unit: __COUNTER__ does.
         bool one_place = diag_where(toks_[t->pos].loc()) == diag_where(toks_[td->pos].loc());
         if (one_place && !debug_env().splits) return true;
-        for (usize i = t->pos, j = td->pos, depth = 0;; ++i, ++j) {
+        // The position is that of the class word or of the name.
+        auto from_name = [&](usize k) {
+            while (toks_[k].kind == Tok::KwStruct || toks_[k].kind == Tok::KwClass || (toks_[k].kind == Tok::Ident && toks_[k].sym == S_union)) ++k;
+            return k;
+        };
+        for (usize i = from_name(t->pos), j = from_name(td->pos), depth = 0;; ++i, ++j) {
             // The class parser moves `friend` to the front of a declaration.
             while (toks_[i].kind == Tok::Ident && toks_[i].sym == S_friend) ++i;
             while (toks_[j].kind == Tok::Ident && toks_[j].sym == S_friend) ++j;
