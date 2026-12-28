@@ -2489,8 +2489,39 @@ bool Parser::pick_memo_key(const Vec<Func*>& cands, const Vec<Expr*>& args, cons
     return true;
 }
 
-// Thousands of operators can share one name, and most take another enumeration or class than the operands have.
-static Type any_operand;
+uptr Parser::operand_fit(Func* f, usize i) {
+    if (f->operand_fit[i]) return f->operand_fit[i];
+    usize at = sret_count(f) + i;
+    Type* p = has_this(f) || f->runtime || at >= f->ty->params.size() ? nullptr : f->ty->params[at];
+    if (!p || p->mem_of || p->nullp) return f->operand_fit[i] = FitAny;
+    Type* t = Types::unqual(unref(p));
+    if (t->is_enum) return f->operand_fit[i] = reinterpret_cast<uptr>(t) | FitEnum;
+    if (!t->is_class() || !t->sd->user_class || is_rt_scalar(t) || is_function_wrapper(t)) return f->operand_fit[i] = FitAny;
+    const MethodIndex* bits = conversion_bits(t->sd);
+    // An incomplete class can get a converting constructor later.
+    if (!bits) return FitAny;
+    return f->operand_fit[i] = reinterpret_cast<uptr>(t->sd) | (bits->closed ? 0 : FitOpen);
+}
+
+// A name can have thousands of overloads: a miss reads the function only, not its types.
+bool Parser::operands_fit(Func* f, const OperandKeys* keys, usize n) {
+    for (usize i = 0; i < n; ++i) {
+        if (keys[i].any) continue;
+        uptr want = operand_fit(f, i), to = want & ~FitTags;
+        const Type* t = keys[i].t;
+        if (want & FitAny || to == reinterpret_cast<uptr>(t)) continue;
+        if (want & FitEnum || (!t->is_class() && !(want & FitOpen))) return false;
+        if (!t->is_class()) continue;
+        auto* sd = reinterpret_cast<StructDef*>(to);
+        if (sd == t->sd) continue;
+        bool base = !t->sd->bases.empty()
+            && (derives_from(t->sd, sd) || any_of(t->sd->vbases, [&](const VBase& v) {
+                   return v.ty->sd == sd || derives_from(v.ty->sd, sd);
+               }));
+        if (!base && !(want & FitOpen && ctor_takes(sd, keys[i].t))) return false;
+    }
+    return true;
+}
 
 // The type of an operand that converts to no other enumeration or class but its bases.
 Parser::OperandKeys Parser::operand_keys(const Expr* o) {
@@ -2500,20 +2531,6 @@ Parser::OperandKeys Parser::operand_keys(const Expr* o) {
     return {false, t};
 }
 
-Type* Parser::operand_fit(Func* f, usize i) {
-    if (Type* t = f->operand_fit(i)) return t;
-    usize at = sret_count(f) + i;
-    Type* p = has_this(f) || f->runtime || at >= f->ty->params.size() ? nullptr : f->ty->params[at];
-    if (!p || p->mem_of || p->nullp) return f->more().operand_fit[i] = &any_operand;
-    Type* t = Types::unqual(unref(p));
-    if (t->is_enum) return f->more().operand_fit[i] = t;
-    if (!t->is_class() || !t->sd->user_class || is_rt_scalar(t) || is_function_wrapper(t)) return f->more().operand_fit[i] = &any_operand;
-    const MethodIndex* bits = conversion_bits(t->sd);
-    // An incomplete class can get a converting constructor later.
-    if (!bits) return &any_operand;
-    if (!bits->closed) f->more().operand_open |= u8(1 << i);
-    return f->more().operand_fit[i] = t;
-}
 
 // The class can have a constructor that converts an object of `from`, a class without conversion functions.
 bool Parser::ctor_takes(StructDef* sd, Type* from) {
@@ -2533,19 +2550,6 @@ bool Parser::ctor_takes_now(StructDef* sd, Type* from) {
     });
 }
 
-bool Parser::operands_fit(Func* f, const OperandKeys* keys, usize n) {
-    for (usize i = 0; i < n; ++i) {
-        if (keys[i].any) continue;
-        Type *want = operand_fit(f, i), *t = keys[i].t;
-        if (want == &any_operand || want == t) continue;
-        bool open = f->operand_open() >> i & 1;
-        if (want->is_enum || (!t->is_class() && !open)) return false;
-        if (t->is_class() && want->sd != t->sd && (t->sd->bases.empty() || !is_base_of(want, t, nullptr))
-            && !(open && ctor_takes(want->sd, t)))
-            return false;
-    }
-    return true;
-}
 
 bool Parser::narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& args, Vec<Func*>& out) {
     if (args.empty() || !cxx() || args[0]->kind == ExprKind::InitList || args[0]->kind == ExprKind::Desig) return false;
@@ -2912,11 +2916,11 @@ Vec<Func*> Parser::deleted_for(u32 sym, const Vec<Func*>& all, Type* cls, const 
     if (ix.n > all.size() || (ix.n && all[ix.n - 1] != ix.last)) ix = {};
     for (; ix.n < all.size(); ++ix.n) {
         Func* d = all[ix.n];
-        Type* t = d->cls || d->hidden_in() ? nullptr : operand_fit(d, 0);
+        uptr t = d->cls || d->hidden_in() ? FitAny : operand_fit(d, 0);
         if (d->cls) ix.by_class[d->cls->sd].push_back(d);
         else if (d->hidden_in()) ix.by_friend[d->hidden_in()->sd].push_back(d);
-        else if (t == &any_operand || (d->operand_open() & 1)) ix.free.push_back(d);
-        else ix.by_first[t->is_class() ? static_cast<const void*>(t->sd) : t].push_back(d);
+        else if (t & (FitAny | FitOpen)) ix.free.push_back(d);
+        else ix.by_first[reinterpret_cast<const void*>(t & ~FitTags)].push_back(d);
     }
     ix.last = all.empty() ? nullptr : all.back();
     Vec<Func*> r = ix.free;

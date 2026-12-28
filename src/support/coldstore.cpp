@@ -213,9 +213,7 @@ struct Store {
     int statm = -1;
     usize hand = 0;
     int mem = -1;
-    bool started = false, off = false, heap = false, helper = false;
-    // A buffer went to a system call a moment ago.
-    std::atomic<bool> quiet{false};
+    bool started = false, off = false, heap = false;
     std::atomic<bool> paused{false};
     u32 since_scan = ~0u >> 1;
     SpinLock adding, evicting;
@@ -319,8 +317,6 @@ void visit(Chunk& c) {
     c.lock.unlock();
 }
 
-// The helper keeps this much free below the budget, and it can fall behind by as much.
-constexpr i64 helper_room = i64{64} << 20;
 // The hand goes round the chunks. A block that no code used since the last visit goes to the store.
 void evict(i64 goal, usize steps) {
     Store& s = store();
@@ -328,7 +324,6 @@ void evict(i64 goal, usize steps) {
     // Several threads can restore blocks faster than one of them stores blocks. Far above the budget all of them help.
     if (s.open_bytes > s.budget + s.budget / 8) s.evicting.lock();
     else if (!s.evicting.try_lock()) return;
-    if (s.paused) return s.evicting.unlock();
     usize n = s.chunks.load(std::memory_order_acquire);
     bool threads = steps > 64 && !in_parallel_job() && jobs() > 1;
     for (steps = min(steps, 2 * n); steps && s.open_bytes > goal;) {
@@ -382,7 +377,7 @@ bool restore(uptr addr) {
         }
     }
     if (was_stored && s.restores % 16 == 0) measure();
-    if (was_stored && s.open_bytes > s.budget + (s.helper ? helper_room : 0)) evict(s.budget, 4);
+    if (was_stored && s.open_bytes > s.budget) evict(s.budget, 4);
     return true;
 }
 
@@ -522,17 +517,9 @@ void watch_heap(bool on) {
 }
 
 void use(const void* p, usize bytes) {
-    Store& s = store();
-    bool mine = false;
-    if (s.helper) {
-        s.quiet = true;
-        // A crash report can come from code that holds the lock.
-        for (u32 n = 0; n < 1000 && !(mine = s.evicting.try_lock()); ++n) usleep(10);
-    }
     const auto* c = static_cast<const volatile char*>(p);
     for (usize k = 0; k < bytes; k += 4096) static_cast<void>(c[k]);
     if (bytes) static_cast<void>(c[bytes - 1]);
-    if (mine) s.evicting.unlock();
 }
 
 void add_range(const void* p, usize bytes, Phase phase) {
@@ -579,23 +566,6 @@ void remove_range(const void* p, usize bytes, bool keep) {
     }
 }
 
-void* helper_main(void*) {
-    Store& s = store();
-    for (;;) {
-        i64 open = s.open_bytes;
-        if (s.quiet.exchange(false)) usleep(5000);
-        else if (open > s.budget - helper_room && !s.paused) evict(s.budget - helper_room, 16);
-        if (s.open_bytes >= open) usleep(s.paused ? 20000 : 300);
-    }
-}
-
-void pack_beside() {
-    Store& s = store();
-    if (s.helper || !active() || jobs() < 2) return;
-    pthread_t t;
-    if (pthread_create(&t, nullptr, helper_main, nullptr) == 0) pthread_detach(t), s.helper = true;
-}
-
 bool active() { return store().started && !store().off; }
 
 Stats stats() {
@@ -612,7 +582,6 @@ void use(const void*, usize) {}
 void remove(void*) {}
 void add_range(const void*, usize, Phase) {}
 void pack_range(const void*, usize) {}
-void pack_beside() {}
 void remove_range(const void*, usize, bool) {}
 bool active() { return false; }
 Stats stats() { return {}; }

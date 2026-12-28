@@ -798,7 +798,10 @@ class Parser {
         Type* t = nullptr;
     };
     OperandKeys operand_keys(const Expr* o);
-    Type* operand_fit(Func* f, usize i);
+    // The one enumeration (a Type) or class (a StructDef) that operand i can be, with a tag in the low bits. FitOpen: the
+    // class has a constructor that can convert an operand.
+    static constexpr uptr FitAny = 1, FitEnum = 2, FitOpen = 4, FitTags = 7;
+    uptr operand_fit(Func* f, usize i);
     bool operands_fit(Func* f, const OperandKeys* keys, usize n);
     bool narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& args, Vec<Func*>& out);
     UnorderedMap<String, Func*> pick_memo_;

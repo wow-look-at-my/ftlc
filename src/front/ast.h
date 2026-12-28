@@ -810,10 +810,6 @@ struct Func {
         Type* hidden_in = nullptr;
         Func* dispatch_of = nullptr;
         Var* va = nullptr;
-        // Per operand of an operator: the one enumeration or class that the parameter can take. See Parser::operand_fit.
-        Type* operand_fit[2] = {};
-        // Bit i: the class of operand_fit[i] has a constructor that can convert an operand.
-        u8 operand_open = 0;
     };
     [[nodiscard]] const Vec<Pair<i64, Func*>>& fp_table() const { return rare().fp_table; }
     [[nodiscard]] const Vec<u32>& label_addrs() const { return rare().label_addrs; }
@@ -821,9 +817,9 @@ struct Func {
     [[nodiscard]] Type* hidden_in() const { return rare().hidden_in; }
     [[nodiscard]] Func* dispatch_of() const { return rare().dispatch_of; }
     [[nodiscard]] Var* va() const { return rare().va; }
-    [[nodiscard]] Type* operand_fit(usize i) const { return rare().operand_fit[i]; }
-    [[nodiscard]] u8 operand_open() const { return rare().operand_open; }
     More& more() { return more_.p ? *more_.p : *(more_.p = node_arena().make<More>()); }
+    // Per operand of an operator: what the parameter can take. See Parser::operand_fit.
+    uptr operand_fit[2] = {};
     Func* link = nullptr;
     Func* next_overload = nullptr;
     TemplateDef* inst_of = nullptr;

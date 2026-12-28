@@ -29,9 +29,6 @@ void pack_range(const void* p, usize bytes);
 void watch_heap(bool on);
 void use(const void* p, usize bytes);
 
-// A second thread packs from now on, so the thread that restores a block does not wait for that work.
-void pack_beside();
-
 // True after the packing started. Work in address order then restores each block once, not once per item.
 bool active();
 template <class At>
@@ -52,7 +49,7 @@ struct Stats {
 Stats stats();
 
 // One block of 64-bit words <-> its packed form. 'at' is the block's address: words can point near themselves.
-constexpr usize block_size = usize{16} << 10, block_words = block_size / 8;
+constexpr usize block_size = usize{64} << 10, block_words = block_size / 8;
 constexpr usize packed_max = block_words / 2 + block_words * 8;
 usize pack(const u64* words, uptr at, u8* out);
 void unpack(const u8* in, uptr at, u64* words);
