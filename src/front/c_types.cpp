@@ -19,10 +19,18 @@ bool Parser::c_same_text(usize a, usize b, usize n) const {
         if (x.kind == Tok::StrLit || x.kind == Tok::PPNumber) {
             if (lx_.strings[x.str] != lx_.strings[y.str]) return false;
         } else if (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit) {
-            if (x.ival != y.ival) return false;
+            if (x.ival != y.ival && !same_paste(x, y)) return false;
         }
     }
     return true;
+}
+
+// A macro can paste __COUNTER__ into a name: `Event_15` in one unit is `Event_19` in the next.
+bool Parser::same_paste(const Token& x, const Token& y) const {
+    if (x.kind != Tok::Ident || y.kind != Tok::Ident || !(x.suffix & y.suffix & SufCounter)) return false;
+    auto stem = [](StringView s) { return s.substr(0, s.find_last_not_of("0123456789") + 1); };
+    StringView a = interner().name(x.sym), b = interner().name(y.sym);
+    return stem(a) == stem(b) && stem(a).size() < min(a.size(), b.size());
 }
 
 void Parser::c_unit_scan() {

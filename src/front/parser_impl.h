@@ -3152,6 +3152,7 @@ class Parser {
     bool unit_classes_ready_ = false;
     bool unit_redefines(u32 key, const StructDef* sd);
     bool c_same_text(usize a, usize b, usize n) const;
+    bool same_paste(const Token& x, const Token& y) const;
     void c_unit_begin();
     void c_unit_scan();
     void c_unit_match(const Vec<u64>& defined);
@@ -3210,6 +3211,12 @@ class Parser {
     mutable Vec<Pair<u32, usize>> read_pos_;
     mutable usize read_pos_unit_ = 0;
     bool fns_unseen(const Func* chain) const;
+    bool fn_unseen(const Func* f) const;
+    // The friend declaration that declare_func handles is in this class.
+    Type* friend_in_ = nullptr;
+    UnorderedMap<const Func*, Vec<Pair<u32, u32>>> friend_names_;
+    void note_friend_name(Func* f, SrcLoc loc);
+    Type* hidden_class(const Func* f) const;
     bool tmpls_unseen(const TemplateDef* chain) const;
     bool decl_seen(u32 unit, u32 line) const;
     Vec<Pair<u32, u32>> entry_views_;

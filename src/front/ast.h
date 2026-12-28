@@ -652,6 +652,7 @@ struct Func {
     bool own_entry : 1 = false;
     bool view_kept : 1 = false;
     bool view_exact : 1 = false;
+    bool friend_named : 1 = false;
     bool file_local : 1 = false;
     bool placed : 1 = false;
     mutable u32 seen_unit = 0;

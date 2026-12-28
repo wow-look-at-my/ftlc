@@ -6667,7 +6667,7 @@ usize Parser::tu_first_difference(usize a, usize b, bool to_semi) const {
             return counter_shift == x.ival - y.ival;
         }
         if (same && (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit))
-            return x.ival == y.ival;
+            return x.ival == y.ival || same_paste(x, y);
         return same;
     };
     // The class parser moves 'friend' to the front of a declaration.

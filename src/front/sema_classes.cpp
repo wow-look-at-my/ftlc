@@ -3049,13 +3049,15 @@ Type* Parser::class_body(Type* st, u32 name) {
                     force_global_ = true;
                     if (friend_ns >= 0) cur_ns_ = u32(friend_ns);
                     usize known = prog_.funcs.size();
+                    Type* sv_friend = exchange(friend_in_, st);
                     Func* f = declare_func(fname, ft, dloc, params);
+                    friend_in_ = sv_friend;
                     if (last_contracts_) [[unlikely]] declare_contracts(f, last_contracts_, params, redeclares(f, dloc));
                     if (deferred_rp && f) f->req_pos = u32(deferred_rp), deferred_constraints_[f] = {deferred_rp, params, 0, st};
                     declaration_attrs(f, member_from);
                     add_friend(sd, fname);
                     if (prog_.funcs.size() > known) f->hidden_in = st;
-                    else if (f && f->hidden_in && f->hidden_in != st) f->hidden_in = nullptr;
+                    else if (f && f->hidden_in && f->hidden_in != st && !friend_names_.contains(f)) f->hidden_in = nullptr;
                     if (nx_at && prog_.funcs.size() > known) defer_nx(f, st, nx_at, params);
                     cur_ns_ = sv_ns;
                     force_global_ = sv;
@@ -9347,7 +9349,7 @@ Expr* Parser::variant_visit(Expr* f, Expr* v, SrcLoc loc) {
             Entry fake{EntryKind::Func, 1, fobj->fn, 0};
             if (fobj->kind != ExprKind::FuncRef) fatal(loc, "this visitor is not supported by FTLC yet");
             usize n = 0;
-            for (Func* o = fobj->fn; o; o = o->next_overload) n += !o->hidden_in;
+            for (Func* o = fobj->fn; o; o = o->next_overload) n += !hidden_class(o);
             if (n > 1 && !in_runtime())
                 fatal(loc, "no matching function for call to 'visit': the visitor names an overload set");
             c = call_overload_set(&fake, a, nullptr, loc);

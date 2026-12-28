@@ -431,6 +431,31 @@ void Parser::note_fn_view(Func* f, u32 sym, SrcLoc loc, bool first) {
     else f->placed = false;
 }
 
+// Ordinary lookup finds a friend only in the units that also declare it in its namespace.
+void Parser::note_friend_name(Func* f, SrcLoc loc) {
+    bool views = view_filter_ && cxx() && !in_runtime() && !f->runtime;
+    if (friend_in_) {
+        if (!views || f->hidden_in || !f->placed) return;
+        Vec<Pair<u32, u32>> at{{f->unit, read_of_line(f->loc.line)}};
+        if (auto v = tu_view_decls_.find(f); f->view_kept && v != tu_view_decls_.end()) at = v->second;
+        friend_names_[f] = std::move(at), f->hidden_in = friend_in_, f->friend_named = true;
+    } else if (!views) {
+        f->hidden_in = nullptr;
+    } else if (f->hidden_in) {
+        friend_names_[f].push_back({u32(tu_count_), read_of_line(loc.line)}), f->friend_named = true;
+    }
+}
+Type* Parser::hidden_class(const Func* f) const {
+    if (!f->friend_named) return f->hidden_in;
+    usize at = unit_at_pos();
+    if (!parse_setup.exact_reads || at >= parse_setup.exact_reads->size()) return nullptr;
+    const Vec<u32>& reads = (*parse_setup.exact_reads)[at];
+    bool named = any_of(friend_names_.find(f)->second, [&](Pair<u32, u32> e) {
+        return e.first == at || (e.second && reads_have(reads, e.second));
+    });
+    return named ? nullptr : f->hidden_in;
+}
+
 void Parser::note_fn_place(u32 sym, SrcLoc loc) {
     if (!view_filter_ || !cxx()) return;
     if (sym >= fn_places_.size()) fn_places_.resize(max<usize>(sym + 64, fn_places_.size() * 2));
@@ -699,7 +724,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                           Types::display(f->ty->base), Types::display(ty->base));
                 }
                 set_defaults(f, params);
-                if (!force_global_) f->hidden_in = nullptr;
+                if (friend_in_ || !force_global_) note_friend_name(f, loc);
                 if (tu_main_lines_ && !in_runtime()) {
                     tu_funcs_.insert(f);
                     if (!in_tu_main(loc)) tu_hdr_redeclared_.insert(f);
@@ -2795,7 +2820,7 @@ Expr* Parser::default_arg(Func* f, u32 pos, SrcLoc use) {
         && (toks_[end + 1].kind == Tok::Comma || toks_[end + 1].kind == Tok::RParen);
     bool keep = f->cls
         || (!block_defaults_out_ && any_of(block_defaults_, [&](const BlockDefaults& b) { return b.f == f; }));
-    Type* lex = f->cls ? f->cls : keep ? nullptr : f->friend_of ? f->friend_of : f->hidden_in;
+    Type* lex = f->cls ? f->cls : keep ? nullptr : f->friend_of ? f->friend_of : hidden_class(f);
     while (lex && lex->sd->is_closure && lex->sd->closure_of && lex->sd->closure_of->cls) lex = lex->sd->closure_of->cls;
     if (lex) names_nothing ? class_scope_complete(lex) : enter_class_scope(lex);
     if (lex || !keep) cur_class_ = lex, this_var_ = nullptr;
@@ -3591,7 +3616,7 @@ void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* 
             Func* f = e->kind == EntryKind::Func ? static_cast<Func*>(e->p) : static_cast<TemplateDef*>(e->p)->plain;
             append_chain(cands, f, [&](const Func* f) {
                 return (!f->runtime && own(f->ns))
-                    || (f->hidden_in && contains(work, f->hidden_in->sd, &Type::sd));
+                    || (hidden_class(f) && contains(work, hidden_class(f)->sd, &Type::sd));
             });
             continue;
         }
@@ -3681,7 +3706,7 @@ bool Parser::late_overload(u32 seq, u32 ns, u32 at, const Vec<Expr*>& args) {
 }
 
 void Parser::drop_unassociated_friends(Vec<Func*>& cands, const Vec<Expr*>& args) {
-    if (none_of(cands, [](Func* f) { return f->hidden_in && f->hidden_in->is_class(); }))
+    if (none_of(cands, [](Func* f) { return hidden_class(f) && hidden_class(f)->is_class(); }))
         return;
     for (Expr* a : args) {
         Type* t = a->ty;
@@ -3690,8 +3715,8 @@ void Parser::drop_unassociated_friends(Vec<Func*>& cands, const Vec<Expr*>& args
     }
     const AdlSet& as = adl_set(args);
     auto unassociated = [&](Func* f) {
-        if (!f->hidden_in || !f->hidden_in->is_class()) return false;
-        return !contains(as.classes, f->hidden_in->sd, &Type::sd);
+        if (!hidden_class(f) || !hidden_class(f)->is_class()) return false;
+        return !contains(as.classes, hidden_class(f)->sd, &Type::sd);
     };
     erase_if(cands, unassociated);
 }
@@ -3703,10 +3728,10 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
     SrcLoc callee = exchange(callee_loc_, {});
     bool unqualified = adl_;
     if (unqualified && cxx() && e->kind == EntryKind::Func && !e->rt && !e->value) {
-        auto friends_only = [](const Entry& o) {
+        auto friends_only = [&](const Entry& o) {
             if (o.kind != EntryKind::Func) return false;
             for (const Func* f = static_cast<const Func*>(o.p); f; f = f->next_overload)
-                if (!f->hidden_in || !f->hidden_in->is_class()) return false;
+                if (Type* in = hidden_class(f); !(in && in->is_class()) && !fn_unseen(f)) return false;
             return true;
         };
         u32 sym = static_cast<Func*>(e->p)->method ? static_cast<Func*>(e->p)->method : adl_sym_;
@@ -3827,7 +3852,7 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
         bool merged = using_call && using_overloads(e, head, args, cands);
         u32 at = two_phase_at(e, args, head, nullptr, cands.size(), callee);
         if (!cxx() || e->value
-            || (at == UINT32_MAX && !head->next_overload && !adl && !merged && !(head->hidden_in && head->hidden_in->is_class()))) {
+            || (at == UINT32_MAX && !head->next_overload && !adl && !merged && !(hidden_class(head) && hidden_class(head)->is_class()))) {
             if (!cxx()) return call_func(head, std::move(args), loc);
             cands.push_back(head);
             if (Func* f = pick_overload(cands, args, loc, nullptr, name)) return call_func(f, std::move(args), loc);
@@ -3877,7 +3902,7 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
         drop_unassociated_friends(cands, args);
     }
     if (!unqualified && !in_runtime())
-        erase_if(cands, [](Func* f) { return f->hidden_in && f->hidden_in->is_class(); });
+        erase_if(cands, [](Func* f) { return hidden_class(f) && hidden_class(f)->is_class(); });
     prefer_user_ = user_tmpl;
     Func* f;
     {
@@ -4457,11 +4482,11 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
         });
     };
     auto drop_hidden = [&](usize from) {
-        auto class_friend = [](Func* f) { return f->hidden_in && f->hidden_in->is_class(); };
+        auto class_friend = [](Func* f) { return hidden_class(f) && hidden_class(f)->is_class(); };
         if (std::none_of(cands.begin() + from, cands.end(), class_friend)) return;
         const AdlSet& as = adl_set(operands);
         erase_from(from, [&](Func* f) {
-            return class_friend(f) && !contains(as.classes, f->hidden_in->sd, &Type::sd);
+            return class_friend(f) && !contains(as.classes, hidden_class(f)->sd, &Type::sd);
         });
     };
     bool no_class = none_of(operands, [](Expr* o) { return o->ty->is_struct(); });
@@ -4510,7 +4535,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
             const Entry* x = &table_[sym][i];
             if (x != e && x->depth == 0 && ns_rank(x->ns) >= 0 && (x->kind == EntryKind::Template || x->rt)) add_entry(x);
         }
-        auto plain = [](const Func* c) { return !c->runtime && !c->inst_of && !c->hidden_in; };
+        auto plain = [](const Func* c) { return !c->runtime && !c->inst_of && !hidden_class(c); };
         cands.erase(std::remove_if(cands.begin() + n, cands.end(), plain), cands.end());
         exact_only(n);
         drop_hidden(n);
@@ -4707,7 +4732,7 @@ int Parser::comparison_pick(ExprKind op, Expr* l, Expr* r, SrcLoc loc, Expr** bu
 
 bool Parser::has_matching_ne(Func* f, Expr* a, Expr* b, SrcLoc loc) {
     if (f->runtime || (f->cls && f->cls->sd && !f->cls->sd->user_class)) return false;
-    if (!f->inst_of && !f->xobj && !f->hidden_in) {
+    if (!f->inst_of && !f->xobj && !hidden_class(f)) {
         static const u32 sym_ne = interner().intern("operator!=");
         auto same = [&](Func* g) {
             usize n = f->ty->params.size() - f->hidden, m = g->ty->params.size() - g->hidden;
@@ -4751,7 +4776,7 @@ bool Parser::has_matching_ne(Func* f, Expr* a, Expr* b, SrcLoc loc) {
     Func* g = last_op_fn_;
     bool equiv = !f->inst_of;
     if (f->inst_of && g->inst_of) subsumption_order(f->inst_of, g->inst_of, &equiv);
-    bool same = equiv && !g->hidden_in && g->cls == f->cls && ns_effective(g->ns) == ns_effective(f->ns)
+    bool same = equiv && !hidden_class(g) && g->cls == f->cls && ns_effective(g->ns) == ns_effective(f->ns)
         && g->ty->params.size() == f->ty->params.size();
     for (usize i = 0; same && i < f->ty->params.size(); ++i) same = same_type(f->ty->params[i], g->ty->params[i]);
     return same;

@@ -1545,14 +1545,17 @@ bool Parser::tmpls_unseen(const TemplateDef* td) const {
     }
     return true;
 }
+bool Parser::fn_unseen(const Func* f) const {
+    usize at = unit_at_pos();
+    if (!f->placed || f->extern_c || f->c_linkage || f->runtime || f->seen_unit == at + 1) return false;
+    if (f->view_kept ? !unseen_exact(f) : decl_seen(f->unit, f->loc.line)) return f->seen_unit = u32(at + 1), false;
+    return true;
+}
 // True when the current unit reads no declaration of any function in the chain.
 bool Parser::fns_unseen(const Func* f) const {
     if (!cxx() || in_runtime()) return false;
-    usize at = unit_at_pos();
-    for (; f; f = f->next_overload) {
-        if (!f->placed || f->extern_c || f->c_linkage || f->runtime || f->seen_unit == at + 1) return false;
-        if (f->view_kept ? !unseen_exact(f) : decl_seen(f->unit, f->loc.line)) return f->seen_unit = u32(at + 1), false;
-    }
+    for (; f; f = f->next_overload)
+        if (!fn_unseen(f)) return false;
     return true;
 }
 bool Parser::unseen_exact(const void* p) const {
@@ -1751,7 +1754,7 @@ void Parser::end_translation_unit() {
                 if (fn || st[i].kind == EntryKind::Template) {
                     Func** tail = &kept;
                     for (Func* f = fn ? static_cast<Func*>(p) : static_cast<TemplateDef*>(p)->plain; f; f = f->next_overload)
-                        if (f->hidden_in || (fn && !(f->attrs & FnAttr::Internal) && !f->runtime))
+                        if (hidden_class(f) || (fn && !(f->attrs & FnAttr::Internal) && !f->runtime))
                             *tail = f, tail = &f->next_overload;
                     *tail = nullptr;
                 }
