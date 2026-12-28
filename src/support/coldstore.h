@@ -25,7 +25,9 @@ void remove_range(const void* p, usize bytes, bool keep);
 // Compresses the blocks of a registered buffer now, whatever the memory limit is.
 void pack_range(const void* p, usize bytes);
 
-// Gives the free pages inside the heap back, and later blocks do not use the holes. The store has no heap block yet.
+// Clears the free blocks of this thread, and the heap does not use them again. A cleared block packs to nothing.
+void retire_heap();
+// The same, and it gives the free pages inside the heap back.
 void trim_heap();
 
 // While this is on, the store also takes the heap of FTLC's own allocator: strings, vectors, tables. A system

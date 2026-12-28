@@ -136,6 +136,7 @@ struct InlineNote {
 void collect_inline_notes(bool on);
 Vec<InlineNote> take_inline_notes();
 void cleanup_function(const Module& m, Function& f);
+void clean_lowered(Function& f, usize globals);
 bool scalarize_small_locals(Function& f);
 bool value_on_edge(const Block* b, const Block* q, const Inst* v, int depth, i64& out, bool decide);
 bool duplicate_small_joins(Function& f);

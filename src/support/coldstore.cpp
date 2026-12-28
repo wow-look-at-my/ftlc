@@ -579,6 +579,11 @@ void scan_heap() {
 }
 }
 
+void retire_heap() {
+#if defined(__FTLC__)
+    if (&__ftl_heap_retire) __ftl_heap_retire();
+#endif
+}
 void trim_heap() {
 #if defined(__FTLC__)
     if (!&__ftl_heap_retire) return;
@@ -586,14 +591,19 @@ void trim_heap() {
 #endif
     each_heap_piece([](uptr base) {
         constexpr usize page = 4096;
+        Chunk* c = store().table ? find_chunk(base) : nullptr;
+        if (c) c->lock.lock();
+        auto zero = [&](usize k) {
+            // A packed block stays packed: the look at it restores it.
+            if (c && c->live && c->state[k / block_size] != Open) return false;
+            const u64* w = reinterpret_cast<const u64*>(base + k);
+            return std::all_of(w, w + page / 8, [](u64 v) { return v == 0; });
+        };
         for (usize at = 0, end; at < arena_chunk_size; at = end + page) {
-            auto zero = [&](usize k) {
-                const u64* w = reinterpret_cast<const u64*>(base + k);
-                return std::all_of(w, w + page / 8, [](u64 v) { return v == 0; });
-            };
             for (end = at; end < arena_chunk_size && zero(end);) end += page;
             if (end > at) madvise(reinterpret_cast<void*>(base + at), end - at, MADV_DONTNEED);
         }
+        if (c) c->lock.unlock();
         return true;
     });
 }
@@ -707,6 +717,12 @@ void report(const char* when) {
     static const char* on = std::getenv("FTLC_MEM");
     if (!on) return;
     Store& s = store();
+    auto seconds = [](clockid_t c) {
+        timespec t{};
+        clock_gettime(c, &t);
+        return double(t.tv_sec) + double(t.tv_nsec) / 1e9;
+    };
+    static const double start = seconds(CLOCK_MONOTONIC);
     char text[64] = {};
     long total = 0, resident = 0;
     if (int fd = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC); fd >= 0) {
@@ -721,7 +737,7 @@ void report(const char* when) {
                 else ++open[usize(c.kind)];
     static const char* names[] = {"nodes", "tree", "tokens", "text", "names", "heap", "ir"};
     for (usize k = 0; k < kinds; ++k) known += (open[k] >> 4) + (s.pools[k].mapped >> 20);
-    std::fprintf(stderr, "MEM %-9s rss %ld MB, other %ld, budget %ld; open/stored/packed/pool:", when, resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
+    std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
     for (usize k = 0; k < kinds; ++k)
         std::fprintf(stderr, " %s %zu/%zu/%zu/%zu", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20);
     std::fputc(10, stderr);
@@ -741,6 +757,7 @@ void remove(void*) {}
 void add_range(const void*, usize, Kind) {}
 void pack_range(const void*, usize) {}
 void trim_heap() {}
+void retire_heap() {}
 void remove_range(const void*, usize, bool) {}
 bool active() { return false; }
 void report(const char*) {}

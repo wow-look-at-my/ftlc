@@ -418,6 +418,7 @@ class Lowerer {
             if (prog.main) l.func_of(prog.main);
             for (Func* r : prog.roots) l.func_of(r);
         }
+        const bool early_clean = prog.funcs.size() > large_program && opts.lifetime_marks && !opts.debug && !prog.has_coroutines && !prog.ubsan;
         for (usize done = 0; done < sh.created.size();) {
             Vec<Func*> wave(sh.created.begin() + done, sh.created.end());
             Vec<LoweredRefs*> out;
@@ -435,6 +436,7 @@ class Lowerer {
                 if (h.threaded()) sh.helpers.store(&h, std::memory_order_relaxed), dynamic.store(true);
                 Lowerer l(sh, *out[k]);
                 l.lower_func(wave[k], irf[k]);
+                if (early_clean) clean_lowered(*irf[k], prog.globals.size());
             });
             sh.helpers.store(nullptr, std::memory_order_relaxed);
             done = dynamic ? sh.created.size() : done + wave.size();

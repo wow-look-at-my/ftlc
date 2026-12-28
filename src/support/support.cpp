@@ -42,7 +42,11 @@ NodeSpan* NodeArena::add_span(usize item, u32 last_size, void (*destroy)(NodeSpa
 void release_nodes(bool owned) {
     Guard lock(node_chunks_mu);
     ++node_round;
-    for (NodeSpan* s = std::exchange(node_spans, nullptr); s && owned; s = s->next) s->destroy(*s);
+    usize n = 0;
+    for (NodeSpan* s = std::exchange(node_spans, nullptr); s && owned; s = s->next) {
+        s->destroy(*s);
+        if (++n % 256 == 0) Cold::retire_heap();
+    }
     for (void* m : node_chunks) release_arena_chunk(m, arena_chunk_size);
     node_chunks.clear();
 }
