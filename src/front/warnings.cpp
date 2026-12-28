@@ -1293,8 +1293,19 @@ void Parser::check_template_names() {
                     Tok t2 = toks_[j - 2].kind, t3 = toks_[j - 3].kind;
                     return after == Tok::Assign && (t2 != Tok::Ident || !expr_before(t3) || t3 == Tok::LParen);
                 };
+                // 'T&& name;' is a declaration when only a type stands before it in the statement.
+                auto rref_member = [&] {
+                    if (after != Tok::Semi) return false;
+                    for (usize q = j - 2;; --q)
+                        switch (toks_[q].kind) {
+                            case Tok::Semi: case Tok::LBrace: case Tok::RBrace: case Tok::Colon: return q + 2 < j;
+                            case Tok::Ident: case Tok::ColonColon: case Tok::Lt: case Tok::Gt: case Tok::Comma: case Tok::KwConst:
+                            case Tok::KwTypename: case Tok::KwTypedef: case Tok::KwVolatile: case Tok::KwStatic: break;
+                            default: return false;
+                        }
+                };
                 if (expr_before(before) && expr_after(after)
-                    && !(before == Tok::AmpAmp && (after == Tok::Comma || after == Tok::RParen || rref_decl())))
+                    && !(before == Tok::AmpAmp && (after == Tok::Comma || after == Tok::RParen || rref_decl() || rref_member())))
                     ops.push_back(j);
                 continue;
             }

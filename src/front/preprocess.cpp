@@ -3402,8 +3402,26 @@ struct Preprocessor {
         tail_space = false;
         if (in_condition && t.sym == sym_defined && t.kind == Tok::Ident) [[unlikely]]
             return defined_from(t, seq, k);
-        if (t.sym == builtin_syms[BPragma] && t.kind == Tok::Ident) [[unlikely]]
-            return pragma_push_pop(seq, k);
+        if (t.sym == builtin_syms[BPragma] && t.kind == Tok::Ident) [[unlikely]] {
+            if (pragma_push_pop(seq, k)) return true;
+            // A macro that makes the string takes effect here too, not when the text is read again.
+            if (k + 3 >= seq.size() || seq[k + 1].kind != Tok::LParen || seq[k + 2].kind != Tok::Ident) return false;
+            usize r = k + 1;
+            Vec<Token> arg;
+            for (int depth = 0; r < seq.size() && seq[r].kind != Tok::Eof; ++r) {
+                depth += seq[r].kind == Tok::LParen ? 1 : seq[r].kind == Tok::RParen ? -1 : 0;
+                if (depth == 0) break;
+                if (r > k + 1) arg.push_back(seq[r]);
+            }
+            if (r >= seq.size() || seq[r].kind != Tok::RParen || !is_macro_or_builtin(arg[0].sym)) return false;
+            Vec<Token> str = expand_tokens(arg);
+            if (str.size() != 1 || str[0].kind != Tok::StrLit) return false;
+            Vec<Token> whole{t, seq[k + 1], str[0], seq[r]};
+            usize at = 0;
+            if (!pragma_push_pop(whole, at)) return false;
+            k = r;
+            return true;
+        }
         if (!needs_expansion_check(t.sym)) return false;
         if (t.kind == Tok::Ident && (t.suffix & SufPainted)) return false;
         if ((t.sym == builtin_syms[BHasCAttr] || t.sym == builtin_syms[BHasCppAttr] || t.sym == builtin_syms[BHasAttr]

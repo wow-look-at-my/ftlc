@@ -1145,9 +1145,11 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
         lambda_body(g, cls, f, params, self_name, self_ty, tb, loc, self_cls, self_from);
     };
     auto placeholder = [&](const Type* r) { return r == auto_ret_ || r == auto_ref_ret_ || r == decltype_auto_ret_; };
-    if (trailing_ret_ && (soft_depth > 0 ? !placeholder(fty->base) : fn_ && placeholder(fn_->ty->base))) {
+    // An unevaluated call needs the type only, so a stated return type leaves the body for a later use.
+    bool type_only = soft_depth > 0 || (decltype_depth_ && cxx() && !in_runtime() && !placeholder(fty->base));
+    if (trailing_ret_ && (type_only ? !placeholder(fty->base) : fn_ && placeholder(fn_->ty->base))) {
         late_lambdas_[f] = std::move(parse_body);
-        if (soft_depth > 0) f->lazy = node_arena().make<LazyBody>(0, params);
+        if (type_only) f->lazy = node_arena().make<LazyBody>(0, params);
         else lazy_queue_.push_back(f);
     } else {
         usize n_queue = lazy_queue_.size();

@@ -2947,6 +2947,10 @@ bool Parser::starts_decl() {
                 }
             if (t == Tok::Ident && peek(k).kind != Tok::ColonColon) break;
         }
+        if (peek(k).kind == Tok::LParen) {
+            Tok after = peek(paren_close(k) + 1).kind;
+            if (after == Tok::Dot || after == Tok::Arrow) return false;
+        }
         return !(peek(k).kind == Tok::LBrace || (peek(k).kind == Tok::LParen && peek(k + 1).kind == Tok::RParen));
     }
     usize k = first == Tok::ColonColon ? 1 : 0;
@@ -2965,8 +2969,19 @@ bool Parser::starts_decl() {
                 Tok t = peek(k).kind;
                 if (t == Tok::LParen) k = paren_close(k);
                 d += angle_nesting(t);
-                if (t == Tok::Eof || t == Tok::Semi)
-                    return true;
+                if (t == Tok::Eof || t == Tok::Semi) {
+                    if (!cxx() || in_runtime()) return true;
+                    // An argument holds a less-than operator: only the parser finds the end of the list.
+                    usize sv = pos_;
+                    bool value = false;
+                    softly([&] {
+                        decl_spec();
+                        value = is(Tok::ColonColon) && peek(1).kind == Tok::Ident;
+                        return true;
+                    });
+                    pos_ = sv;
+                    return !value;
+                }
                 ++k;
             } while (d > 0);
         }
@@ -3092,7 +3107,7 @@ bool Parser::starts_decl() {
         && cxx()) {
         usize c = paren_close(k);
         Tok after = peek(c + 1).kind;
-        bool one_name = peek(in).kind == Tok::Ident && c == in + (in - k) && !is_type_start(in);
+        bool one_name = peek(in).kind == Tok::Ident && c == in + (in - k) && !is_type_start(in) && !is_ident(S_this, in);
         bool decl = ((after == Tok::LBrack || after == Tok::Assign)
                      && (one_name || (peek(k + 1).kind == Tok::LParen && peek(k + 2).kind == Tok::Star)))
             || (one_name

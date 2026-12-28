@@ -1520,6 +1520,9 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
 
 bool Parser::in_access_scope(const StructDef* x, const AccessClasses& cl) {
     if (std::ranges::contains(cl, x)) return true;
+    // A default member initializer has the access rights of its class.
+    for (const Type* c = init_class_; c && c->is_struct() && c->sd; c = c->sd->outer)
+        if (c->sd == x) return true;
     if (fn_ && fn_ == trait_fn_ && !probe_ctx_.own) return false;
     if (pos_ >= x->body_begin && pos_ < x->body_end) return true;
     for (const DeriveAccess& d : derive_access_)
@@ -1869,6 +1872,7 @@ void Parser::relayout_users(StructDef* done) {
 }
 
 u32 Parser::base_extent(Type* b) {
+    if (!b->is_struct() || !b->sd) return b->size;
     if (empty_class(b)) return 0;
     if (!b->sd->vbases.empty()) return b->sd->nvsize;
     return cxx() && !b->sd->pod_layout && b->sd->dsize ? b->sd->dsize : b->size;
@@ -2815,6 +2819,15 @@ Type* Parser::class_body(Type* st, u32 name) {
                     if (ft->sd->tmpl) add_friend(sd, ft->sd->tmpl->name);
                 } else if (qualified && peek(k - 1).kind == Tok::Ident) {
                     add_friend_class(sd, pos_, pos_ + k);
+                    // The name may be an alias: its class is the friend.
+                    SavedState st = save();
+                    Type* at = nullptr;
+                    softly([&] { return (at = type_name()) != nullptr; });
+                    restore(st);
+                    if (at && at->is_class()) {
+                        add_friend(sd, at->sd->name);
+                        if (at->sd->tmpl) add_friend(sd, at->sd->tmpl->name);
+                    }
                 } else {
                     sd->friends_unknown = true;
                 }
@@ -5224,7 +5237,7 @@ static bool init_list_tmpl(const TemplateDecl* td) {
 bool Parser::is_init_list(Type* t) { return t->kind == TypeKind::Struct && init_list_tmpl(t->sd->tmpl); }
 
 Expr* Parser::make_init_list(Type* il_ty, Expr* list, SrcLoc loc) {
-    Type* et = il_ty->sd->bindings.at(0).second.ty;
+    Type* et = Types::unqual(il_ty->sd->bindings.at(0).second.ty);
     i64 n = i64(list->args().size());
     Var* arr = new_temp(array(et, n ? n : 1), loc);
     Expr* seq = nullptr;
@@ -5334,7 +5347,7 @@ Expr* Parser::list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k
     };
     auto elems_fit = [&](Type* p, int* worst) {
         bool viable = true;
-        if (Type* et = p->sd->bindings.at(0).second.ty; !et->is_struct() || et->sd)
+        if (Type* et = Types::unqual(p->sd->bindings.at(0).second.ty); !et->is_struct() || et->sd)
             for (Expr* a : list->args()) {
                 viable = viable
                     && !(a->ty && a->ty->is_struct() && a->ty->sd && a->kind != ExprKind::InitList
@@ -5362,7 +5375,7 @@ Expr* Parser::list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k
         return a->kind != ExprKind::InitList && a->kind != ExprKind::Desig && a->ty && a->ty->is_arith() && !a->ty->is_enum;
     });
     auto arith_elem = [](const Type* il) {
-        Type* et = il->sd->bindings.at(0).second.ty;
+        Type* et = Types::unqual(il->sd->bindings.at(0).second.ty);
         return et->is_arith() && !et->is_enum;
     };
     for (Func* m : cls->sd->methods) {
@@ -5373,7 +5386,7 @@ Expr* Parser::list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k
         if (!is_init_list(p) || (list->args().empty() && default_ctor)) continue;
         if (Type* a = list->args().size() == 1 ? list->args()[0]->ty : nullptr; a && a->is_struct() && a->sd
             && (a->sd == cls->sd || is_base_of(cls, a, nullptr))
-            && !probe_convertible(a, p->sd->bindings.at(0).second.ty))
+            && !probe_convertible(a, Types::unqual(p->sd->bindings.at(0).second.ty)))
             continue;
         int worst = 0;
         if (!elems_fit(p, &worst)) continue;
@@ -5423,6 +5436,8 @@ Expr* Parser::list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k
             if (nc_lref(p)) continue;
             if (p->kind == TypeKind::Ref) p = p->base;
             if (int worst = 0; !rest_defaulted || !is_init_list(p) || !elems_fit(p, &worst)) continue;
+            if (copy && m->is_explicit && cxx() && !in_runtime())
+                fatal(loc, "converting to '{}' from initializer list would use explicit constructor", Types::display(cls));
             Vec<Expr*> one{make_init_list(p, list, loc)};
             if (Expr* c = construct(cls, obj, one, loc)) return c;
         }
@@ -5750,7 +5765,7 @@ Expr* Parser::construct_impl(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc,
         }
     }
     // The implicit copy constructor beats constructors that need a conversion of the source object.
-    if (copy && cxx() && !in_runtime() && !ctors.empty() && has_conversions(args[0]->ty) && none_of(ctors, [&](Func* m) {
+    if (copy && cxx() && cls->sd->user_class && !ctors.empty() && has_conversions(args[0]->ty) && none_of(ctors, [&](Func* m) {
             usize first = sret_count(m) + 1;
             if (m->ty->params.size() <= first) return false;
             Type* p = unref(m->ty->params[first]);
@@ -7104,7 +7119,7 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
             Vec<ExcCall> calls;
         };
         Vec<InitTemps> init_temps;
-        Vec<const Expr*> braced_bases;
+        Vec<const Expr*> braced_bases, paren_braced;
         if (!synthesized && accept(Tok::Colon)) {
             auto base_named = [&](u32 sym) -> Type* {
                 Type* nb = named_base(cls, sym);
@@ -7169,6 +7184,7 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
                     else if (base_ty && base_ty != cls && base_ty->is_struct()) args = {list}, braced_bases.push_back(list);
                 } else {
                     args = parse_args();
+                    if (args.size() == 1 && args[0]->kind == ExprKind::InitList && !in_runtime()) paren_braced.push_back(args[0]);
                 }
                 init_at.push_back({field, u32(init_from), u32(pos_ - 1)});
                 bool vb = base_ty && base_ty->is_struct()
@@ -7456,7 +7472,10 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
                         init =
                             fd.ty->is_class() ? list_init(fd.ty, target, list, loc) : init_member(target, list, loc);
                     } else if (fd.ty->is_class() && args->size() == 1 && (*args)[0]->kind == ExprKind::InitList) {
-                        init = list_init(fd.ty, target, (*args)[0], loc);
+                        // `m({...})` passes the list to a constructor, `m{...}` passes its elements.
+                        if (fd.ty->sd->user_class && std::ranges::contains(paren_braced, (*args)[0]))
+                            init = construct(fd.ty, target, *args, loc);
+                        if (!init) init = list_init(fd.ty, target, (*args)[0], loc);
                     } else if (fd.ty->is_class()) {
                         init = args->size() == 1 ? elide_into(target, (*args)[0]) : nullptr;
                         if (!init) init = construct(fd.ty, target, *args, loc);
@@ -7688,6 +7707,8 @@ void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params
     }
     for (Type* c = cls; (is(Tok::Semi) || (is(Tok::Assign) && is_ident(S_delete, 1))) && c && c->is_struct(); c = c->sd->outer)
         if (c->sd->tmpl && is(Tok::Semi)) {
+            // The body in the template is not the body of the specialization.
+            if (!in_runtime() && !target->body && !target->def_loc.line) target->lazy = nullptr;
             target->spec_declared = !in_runtime();
             return void(next());
         } else if (c->sd->tmpl) {

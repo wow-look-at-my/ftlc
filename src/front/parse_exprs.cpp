@@ -802,7 +802,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
         auto into = [&](Expr* x) -> Expr* {
             if (Expr* m = elide_into(var_ref(tv, c->loc), x)) return m;
             Vec<Expr*> xa{x};
-            return construct(ct, var_ref(tv, c->loc), xa, c->loc);
+            return construct(ct, var_ref(tv, c->loc), xa, c->loc, in_runtime() ? InitKind::Direct : InitKind::Copy);
         };
         Expr* cb = into(a);
         Expr* cc = cb ? into(b) : nullptr;
@@ -880,7 +880,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
             Expr* cb = b->ty->sd == ct->sd ? elide_into(var_ref(tv, c->loc), b) : nullptr;
             // The other arm converts implicitly: explicit constructors do not take part.
             auto kind = [&](const Expr* x) {
-                return in_runtime() || (x->ty->is_class() && (x->ty->sd == ct->sd || is_base_of(ct, x->ty, nullptr))) ? InitKind::Direct : InitKind::Copy;
+                return in_runtime() || (x->ty->is_class() && x->ty->sd != ct->sd && is_base_of(ct, x->ty, nullptr)) ? InitKind::Direct : InitKind::Copy;
             };
             InitKind ka = kind(a), kb = kind(b);
             if (!ca) ca = construct(ct, var_ref(tv, c->loc), aa, c->loc, ka);
@@ -2297,7 +2297,9 @@ Expr* Parser::postfix_full(Expr* e) {
                 if (Type* b = qualified && e->ty->is_class() && e->is_lvalue() ? typedef_named(peek().sym) : nullptr;
                     b && b->is_class() && b->sd != e->ty->sd)
                     e = deref(upcast(addr_of(e), b, true), loc);
+                bool dt = is_ident(S_decltype) && peek(1).kind == Tok::LParen;
                 next();
+                if (dt) pos_ = closer(pos_) + 1;
                 if (is(Tok::Lt)) skip_angles();
                 parse_args();
                 e = finish_pseudo_dtor(e, !qualified);
@@ -3542,6 +3544,11 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
         }
         pos_ = at;
     }
+    // The body of a local class of a member function: the local class comes before the class of the function.
+    if (body_class_ && cur_class_ && body_class_ != cur_class_ && !qualified && outer_name && !in_runtime() && peek(1).kind != Tok::LParen
+        && peek(1).kind != Tok::Lt && local_to_member_fn(body_class_))
+        for (Type* c = body_class_; c && c != cur_class_; c = c->sd->outer)
+            if (Expr* sm = static_here(c)) return sm;
     bool dep_base_only = e
         && (e->kind == EntryKind::Template
             || (!e->rt && (e->kind == EntryKind::Var || e->kind == EntryKind::Func || e->kind == EntryKind::EnumConst)))
@@ -4731,8 +4738,14 @@ Expr* Parser::primary_full() {
             return (o.kind == EntryKind::Func || (o.kind == EntryKind::Template && !static_cast<TemplateDef*>(o.p)->is_class))
                 && o.ns == e->ns && o.depth == e->depth;
         };
-        bool usings = cxx() && e->ns != static_cast<Func*>(e->p)->ns && !e->rt
-            && any_of(table_[id.sym], [&](const Entry& o) { return sibling(o) && o.p != e->p; });
+        auto entry_ns = [](const Entry& o) {
+            return o.kind == EntryKind::Func ? static_cast<Func*>(o.p)->ns : static_cast<TemplateDef*>(o.p)->ns;
+        };
+        // One of the entries comes from a using-declaration.
+        bool own = e->ns == static_cast<Func*>(e->p)->ns;
+        bool usings = cxx() && !e->rt && any_of(table_[id.sym], [&](const Entry& o) {
+            return sibling(o) && o.p != e->p && (!own || entry_ns(o) != e->ns);
+        });
         if (usings && peek(1).kind == Tok::LParen) [[unlikely]] {
             auto args = call_args();
             adl_ = adl;

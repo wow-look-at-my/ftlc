@@ -893,7 +893,8 @@ void Parser::define_forward_template(TemplateDef* old, Vec<TParamDef> params, us
     old->params = std::move(params);
     old->class_fwd = false;
     Vec<Type*> pending = std::move(old->pending);
-    bool waits = false;
+    // An instance named before the definition is made when something needs it complete.
+    bool waits = cxx() && !old->runtime;
     for (usize q = pos; old->runtime && !pending.empty() && q < toks_.size() && toks_[q].kind != Tok::LBrace; ++q)
         if (const Entry* e = toks_[q].kind == Tok::Ident && toks_[q].sym != old->name ? lookup(toks_[q].sym) : nullptr)
             waits |= e->kind == EntryKind::Template && static_cast<TemplateDef*>(e->p)->class_fwd;
@@ -1492,7 +1493,14 @@ bool Parser::member_specialization(Type* in_class) {
         skip_declaration();
         return true;
     };
-    if (toks_[name_end].kind == Tok::LParen) {
+    // `f<>(...)` leaves arguments without a default to deduction, as `f(...)` does.
+    usize list_at = name_end;
+    if (toks_[name_end].kind == Tok::Lt && toks_[name_end + 1].kind == Tok::Gt && toks_[name_end + 2].kind == Tok::LParen
+        && any_of(cands, [](const TemplateDef* m) {
+               return any_of(m->params, [](const TParamDef& p) { return !p.dflt_pos && !p.is_pack; });
+           }))
+        list_at = name_end + 2;
+    if (toks_[list_at].kind == Tok::LParen) {
         for (const Func* m : cls->sd->methods)
             if (m->method == name_sym && !m->tmpl_inst && cls->sd->tmpl) return false;
         DeclSpec ds = decl_spec();
@@ -1504,10 +1512,10 @@ bool Parser::member_specialization(Type* in_class) {
             } else break;
         }
         bool at = pos_ == cls_start || (qual_from && pos_ >= qual_from && pos_ < cls_start);
-        int want = param_count_at(name_end);
+        int want = param_count_at(list_at);
         Vec<Type*> pts;
         if (at && want > 0) {
-            pos_ = name_end + 1;
+            pos_ = list_at + 1;
             push_scope();
             for (int i = 0; i < want; ++i) {
                 DeclSpec pds = decl_spec();
@@ -1525,7 +1533,7 @@ bool Parser::member_specialization(Type* in_class) {
         Vec<TArg> args;
         int best = 0;
         auto quals_at = [&](usize lp) { return ref_qual_at(lp) * 2 + (toks_[closer(lp) + 1].kind == Tok::KwConst); };
-        int want_q = cands.size() > 1 ? quals_at(name_end) : 0;
+        int want_q = cands.size() > 1 ? quals_at(list_at) : 0;
         for (TemplateDef* m : cands) {
             if (cands.size() > 1) {
                 usize q = m->pos;
@@ -5934,6 +5942,9 @@ usize Parser::defining_index(const Type* t, int depth) const {
 }
 
 void Parser::complete_lazy_slow(const Type* t) {
+    // The class can become complete inside a declarator that still needs its own qualifiers.
+    Override o1(spec_cv_, spec_cv_), o2(decl_cv_, decl_cv_), o3(top_cv_, top_cv_);
+    Override o4(spec_const_, spec_const_), o5(spec_const_kw_, spec_const_kw_);
     if (complete_nested(t)) return;
     auto it = lazy_insts_.find(t);
     if (it == lazy_insts_.end()) return;
@@ -9473,6 +9484,8 @@ void Parser::attach_late_template_definition(Func* f) {
     if (dty->kind != TypeKind::Func
         || (toks_[at].kind != Tok::LBrace && toks_[at].kind != Tok::Colon && toks_[at].kind != Tok::LazyBody))
         return;
+    // A definition with other parameter types belongs to another overload.
+    if (!td->owner && !f->cls && !same_visible_params(f, dty)) return;
     add_hidden_params(params, f->is_static || !td->owner ? nullptr : f->cls, f->ty->base);
     f->lazy->pos = u32(at);
     f->lazy->bindings = std::move(b);
@@ -10085,6 +10098,12 @@ Expr* Parser::probe_direct_init(Type* t, Vec<Expr*>& es) {
             if (auto it = all.empty() ? deleted_fns_.end() : deleted_fns_.find(all[0]->method); it != deleted_fns_.end())
                 for (Func* d : it->second)
                     if (d->is_ctor && d->cls && d->cls->is_struct() && d->cls->sd == t->sd) dels.push_back(d);
+            // The implicit copy and move constructors are not in the list, and they win for an object of the class.
+            Type* from = es.size() == 1 ? unref(es[0]->ty) : nullptr;
+            if (from && from->is_struct() && (from->sd == t->sd || is_base_of(t, from, nullptr))
+                && none_of(all, [&](Func* m) { return special_member_kind(t->sd, m) != SpecialMember::None; })
+                && none_of(dels, [&](Func* m) { return special_member_kind(t->sd, m) != SpecialMember::None; }))
+                dels.clear();
             if (!dels.empty()) {
                 all.insert(all.begin(), dels.begin(), dels.end());
                 Vec<Expr*> a{obj};
@@ -11065,7 +11084,7 @@ void Parser::partial_body(TemplateDef* td, TemplateDef* ps, const Vec<TArg>& out
 
 void Parser::declare_pack_elem(u32 sym, Type* el) {
     if (el->nt_obj) declare(sym, EntryKind::Var, el->nt_obj, el->nt_ref, {});
-    else if (el->nt_fn) declare(sym, EntryKind::Func, el->nt_fn, 0, {});
+    else if (el->nt_fn) declare(sym, EntryKind::Func, el->nt_fn, in_runtime() ? 0 : el->nt_ref ? fn_nttp_ref : fn_nttp_ptr, {});
     else if (el->ntv) declare(sym, EntryKind::EnumConst, vph_entry_p(el->vph, el->base), el->count, {});
     else if (el->kind == TypeKind::Void && el->tmpl) declare(sym, EntryKind::Template, el->tmpl, 0, {});
     else declare(sym, EntryKind::Type, el, 0, {});

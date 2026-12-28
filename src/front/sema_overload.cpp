@@ -714,18 +714,29 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                && !(cxx() && static_cast<TemplateDef*>(e->p)->runtime && !in_runtime() && !using_std_ && !in_user_std_
                     && !static_cast<TemplateDef*>(e->p)->plain && !interner().name(name).starts_with("operator"))) {
         TemplateDef* td = static_cast<TemplateDef*>(e->p);
-        for (Func* f = td->plain; f; f = f->next_overload)
+        // A using-declaration made the template visible here: a function of this namespace is not one of its overloads there.
+        bool used_tmpl = cxx() && !in_runtime() && !td->runtime && td->ns != cur_ns_ && e->ns == cur_ns_ && depth() == 0;
+        if (used_tmpl)
+            for (const Entry& o : table_[name])
+                for (Func* f = o.kind == EntryKind::Func && o.ns == cur_ns_ && o.depth == 0 ? static_cast<Func*>(o.p) : nullptr; f;
+                     f = f->next_overload)
+                    if (f->ns == cur_ns_ && same_signature(f->ty, ty) && !cv_differs(f)) {
+                        set_defaults(f, params);
+                        if (tu_main_lines_) note_fn_view(f, name, loc);
+                        return f;
+                    }
+        for (Func* f = used_tmpl ? nullptr : td->plain; f; f = f->next_overload)
             if (same_signature(f->ty, ty) && !cv_differs(f)) {
                 set_defaults(f, params);
                 if (tu_main_lines_) note_fn_view(f, name, loc);
                 return f;
             }
-        chain = &td->plain;
+        chain = used_tmpl ? nullptr : &td->plain;
         lib_set = cxx() && td->runtime && !in_runtime() && !cur_ns_ && !in_user_std_;
     }
     // Another entry of the name can hold the declaration: a unit that declares an overloaded template first makes its own.
-    if (cxx() && tu_main_lines_ && !decl_internal_ && !in_runtime() && depth() == 0 && name < table_.size()
-        && interner().name(name).starts_with("operator"))
+    if (cxx() && !decl_internal_ && !in_runtime() && depth() == 0 && name < table_.size() && table_[name].size() > 1
+        && (!used_decl_funcs_.empty() || (tu_main_lines_ && interner().name(name).starts_with("operator"))))
         for (const Entry& o : table_[name])
             if (&o != e && o.ns == cur_ns_ && o.depth == 0 && !o.rt)
                 for (Func* g = o.kind == EntryKind::Func ? static_cast<Func*>(o.p)
@@ -771,7 +782,8 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
             while ((*chain)->ns == cur_ns_) chain = &(*chain)->next_overload;
             f->next_overload = *chain, *chain = f;
         } else {
-            bool used = used_decl_funcs_.contains(static_cast<Func*>(e->p)), any = !used_decl_funcs_.empty();
+            bool fn_entry = e->kind == EntryKind::Func, any = fn_entry && !used_decl_funcs_.empty();
+            bool used = fn_entry && used_decl_funcs_.contains(static_cast<Func*>(e->p));
             while (*chain) used |= any && used_decl_funcs_.contains(*chain), chain = &(*chain)->next_overload;
             if (used) f->next_overload = static_cast<Func*>(e->p), const_cast<Entry*>(e)->p = f, forget_lookup(name);
             else *chain = f;
@@ -1311,8 +1323,12 @@ bool Parser::list_converts(Type* b, Expr* a) {
             dflt = in_runtime() || !m->constraints() || !a->args().empty() || softly([&] { return deduce(m, none, bound); });
         }
     if (!user_ctor) return list_fits_aggregate(a, b);
+    // 'using B::B' also brings in the default constructor of B.
+    if (Type* ib = b->sd->inherit_ctors; a->args().empty() && !dflt && !il_ctor && !in_runtime() && ib && ib->is_class() && ib->sd != b->sd)
+        return list_converts(ib, a);
     if (a->args().empty()) return dflt || il_ctor;
-    InitKind k = b->sd->user_class ? InitKind::List : InitKind::CopyList;
+    // An implicit conversion from a list takes no explicit constructor.
+    InitKind k = InitKind::CopyList;
     bool sv = exchange(ics_list_probe_, true);
     bool ok = probe_list(a, [&] {
         Var* t = new_temp(Types::unqual(b), a->loc);
@@ -1448,7 +1464,7 @@ ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only,
                 }
             }
             if (s.to_init_list && k == ConvSeq::Standard && !t->sd->bindings.empty()) {
-                Type* e = t->sd->bindings.at(0).second.ty;
+                Type* e = Types::unqual(t->sd->bindings.at(0).second.ty);
                 if (e && (e->is_arith() || e->is_ptr()))
                     for (Expr* x : a->args()) {
                         if (x->kind == ExprKind::InitList || x->kind == ExprKind::Desig
@@ -1651,6 +1667,9 @@ classify:
         Type* pt = unref(q);
         if (pt->mem_of && pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func)
             return member_fn_overload_for(a, pt) ? seq(ConvSeq::Standard, ConvSeq::Exact, Pointer) : bad;
+        // The set also holds static member functions.
+        if (!pt->mem_of && pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func && resolve_member_fn_pointer(a, pt) != a)
+            return seq(ConvSeq::Standard, ConvSeq::Exact, Pointer);
     }
     if (Type* fp = q->kind == TypeKind::Ref && ((q->pcv & Type::cv_const) || q->rref) ? q->base : q;
         cxx() && fp->kind == TypeKind::Ptr && fp->base->kind == TypeKind::Func && !fp->mem_of && is_captureless(at)) {
@@ -1755,7 +1774,7 @@ classify:
     }
     if (cxx() && a->kind == ExprKind::InitList && is_init_list(unref(q))) {
         Type* il = unref(q);
-        Type* et = il->sd->bindings.empty() ? nullptr : il->sd->bindings.at(0).second.ty;
+        Type* et = il->sd->bindings.empty() ? nullptr : Types::unqual(il->sd->bindings.at(0).second.ty);
         bool user = false;
         if (et)
             for (Expr* x : a->args()) {
@@ -2262,8 +2281,20 @@ int Parser::better_candidate(const IcsCand& x, const IcsCand& y) {
 
 Func* Parser::pick_overload(const Vec<Func*>& cands, Vec<Expr*>& args, SrcLoc loc, const char* what, u32 name,
                             bool obj_first, bool copy_init) {
+    // A reference to the same class binds without the definition of the class, which may still lack one of its parts.
+    auto binds_undefined = [&](const StructDef* sd) {
+        return !in_runtime() && any_of(sd->bindings, [](const auto& b) {
+                   return b.second.ty && b.second.ty->is_class() && !b.second.ty->sd->complete && !b.second.ty->sd->lazy;
+               })
+            && none_of(cands, [&](const Func* f) {
+                   return none_of(f->ty->params, [&](const Type* p) {
+                       return p->kind == TypeKind::Ref && !p->copy_in && p->base->is_class() && p->base->sd == sd;
+                   });
+               });
+    };
     for (Expr* a : args)
-        if (a && unref(a->ty)->is_struct() && unref(a->ty)->sd && unref(a->ty)->sd->lazy) complete_lazy(unref(a->ty));
+        if (a && unref(a->ty)->is_struct() && unref(a->ty)->sd && unref(a->ty)->sd->lazy && !binds_undefined(unref(a->ty)->sd))
+            complete_lazy(unref(a->ty));
     desig_miss_ = {};
     if (cand_filters_ && cands.size() > 1) [[unlikely]] {
         if (fn_views_ && any_of(cands, [&](Func* f) { return fn_hidden(f); })) {
@@ -3412,10 +3443,11 @@ const Parser::AdlSet& Parser::adl_set(const Vec<Expr*>& args) {
     Vec<u32>& nss = fresh.nss;
     Vec<Type*>& work = fresh.classes;
     Vec<bool> base_only;
+    Vec<Type*> named_later;
     auto push_class = [&](Type* t, bool base = false) {
         auto it = find_if(work, [&](Type* w) { return w->sd == t->sd; });
         if (it == work.end()) work.push_back(t), base_only.push_back(base);
-        else if (!base) base_only[it - work.begin()] = false;
+        else if (!base && base_only[it - work.begin()]) base_only[it - work.begin()] = false, named_later.push_back(t);
     };
     auto add_ns = [&](u32 raw) {
         u32 ns = ns_effective(raw), own = adl_ns(raw);
@@ -3462,19 +3494,27 @@ const Parser::AdlSet& Parser::adl_set(const Vec<Expr*>& args) {
     };
     for (Expr* a : args) add(add, a->ty);
     bool& lib_class = fresh.lib_class;
-    for (usize i = 0; i < work.size(); ++i) {
-        Type* t = work[i];
-        complete_grown(t);
-        lib_class |= (t->sd->tmpl && t->sd->tmpl->runtime) || (t->sd->spec_of && t->sd->spec_of->runtime) || t->sd->str_view;
-        for (const BaseSpec& b : t->sd->bases)
-            if (b.ty->is_class()) push_class(b.ty, true);
-        for (auto& [sym, a] : t->sd->bindings)
-            if (a.ty) add(add, a.ty);
+    auto add_targs = [&](const Type* t) {
+        for (usize k = 0; k < t->sd->bindings.size(); ++k)
+            if (TArg a = t->sd->bindings[k].second; a.ty) add(add, a.ty);
             else if (a.tt && !a.tt->runtime) {
                 u32 tns = add_ns(a.tt->ns);
                 fresh.global_user |= !tns;
                 if (Type* o = a.tt->owner; o && o->is_class() && o->sd) push_class(o);
             }
+    };
+    for (usize i = 0; i < work.size() || !named_later.empty(); ++i) {
+        if (!named_later.empty()) {
+            add_targs(take_back(named_later)), --i;
+            continue;
+        }
+        Type* t = work[i];
+        complete_grown(t);
+        lib_class |= (t->sd->tmpl && t->sd->tmpl->runtime) || (t->sd->spec_of && t->sd->spec_of->runtime) || t->sd->str_view;
+        for (const BaseSpec& b : t->sd->bases)
+            if (b.ty->is_class()) push_class(b.ty, true);
+        // The template arguments of a base class are not associated.
+        if (!base_only[i]) add_targs(t);
         while (t->sd->outer) t = t->sd->outer;
         u32 ns = add_ns(t->sd->ns);
         // A class that is only declared so far belongs to the program too.

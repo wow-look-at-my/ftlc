@@ -301,6 +301,10 @@ Type* Parser::nested_type_full(Type* base) {
     while (is(Tok::ColonColon) && peek(1).kind == Tok::Ident && !base->is_enum) {
         TemplateDef* tmpl = nullptr;
         Type* found = member_type(base, peek(1).sym, peek(1).loc(), tmpl);
+        // The injected name of the class itself: 'C::C::member'.
+        if (!found && !tmpl && cxx() && base->is_class() && peek(2).kind == Tok::ColonColon && peek(3).kind == Tok::Ident
+            && peek(1).sym == (base->sd->tmpl ? base->sd->tmpl->name : base->sd->name))
+            found = base;
         if (found && peek(2).kind == Tok::Lt && found->is_struct() && found->sd->tmpl
             && found->sd->tmpl->name == peek(1).sym)
             tmpl = found->sd->tmpl;
@@ -2753,6 +2757,7 @@ bool Parser::list_is_parameter_decls(usize k) const {
                     Type* nt = nullptr;
                     if (cls && cls->has_own_nested()) {
                         nt = cls->sd->nested_named(sym);
+                        if (!nt) nt = base_member_type(cls, sym, 0);
                     } else if (known) {
                         const Entry* e = lookup(sym);
                         if (e && e->kind == EntryKind::Type) nt = static_cast<Type*>(e->p);
@@ -4002,6 +4007,8 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                 }
             }
             param_spec_ = true;
+            // A parameter type need not be complete in a declaration.
+            Override lazy_param(decl_types_lazy_, decl_types_lazy_ || (cxx() && !in_runtime()));
             DeclSpec ds = decl_spec();
             bool trailing_here = false;
             bool invented = ds.is_auto && !auto_trailing_return(pos_);
@@ -4626,12 +4633,6 @@ void Parser::using_declaration() {
             return;
         }
     }
-    auto bring = [&](u32 sym, const Entry& copy, SrcLoc at) {
-        Override b(bringing_, true);
-        declare(sym, copy.kind, copy.p, copy.value, peek().loc());
-        if (tu_main_lines_ && depth() == 0 && class_body_depth_ == 0 && (copy.kind == EntryKind::Func || copy.kind == EntryKind::Var))
-            unit_edit(UnitEdit::Entry, sym, copy.p, cur_ns_, at);
-    };
     usize end;
     int q = qual_chain(0, &end);
     note_lookup_change();
@@ -4646,7 +4647,7 @@ void Parser::using_declaration() {
         u32 sym = operator_name();
         bool list = accept(Tok::Comma);
         if (!list) expect(Tok::Semi);
-        if (const Entry* e = lookup_in(u32(q), sym)) bring(sym, Entry(*e), at);
+        if (const Entry* e = lookup_in(u32(q), sym)) use_entry(sym, e, at);
         if (list) using_declaration();
         return;
     }
@@ -4706,6 +4707,31 @@ void Parser::using_declaration() {
     if (!e)
         fatal(sym_loc, "'{}{}' has not been declared", ns_prefix(u32(q)),
               interner().name(sym));
+    auto fn_kind = [](const Entry& x) {
+        return x.kind == EntryKind::Func || (x.kind == EntryKind::Template && !static_cast<TemplateDef*>(x.p)->is_class
+                                             && !static_cast<TemplateDef*>(x.p)->is_var);
+    };
+    // Functions and function templates of one name are separate entries: the declaration names both.
+    if (!lib && !in_runtime() && fn_kind(*e)) {
+        // A using-declaration in that namespace adds more entries.
+        Vec<Entry> all;
+        for (const Entry& x : table_[sym])
+            if (x.depth == 0 && x.ns == e->ns && fn_kind(x) && !x.rt && x.p != e->p) all.push_back(x);
+        Entry last = *e;
+        for (const Entry& x : all) use_entry(sym, &x, sym_loc);
+        return use_entry(sym, &last, sym_loc);
+    }
+    use_entry(sym, e, sym_loc);
+}
+
+// Makes the entry 'e' of another namespace a member of the current scope.
+void Parser::use_entry(u32 sym, const Entry* e, SrcLoc sym_loc) {
+    auto bring = [&](u32 sym, const Entry& copy, SrcLoc at) {
+        Override b(bringing_, true);
+        declare(sym, copy.kind, copy.p, copy.value, peek().loc());
+        if (tu_main_lines_ && depth() == 0 && class_body_depth_ == 0 && (copy.kind == EntryKind::Func || copy.kind == EntryKind::Var))
+            unit_edit(UnitEdit::Entry, sym, copy.p, cur_ns_, at);
+    };
     Entry copy = *e;
     const Entry* own = lookup(sym);
     if (copy.kind == EntryKind::Template && !static_cast<TemplateDef*>(copy.p)->is_class && own && own != e
@@ -6205,6 +6231,8 @@ void Parser::top_level() {
         Special special = cls && cls->is_class() ? special_member_at(off + 2, peek(off).sym) : NotSpecial;
         if (!special && cls && cls->is_class() && cls->sd && !cls->sd->tmpl && cls->sd->name != peek(off).sym)
             special = special_member_at(off + 2, cls->sd->name);
+        if (!special && cls && cls->is_class() && cls->sd && cls->sd->tmpl && !in_runtime() && cls->sd->tmpl->name != peek(off).sym)
+            special = special_member_at(off + 2, cls->sd->tmpl->name);
         if (special) {
             if (q >= 0 && off) cur_ns_ = u32(q);
             if (special == ConversionAt) {
@@ -7719,14 +7747,14 @@ Expr* Parser::qualified_member(Type* cls, SrcLoc loc) {
         }
         Vec<Func*> declared;
         collect_methods(cls, name, declared);
-        if (declared.empty() && name == S_assign && cur_class_ && this_var_ && cur_class_->sd != cls->sd
+        if (declared.empty() && !has_member_template_named(cls, name) && name == S_assign && cur_class_ && this_var_ && cur_class_->sd != cls->sd
             && is_base_of(cls, cur_class_, nullptr)) {
             next();
             Vec<Expr*> args = parse_args();
             if (args.size() != 1) fatal(loc, "operator= takes one argument");
             Expr* src = args[0];
             if (src->ty->is_struct() && src->ty->sd != cls->sd && is_base_of(cls, src->ty, nullptr) && src->is_lvalue())
-                src = deref(upcast(addr_of(src), cls, true), loc);
+                src = as_category(deref(upcast(addr_of(src), cls, true), loc), src);
             Expr* dst = this_base_obj(cls, loc);
             return comma(assign(dst, src), dst);
         }
@@ -7913,7 +7941,7 @@ Expr* Parser::qualified_member(Type* cls, SrcLoc loc) {
                 && implicit_assign_chosen(cands, full[0], args[0])) {
                 Expr* src = args[0]->ty->kind == TypeKind::Ref ? deref(args[0], loc) : args[0];
                 if (src->ty->is_struct() && src->ty->sd != cls->sd && src->is_lvalue())
-                    src = deref(upcast(addr_of(src), cls, true), loc);
+                    src = as_category(deref(upcast(addr_of(src), cls, true), loc), src);
                 return comma(assign(full[0], src), full[0]);
             }
             Func* f = pick_overload(cands, tmpl ? self : full, loc, "member function", name, true);
