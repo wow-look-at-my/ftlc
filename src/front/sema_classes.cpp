@@ -8063,6 +8063,16 @@ void Parser::build_dispatcher(Func* f, Func* d) {
         if (cls->sd != impl->cls->sd) is_base_of(impl->cls, cls, &off_i);
         return dispatch_call(f, d, impl, cls, off_f, off_i);
     };
+    // Most classes inherit the function: the classes that call one function in the same way share one arm.
+    using Arm = std::tuple<Func*, i64, usize>;
+    struct Target {
+        Func* impl;
+        Type* cls;
+        u32 at, io;
+        Vec<i32> ids;
+    };
+    std::map<Arm, usize> arm_of;
+    Vec<Target> arms;
     for (Type* c : poly_family(base)) {
         if (!c->sd->has_objects && !view_on_) continue;
         if (c->sd->poly_repeat) [[unlikely]] {
@@ -8082,11 +8092,28 @@ void Parser::build_dispatcher(Func* f, Func* d) {
         }
         Func* impl = final_overrider(c, f);
         if (impl->is_pure) continue;
-        Stmt* cs = mk_stmt(StmtKind::Case, loc);
-        cs->case_value = c->sd->class_id;
-        sw->list().push_back(cs);
-        body->list().push_back(cs);
-        body->list().push_back(call_to(impl, c));
+        u32 at = 0, io = 0;
+        if (c->sd != base->sd) is_base_of(base, c, &at);
+        if (c->sd != impl->cls->sd) is_base_of(impl->cls, c, &io);
+        // The default branch calls f itself. The path to a virtual base depends on the class.
+        if (impl == f && at == io) continue;
+        i64 delta = i64(io) - i64(at);
+        usize own = c->sd->vbases.empty() ? 0 : usize(c->sd->class_id);
+        auto [arm, fresh] = arm_of.try_emplace(Arm{impl, delta, own}, arms.size());
+        if (fresh) arms.push_back({impl, c, at, io, {}});
+        arms[arm->second].ids.push_back(c->sd->class_id);
+    }
+    for (Target& t : arms) {
+        sort(t.ids);
+        for (usize k = 0, e; k < t.ids.size(); k = e) {
+            for (e = k + 1; e < t.ids.size() && t.ids[e] == t.ids[e - 1] + 1;) ++e;
+            Stmt* cs = mk_stmt(StmtKind::Case, loc);
+            cs->case_value = t.ids[k];
+            if (e - k > 1) cs->expr = int_lit(t.ids[e - 1], int_type, loc);
+            sw->list().push_back(cs);
+            body->list().push_back(cs);
+        }
+        body->list().push_back(dispatch_call(f, d, t.impl, t.cls, t.at, t.io));
     }
     sw->body = body;
     Stmt* outer = block_of({sw}, loc);
