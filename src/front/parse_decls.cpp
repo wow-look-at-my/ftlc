@@ -6328,7 +6328,7 @@ void Parser::top_level() {
             cur_class_ = cls;
             if (!g->spec_def && cls->sd->tmpl)
                 for (const LazyStatic& ls : lazy_statics_)
-                    if (ls.var == g) ls.fn->body->list()[ls.index] = mk_stmt(StmtKind::Empty, g->loc);
+                    if (ls.var == g) ls.fn->body->list()[ls.index]->kind = StmtKind::Empty;
             g->spec_def = true;
             if (cls->sd->tmpl && is(Tok::Semi) && ds.from >= 3 && toks_[ds.from - 1].kind == Tok::Gt
                 && toks_[ds.from - 2].kind == Tok::Lt && toks_[ds.from - 3].kind == Tok::KwTemplate) {
@@ -7011,7 +7011,6 @@ Func* Parser::global_init_func() {
 }
 
 void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
-    AstInto nodes(ast_arena);
     bool was_ref = g->referenced;
     usize n_objs = static_objs_.size();
     Override defer(constinit_lazy_, lazy);

@@ -655,6 +655,8 @@ class FuncBody {
         return reinterpret_cast<Stmt*>(v_);
     }
     Stmt* operator->() const { return *this; }
+    // A test for a body is a conversion to bool: a comparison would unpack it.
+    bool operator==(std::nullptr_t) const = delete;
     [[nodiscard]] bool packed() const { return v_ & 1; }
     [[nodiscard]] Stmt* nodes() const { return reinterpret_cast<Stmt*>(v_); }
     [[nodiscard]] const u8* bytes() const { return reinterpret_cast<const u8*>(v_ & ~uptr{1}); }

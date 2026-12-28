@@ -375,6 +375,7 @@ void pack_unit_bodies(const BodyKeep& keep) {
             if (BodyView copy(*b); !again.run(copy.get()) || again.bytes() != bytes) fatal("internal error: a packed body changed");
     }
     free_body_arena(live, all);
+    ast_at = &body_ast;
 }
 
 BodyView::BodyView(const FuncBody& b) : body_(b.packed() ? nullptr : b.nodes()) {

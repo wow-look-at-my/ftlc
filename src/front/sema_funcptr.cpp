@@ -1514,7 +1514,7 @@ bool Parser::build_fp_wide() {
     auto mix = [&](u64 v) { in = (in ^ v) * 0x100000001b3; };
     auto mix_fn = [&](Func* f) {
         mix(reinterpret_cast<uptr>(f)), mix(reinterpret_cast<uptr>(f->ty)), mix(f->ty->nx);
-        mix(u64{f->body != nullptr} << 1 | func_ids_.contains(f));
+        mix(u64{bool(f->body)} << 1 | func_ids_.contains(f));
     };
     for (auto& [f, ts] : fp_cast_fns_) mix_fn(f), mix(ts.size());
     for (auto& [k, ts] : fp_cast_from_) {

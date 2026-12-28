@@ -8,9 +8,11 @@ namespace Ftl {
 // Tables of the front end can name nodes of a body that ends with the unit.
 void Parser::pack_bodies() {
     BodyKeep keep;
-    // These lists only grow. The nodes that they got in earlier units stay already.
+    // These lists only grow. The nodes that they got in earlier units stay already, but the last entry can get more.
     auto grown = [&](usize list, usize size, auto&& add) {
-        for (usize& k = kept_nodes_[list]; k < size; ++k) add(k);
+        usize& seen = kept_nodes_[list];
+        for (usize k = seen ? seen - 1 : 0; k < size; ++k) add(k);
+        seen = size;
     };
     for (usize k = 0; const Func* f : {global_init_, tls_lazy_})
         if (++k; f) grown(k - 1, f->body->list().size(), [&](usize i) { keep.stmts.push_back(f->body->list()[i]); });

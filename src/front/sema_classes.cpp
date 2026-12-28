@@ -179,7 +179,6 @@ void Parser::define_pending_var_templates() {
 }
 
 Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
-    AstInto nodes(ast_arena);
     tree_lossy_ = true;
     usize var_init = td->var_init;
     TemplateDef* ooc = var_init ? nullptr : member_var_template_ooc(td, &var_init);
@@ -8754,6 +8753,7 @@ void Parser::use_overriders() {
 
 void Parser::begin_tables() {
     tables_late_ = false;
+    ast_at = &ast_arena;
     ids_built_.clear();
     for (auto& [key, info] : fp_dispatchers_) info.built_fns = info.built_cls = SIZE_MAX;
     built_callables_ = 0;

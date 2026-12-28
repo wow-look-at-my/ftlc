@@ -27,7 +27,8 @@ struct BodyKeep {
 };
 // Before the first body. 'on' says that units follow.
 void begin_bodies(bool on);
-// Packs the bodies that the unit made, and frees the pages of the body arena that nothing in 'keep' needs.
+// Packs the bodies that the unit made, and frees the pages of the body arena that nothing in 'keep' needs. All nodes of
+// the next unit go to that arena, except those of class definitions.
 void pack_unit_bodies(const BodyKeep& keep);
 
 // A body for one reader. The nodes of a packed body live as long as the view does. Threads can view one body at a time each.
