@@ -1489,6 +1489,7 @@ u8 Parser::hierarchy_access(StructDef* sd) {
     u8 r = 1 | (sd->nonpub.empty() ? 0 : 2) | (sd->friends_unknown ? 4 : 0);
     for (const BaseSpec& b : sd->bases)
         if (b.ty->is_struct() && b.ty->sd) r |= (b.access ? 2 : 0) | (hierarchy_access(b.ty->sd) & 6);
+    if (const LazyMembers* lz = sd->lazy_members; lz && lz->set && lz->set->guarded) r |= 2;
     for (Func* m : sd->methods) r |= m->access ? 2 : 0;
     for (const TemplateDef* td : sd->member_templates) r |= td->access ? 2 : 0;
     if (sd->complete) sd->acc_paths = r;
@@ -1720,6 +1721,7 @@ void Parser::check_using_access(Type* base, u32 name, SrcLoc loc) {
     }
     auto funcs = [&](auto& self, StructDef* c) -> void {
         bool own = false;
+        lazy_named(c, name);
         for (Func* m : c->methods)
             if (m->method == name && !m->is_ctor) {
                 own = true;
@@ -2211,6 +2213,8 @@ Type* Parser::class_body(Type* st, u32 name) {
     bool base_poly = poly_base < bases.size();
     if (base_poly && sd->lazy_members && !sd->vec_members) sd->lazy_members = nullptr;
     if (!sd->vbases.empty()) declares_virtual = true;
+    // A virtual function can override one without a word that says so.
+    if (sd->lazy_members && sd->lazy_members->set && (sd->virtual_fns || declares_virtual)) sd->lazy_members = nullptr;
     u32 off = 0, align = 1, union_size = 0;
     u64 bit_pos = 0;
     auto layout_add = [&](u32 o, u64 n) -> u32 {
@@ -2381,7 +2385,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             continue;
         }
         if (is(Tok::Ident) && guide_decl(nullptr)) continue;
-        if (sd->lazy_members && lazy_member_skip(sd)) continue;
+        if (sd->lazy_members && lazy_member_skip(sd, acc)) continue;
         if (is(Tok::KwTemplate)) {
             note_template_at(st);
             member_template(st);
@@ -2833,9 +2837,12 @@ Type* Parser::class_body(Type* st, u32 name) {
                             if (int q = qual_chain(b, &qe); q >= 0 && qe == j) te = lookup_in(u32(q), peek(j).sym);
                         if (te && te->kind == EntryKind::Template && !static_cast<TemplateDef*>(te->p)->is_class)
                             fname = peek(j).sym;
-                        if (!fname && ne && ne->kind == EntryKind::Type && static_cast<Type*>(ne->p)->is_struct())
-                            for (TemplateDef* m : static_cast<Type*>(ne->p)->sd->member_templates)
+                        if (!fname && ne && ne->kind == EntryKind::Type && static_cast<Type*>(ne->p)->is_struct()) {
+                            StructDef* in = static_cast<Type*>(ne->p)->sd;
+                            lazy_named(in, peek(j).sym);
+                            for (TemplateDef* m : in->member_templates)
                                 if (m->name == peek(j).sym && !m->is_class) fname = m->name;
+                        }
                     }
                 }
                 if (fname) {
@@ -4064,11 +4071,69 @@ bool Parser::explicit_spec() {
 
 bool Parser::empty_class(Type* t) { return t->empty_class(); }
 
-bool Parser::lazy_member_skip(StructDef* sd) {
+bool Parser::declares_lazily(const TemplateDef* td) const {
+    return !td->runtime && body_packing && !in_pattern_ && !tree_mode_;
+}
+
+// The end of a member declaration without a part that every instance needs at once. 0: it has one.
+usize Parser::user_member_end(usize k, usize end) const {
+    int angles = 0;
+    usize open = 0;
+    for (usize i = k; i < end && !open; ++i) {
+        const Token& t = toks_[i];
+        if (t.kind == Tok::LParen) {
+            if (angles || i == k) return 0;
+            open = i;
+        } else if (t.kind == Tok::Lt || t.kind == Tok::Gt || t.kind == Tok::Shr) angles += angle_nesting(t.kind);
+        else if (t.kind == Tok::LBrack || t.kind == Tok::Colon || t.kind == Tok::Comma ? angles == 0 : t.kind == Tok::KwAuto)
+            return 0;
+        else if (t.kind == Tok::Ident && (t.sym == S_decltype || t.sym == S_consteval || t.sym == S_alignas || t.sym == S___attribute__))
+            return 0;
+    }
+    if (!open) return 0;
+    // A declarator in parentheses, or an explicit object parameter.
+    Tok in = toks_[open + 1].kind;
+    usize close = closer(open);
+    if (in == Tok::Star || in == Tok::Amp || in == Tok::AmpAmp || (in == Tok::Ident && toks_[open + 1].sym == S_this) || toks_[close + 1].kind == Tok::LParen) return 0;
+    for (usize i = close + 1; i < end; ++i) {
+        const Token& t = toks_[i];
+        if (t.kind == Tok::LParen) i = closer(i);
+        else if (t.kind == Tok::LBrace || t.kind == Tok::Semi) return end;
+        else if (t.kind == Tok::Comma || t.kind == Tok::Assign) return 0;
+        else if (t.kind == Tok::Ident && (t.sym == S_override || t.sym == S_final || t.sym == S_requires || t.sym == S_try || t.sym == S_decltype))
+            return 0;
+    }
+    return 0;
+}
+
+bool Parser::lazy_member_skip(StructDef* sd, u8 access) {
+    LazyMembers& lz = *sd->lazy_members;
     auto [it, fresh] = lazy_skips_.try_emplace(pos_, LazySkip{});
-    if (fresh) it->second = lazy_member_scan(pos_, sd->tmpl ? sd->tmpl->name : 0);
+    if (fresh) {
+        it->second = lazy_member_scan(pos_, sd->tmpl ? sd->tmpl->name : 0);
+        if (LazySkip& s = it->second; lz.set && s.end) {
+            usize k = pos_;
+            if (s.tmpl)
+                for (int d = 0; !(toks_[++k].kind == Tok::Gt && d == 1);) d += angle_nesting(toks_[k].kind);
+            if (!user_member_end(s.tmpl ? k + 1 : k, s.end)) s = {};
+        }
+    }
     const LazySkip& r = it->second;
     if (!r.end) return false;
+    if (lz.set) {
+        LazyMemberSet& set = *lz.set;
+        if (lz.seen == set.decls.size()) {
+            set.decls.push_back({r.name, u32(pos_), u32(r.end), r.tmpl, access});
+            set.by_name[r.name].push_back(lz.seen);
+            set.guarded |= access != 0;
+        }
+        if (set.decls[lz.seen].pos != pos_) fatal(peek().loc(), "internal: two readings of one class body differ");
+        if (lz.seen++ % 64 == 0) lz.done.push_back(0);
+        ++lz.undeclared;
+        mark_member_name(r.name);
+        pos_ = r.end;
+        return true;
+    }
     sd->lazy_members->decls.push_back({r.name, r.tmpl, false, pos_, r.end});
     ++sd->lazy_members->undeclared;
     sd->lazy_members->has_tmpl |= r.tmpl;
@@ -4152,7 +4217,74 @@ void Parser::declare_lazy_members(Type* st, u32 sym) {
     declare_lazy_decls(st, todo);
 }
 
+// Declares the members of one name, or all of them for 0. The class can still be incomplete: it shows what comes before.
+void Parser::declare_user_members(StructDef* sd, u32 sym) {
+    LazyMembers& lz = *sd->lazy_members;
+    auto one = [&](u32 i) {
+        u64& word = lz.done[i / 64];
+        if (word >> (i % 64) & 1) return;
+        word |= u64{1} << (i % 64);
+        --lz.undeclared;
+        declare_user_member(lz.cls, lz.set->decls[i]);
+    };
+    if (!sym) {
+        for (u32 i = 0; i < lz.seen; ++i) one(i);
+        return;
+    }
+    auto it = lz.set->by_name.find(sym);
+    if (it == lz.set->by_name.end()) return;
+    Vec<u32> which = it->second;
+    for (u32 i : which)
+        if (i < lz.seen) one(i);
+}
+
+void Parser::declare_user_member(Type* st, const LazyMemberSet::Decl& d) {
+    AstInto nodes(ast_arena);
+    StructDef* sd = st->sd;
+    Override held(entries_held_, true);
+    SavedState s = enter_template(sd->ns);
+    Override cls(cur_class_, nullptr);
+    Override self(this_var_, nullptr);
+    Override body(body_class_, st);
+    Override sfinae(sfinae_, false);
+    Override pattern(in_pattern_, false);
+    enter_class_scope(st);
+    pos_ = d.pos;
+    if (d.tmpl) {
+        usize n = sd->member_templates.size();
+        member_template(st);
+        for (; n < sd->member_templates.size(); ++n) sd->member_templates[n]->access = d.access;
+    } else {
+        trailing_ret_ = false;
+        explicit_this_ = nullptr;
+        decl_types_lazy_ = true;
+        DeclSpec ds = decl_spec();
+        u32 name;
+        Vec<Var*> params;
+        nx_defer_ok_ = !sd->polymorphic && implicit_instance(sd);
+        Type* ft = declarator(ds, &name, &params);
+        if (ft == ds.ty && ft->kind == TypeKind::Func) ft = node_arena().make<Type>(*ft);
+        nx_defer_ok_ = false;
+        usize nx_at = nx_defer_at_ ? settle_member_nx(ft, params) : 0;
+        decl_types_lazy_ = false;
+        complete_lazy(ft);
+        deduced_return(ds, ft);
+        Func* f = make_method(st, name, ft, params, ds.is_static);
+        f->strict_noexcept = last_noexcept_strict_;
+        if (nx_at) defer_nx(f, st, nx_at, params);
+        declaration_attrs(f, d.pos);
+        if (ds.is_inline) f->declared_inline = true;
+        f->constexpr_kind = max<u8>(f->constexpr_kind, ds.is_constexpr ? 2 : 1);
+        f->access = d.access;
+        member_tail(f, params, true);
+        if (nx_at && sd->complete) settle_nx(f);
+    }
+    pop_scope();
+    restore(s);
+}
+
 void Parser::lazy_named_slow(StructDef* sd, u32 sym) {
+    if (LazyMembers* lz = sd->lazy_members; lz && lz->set && lz->undeclared) declare_user_members(sd, sym);
     if (sd->nx_defer) {
         auto it = nx_deferred_.find(sd);
         Vec<Func*> ms;
@@ -4163,7 +4295,7 @@ void Parser::lazy_named_slow(StructDef* sd, u32 sym) {
         }
         for (Func* m : ms) settle_nx(m);
     }
-    if (!sd->lazy_members || !sd->lazy_members->undeclared || !sd->complete || sd->vec_members) return;
+    if (!sd->lazy_members || sd->lazy_members->set || !sd->lazy_members->undeclared || !sd->complete || sd->vec_members) return;
     if (sym) declare_lazy_members(sd->lazy_members->cls, sym);
     else declare_all_lazy_members(sd);
 }
@@ -7681,6 +7813,7 @@ bool Parser::find_field_any(Type* cls, u32 name) {
 }
 
 void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params, usize decl_from, bool is_inline) {
+    lazy_named(cls->sd, name);
     Func* target = nullptr;
     bool exact = false;
     ParamCv pcv = param_cv(fty, params);

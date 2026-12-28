@@ -5228,7 +5228,7 @@ bool Parser::has_conversions(Type* cls) {
 }
 
 const MethodIndex* Parser::conversion_bits(StructDef* sd) {
-    if (sd->lazy || !sd->complete || (sd->lazy_members && sd->lazy_members->undeclared)) return nullptr;
+    if (sd->lazy || !sd->complete || (sd->lazy_members && sd->lazy_members->undeclared && !sd->lazy_members->set)) return nullptr;
     const Vec<Func*>& ms = sd->methods.vec;
     const Vec<TemplateDef*>& ts = sd->member_templates;
     Func* last = ms.empty() ? nullptr : ms.back();

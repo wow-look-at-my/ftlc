@@ -34,6 +34,7 @@ Program Parser::run() {
                 usize from = tu_start_;
                 end_translation_unit();
                 if (body_packing) pack_bodies();
+                held_entries_.clear();
                 // Later units read few of these tokens: templates, and definitions that another unit repeats.
                 if (cold_tokens_ >> 24) Cold::pack_range(&toks_[from], (tu_start_ - from) * sizeof(Token));
                 if (unit_c_std && tu_count_ < unit_c_std->size()) use_c_std((*unit_c_std)[tu_count_]);
