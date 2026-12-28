@@ -17,12 +17,26 @@ bool Parser::c_same_text(usize a, usize b, usize n) const {
         const Token &x = toks_[a + k], &y = toks_[b + k];
         if (x.kind != y.kind || x.suffix != y.suffix) return false;
         if (x.kind == Tok::StrLit || x.kind == Tok::PPNumber) {
-            if (lx_.strings[x.str] != lx_.strings[y.str]) return false;
+            if (!same_string(lx_.strings[x.str], lx_.strings[y.str])) return false;
         } else if (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit) {
             if (x.ival != y.ival && !same_paste(x, y)) return false;
         }
     }
     return true;
+}
+
+// __FILE__ gives another spelling of one path when a unit includes the header as "sub/../h.h".
+bool Parser::same_string(const String& a, const String& b) const {
+    if (a == b) return true;
+    if (a.find("/../") == String::npos && b.find("/../") == String::npos) return false;
+    auto plain = [](String s) {
+        for (usize k; (k = s.find("/../")) != String::npos && k;) {
+            usize from = s.rfind('/', k - 1);
+            s.erase(from == String::npos ? 0 : from + 1, k + 4 - (from == String::npos ? 0 : from + 1));
+        }
+        return s;
+    };
+    return plain(a) == plain(b);
 }
 
 bool Parser::same_but_counter(usize a, usize b) const {

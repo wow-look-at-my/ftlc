@@ -3152,6 +3152,7 @@ class Parser {
     bool unit_classes_ready_ = false;
     bool unit_redefines(u32 key, const StructDef* sd);
     bool c_same_text(usize a, usize b, usize n) const;
+    bool same_string(const String& a, const String& b) const;
     bool same_but_counter(usize a, usize b) const;
     bool same_paste(const Token& x, const Token& y) const;
     void c_unit_begin();

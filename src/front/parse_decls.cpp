@@ -6664,7 +6664,7 @@ usize Parser::tu_first_difference(usize a, usize b, bool to_semi) const {
     i64 counter_shift = INT64_MIN;
     auto same_token = [&](const Token& x, const Token& y) {
         bool same = x.kind == y.kind && x.suffix == y.suffix;
-        if (same && (x.kind == Tok::StrLit || x.kind == Tok::PPNumber)) return lx_.strings[x.str] == lx_.strings[y.str];
+        if (same && (x.kind == Tok::StrLit || x.kind == Tok::PPNumber)) return same_string(lx_.strings[x.str], lx_.strings[y.str]);
         if (same && x.kind == Tok::IntLit && x.suffix == SufCounter) {
             if (counter_shift == INT64_MIN) counter_shift = x.ival - y.ival;
             return counter_shift == x.ival - y.ival;
