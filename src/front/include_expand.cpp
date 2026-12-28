@@ -475,6 +475,7 @@ struct IncludePlan : Ftl::ProgramFiles {
     Vec<u32> end_lines;
     UnorderedMap<String, u32> ids, canon_ids;
     Vec<Unique<String>> late_owned;
+    UnorderedMap<u32, StringView> late_text;
     Vec<u32> head_lines;
     Vec<Pair<Vec<String>, usize>> searches;
     Vec<u8> search_cxx;
@@ -556,8 +557,10 @@ struct IncludePlan : Ftl::ProgramFiles {
                                  : (twin - n + 1 < p->late_files.size() ? p->late_files[twin - n + 1].second : p->next_line)
                         - p->late_files[twin - n].second;
             } else {
-                String& owned = *p->late_owned.emplace_back(std::make_unique<String>());
-                body = read_included(found.c_str(), owned);
+                // One header has a file number for each include path that finds it. They share its text.
+                StringView& text = p->late_text[p->id[file]];
+                if (!text.data()) text = read_included(found.c_str(), *p->late_owned.emplace_back(std::make_unique<String>()));
+                body = text;
                 lines = u32(std::ranges::count(body, '\n')) + 2;
             }
             p->late_files.push_back({body, p->next_line});
