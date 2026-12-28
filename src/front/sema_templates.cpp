@@ -3707,8 +3707,7 @@ Vec<TArg> Parser::parse_template_arg_list(TemplateDef* td_in, const Vec<Template
                     for (fe = fe->a; fe->kind == ExprKind::Cast && fe->a->ty->is_ptr();) fe = fe->a;
                 Func* afn = fe->kind == ExprKind::FuncRef ? fe->fn : nullptr;
                 auto fn_of_id = [&](i64 id) {
-                    for (auto& [f, fid] : func_ids_)
-                        if (fid == id) afn = f;
+                    if (Func* f = func_of_id(id)) afn = f;
                 };
                 if (fe->kind == ExprKind::Int && fe->ival > 0 && fe->ty->is_ptr() && !fe->ty->mem_of
                     && fe->ty->base->kind == TypeKind::Func)
@@ -5003,8 +5002,7 @@ Expr* Parser::nttp_default_overload(Expr* e, TemplateDef* td, const Vec<TArg>& g
 Func* Parser::nttp_default_func(Expr* e) {
     if (e->kind == ExprKind::FuncRef) return several_fns(e) ? nullptr : e->fn;
     if (e->kind == ExprKind::Int && e->ival > 0 && e->ty->is_ptr() && !e->ty->mem_of && e->ty->base->kind == TypeKind::Func)
-        for (auto& [f, id] : func_ids_)
-            if (id == e->ival) return f;
+        return func_of_id(e->ival);
     return nullptr;
 }
 
