@@ -4036,7 +4036,7 @@ Expr* Parser::finish_move(Expr* x, const MoveSyntax& syntax, SrcLoc loc) {
     else if (fwd_to && x->ty->is_class() && !same_type(Types::unqual(x->ty), Types::unqual(fwd_to))
              && !is_dependent(fwd_to) && !is_dependent(x->ty) && !(fwd_to->is_class() && is_base_of(fwd_to, x->ty, nullptr)))
         x = deref(bind_reference(ref(fwd_cv ? Types::qual(fwd_to, fwd_cv) : fwd_to), x), loc);
-    if (x->kind == ExprKind::FuncRef && !x->fn->next_overload && !template_refs_.contains(x->fn)
+    if (x->kind == ExprKind::FuncRef && !several_fns(x) && !template_refs_.contains(x->fn)
         && !overload_refs_.contains(x) && !mixed_refs_.contains(x)) {
         Expr* p = decay(x);
         return un(ExprKind::Deref, p->ty->base, p);

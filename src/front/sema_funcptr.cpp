@@ -252,9 +252,9 @@ Func* Parser::target_overload(const Expr* e, Type* fty) {
         Func* best = nullptr;
         for (Func* f : it->second)
             if (func_has_type(f, fty) && (!best || better_specialization(f, best))) best = f;
-        if (best) return best;
+        if (best || seen_refs_.contains(e)) return best;
     }
-    for (Func* f = e->fn; f; f = f->next_overload)
+    for (Func* f = e->fn; f; f = several_fns(e) ? f->next_overload : nullptr)
         if (func_has_type(f, fty)) return f;
     if (auto p = partial_refs_.find(e); p != partial_refs_.end())
         return specialization_of_type({e->fn->inst_of}, fty, e->loc, &p->second);
@@ -1171,7 +1171,7 @@ Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
     if (c->kind == ExprKind::Deref && c->ty->kind == TypeKind::Func) c = addr_of(c);
     if (c->ty->is_struct() && c->ty->sd == wt->sd) return copy_into(obj, c, loc, false);
     auto ret_cv_differs = [&](Type* ft) { return ft->base->is_class() && ft->base->cv != fty->base->cv; };
-    if (c->kind == ExprKind::FuncRef && !c->fn->next_overload
+    if (c->kind == ExprKind::FuncRef && !several_fns(c)
         && (!func_has_type(overload_for(c->fn, fty), fty) || (c->fn->is_noexcept && !fty->nx)
             || ret_cv_differs(visible_func_type(overload_for(c->fn, fty)))))
         c = lib_call("__ftl_fp_wrap", {func_address(c->fn, loc)}, loc);
@@ -1211,7 +1211,7 @@ Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
     Expr* ox = int_lit(0, ptr(void_type), loc);
     if (c->kind == ExprKind::FuncRef) {
         Func* f = overload_for(c->fn, fty);
-        if (c->fn->next_overload && !func_has_type(f, fty))
+        if (several_fns(c) && !func_has_type(f, fty))
             fatal(loc, "no matches converting function '{}' to type '{}'", String(interner().name(c->fn->name)),
                   Types::display(wt));
         id = cast(func_address(f, loc), long_type);

@@ -1608,6 +1608,20 @@ bool Parser::ns_view_hides(u64 id) const {
     }
     return false;
 }
+// The functions of the chain that the unit sees; empty when it sees all of them or none.
+Vec<Func*> Parser::seen_fns(Func* head) {
+    Vec<Func*> seen;
+    if (!fn_views_ || !cxx() || in_runtime()) return seen;
+    for (bool home : {false, true}) {
+        Override at_home(view_home_, home);
+        usize all = 0;
+        for (Func* f = head; f; f = f->next_overload, ++all)
+            if (!fn_hidden(f)) seen.push_back(f);
+        if (seen.size() == all) return {};
+        if (!seen.empty() || view_pos() >= tu_start_) break;
+    }
+    return seen;
+}
 bool Parser::fn_view_hides(Func* f) {
     if (f->view_exact) [[unlikely]]
         return in_runtime() ? false : unseen_exact(f);

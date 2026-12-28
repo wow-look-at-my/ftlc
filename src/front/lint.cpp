@@ -128,7 +128,7 @@ void Parser::check_qual_drop(Expr* e, Type* to) {
         && (e->ty->pcv & ~to->pcv & Type::cv_volatile) && same_type(e->ty->base, to->base) && !in_runtime())
         invalid_conversion(e->loc, e->ty, to);
     if (to->kind == TypeKind::Ptr && to->base->kind == TypeKind::Func && to->base->nx && !in_runtime()) {
-        Type* f = e->kind == ExprKind::FuncRef && !e->fn->next_overload && !template_refs_.contains(e->fn)
+        Type* f = e->kind == ExprKind::FuncRef && !several_fns(e) && !template_refs_.contains(e->fn)
                 && !target_overload(e, to->base)
             ? ptr(visible_func_type(e->fn))
             : member_fn_overload_for(e, to) ? to : e->ty;
@@ -235,7 +235,7 @@ void Parser::warn_write_strings(const Expr* e, const Type* to) {
     if (in_runtime() || in_template_code() || e->kind == ExprKind::InitList) return;
     Type* ft;
     if (e->kind == ExprKind::FuncRef) {
-        if (e->fn->next_overload || template_refs_.contains(e->fn) || overload_refs_.contains(e)
+        if (several_fns(e) || template_refs_.contains(e->fn) || overload_refs_.contains(e)
             || mixed_refs_.contains(e) || target_overload(e, to->base))
             return;
         ft = visible_func_type(e->fn);
