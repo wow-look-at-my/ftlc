@@ -110,7 +110,7 @@ void enable_arena_chunk_prefault();
 
 class Arena {
    public:
-    // The cold store (support/coldstore.h) can pack the memory of Bodies and of Nodes.
+    // The cold store (support/coldstore.h) can pack the memory of Bodies and of Nodes, and of Plain after pack_plain_arenas.
     enum Use : u8 { Plain, Bodies, Nodes };
     constexpr explicit Arena(Use use = Plain) : use_(use) {}
     void* alloc(usize size, usize align = 16) {
@@ -144,6 +144,9 @@ class Arena {
 };
 
 Arena& arena();
+// From now on the cold store can pack the memory of the Plain arenas too: names, and the texts of files. Before the parse
+// a system call can still write to it.
+void pack_plain_arenas();
 
 // The front end's types, variables, functions and templates. It keeps the nodes of one type together, so
 // release_nodes() can also free what they own.

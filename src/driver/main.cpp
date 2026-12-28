@@ -3185,7 +3185,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Plugin::whole_program = !object;
     parse_setup.main_optional = opt.assembly || object || opt.reactor;
     const bool large_text = front_units && src.size() >> 26;
-    if (large_text) Cold::trim_heap();
+    if (large_text) Cold::trim_heap(), pack_plain_arenas();
     Cold::watch_heap(lx.plugins_used.empty());
     // Only a diagnostic reads the text after this.
     Cold::add_range(src.data(), src.size(), Cold::Phase::Back);

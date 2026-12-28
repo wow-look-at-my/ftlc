@@ -46,9 +46,29 @@ void release_nodes(bool owned) {
     for (void* m : node_chunks) release_arena_chunk(m, arena_chunk_size);
     node_chunks.clear();
 }
+namespace {
+Vec<void*> plain_chunks;
+bool plain_cold = false;
+void plain_chunk(void* m) {
+    {
+        Guard lock(node_chunks_mu);
+        if (!plain_cold) return plain_chunks.push_back(m);
+    }
+    Cold::add(m, Cold::Phase::Back);
+}
+}
+void pack_plain_arenas() {
+    Vec<void*> all;
+    {
+        Guard lock(node_chunks_mu);
+        plain_cold = true, all.swap(plain_chunks);
+    }
+    for (void* m : all) Cold::add(m, Cold::Phase::Back);
+}
 void* Arena::new_chunk() {
     void* m = new_arena_chunk();
     if (use_ != Plain) Cold::add(m, use_ == Nodes ? Cold::Phase::Front : Cold::Phase::Back);
+    else plain_chunk(m);
     if (use_ == Nodes) {
         Guard lock(node_chunks_mu);
         node_chunks.push_back(m);
