@@ -3839,6 +3839,7 @@ class Parser {
     UnorderedSet<Var*> concat_temps_;
     void skip_constraint_name();
     void skip_angles(const TemplateDef* td = nullptr);
+    bool explicit_member_inst(usize at);
     usize angle_end(usize k, bool lambdas = false, bool half_shr = false, int d = 0) const;
     usize past_name_qualifiers(usize m) const;
     usize past_qualifier_ids(usize k) const {

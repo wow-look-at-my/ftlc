@@ -5820,10 +5820,12 @@ void Parser::top_level() {
                 return false;
             };
             usize at = pos_;
+            if (partial_ || unit_base_files.size() > 1) made = explicit_member_inst(at);
+            pos_ = at;
             TemplateDef* overloaded = nullptr;
             Vec<TArg> overloaded_args;
             usize ov_end = 0;
-            for (usize j = pos_ + 1; toks_[j].kind != Tok::Semi && toks_[j].kind != Tok::Eof && toks_[j].kind != Tok::LParen; ++j) {
+            for (usize j = pos_ + 1; !made && toks_[j].kind != Tok::Semi && toks_[j].kind != Tok::Eof && toks_[j].kind != Tok::LParen; ++j) {
                 if (toks_[j].kind == Tok::Ident && toks_[j + 1].kind == Tok::Lt && toks_[j - 1].kind == Tok::ColonColon
                     && toks_[j - 2].kind == Tok::Ident && (partial_ || unit_base_files.size() > 1))
                     if (Type* c = qualified_class_before(j - 2); c && c->is_struct() && c->sd && !c->sd->tmpl) {
@@ -7174,6 +7176,90 @@ Expr* Parser::static_ref_temps(usize rb, usize tm, Func* f, SrcLoc loc) {
         }
     ref_bound_.resize(min(ref_bound_.size(), rb));
     return seq;
+}
+
+// "template R C<A>::f<B>(P);" with the word "template" at the place: makes the member of the class that matches.
+bool Parser::explicit_member_inst(usize at) {
+    usize first = 0, name = 0, args = 0, k = at + 1;
+    while (toks_[k].kind != Tok::LParen) {
+        if (toks_[k].kind == Tok::Semi || toks_[k].kind == Tok::Eof) return false;
+        if (toks_[k].kind == Tok::Ident && toks_[k].sym == S_operator) return false;
+        if (toks_[k].kind != Tok::Ident) {
+            ++k;
+            continue;
+        }
+        bool tilde = toks_[k - 1].kind == Tok::Tilde;
+        if (toks_[k - 1 - tilde].kind != Tok::ColonColon) first = k;
+        name = k, args = 0;
+        if (toks_[++k].kind != Tok::Lt) continue;
+        args = k, k = angle_end(k);
+        if (!k) return false;
+    }
+    bool dtor = toks_[name - 1].kind == Tok::Tilde;
+    usize sep = name - 1 - dtor;
+    if (!first || first >= sep || toks_[sep].kind != Tok::ColonColon || k != (args ? angle_end(args) : name + 1)) return false;
+    Type* c = nullptr;
+    toks_[sep].kind = Tok::Semi;
+    pos_ = first;
+    bool named = softly([&] { return c = Types::unqual(type_name()), pos_ == sep; });
+    toks_[sep].kind = Tok::ColonColon;
+    if (!named || !c->is_struct() || !c->sd) return false;
+    complete_lazy(c);
+    u32 sym = toks_[name].sym;
+    bool ctor = !dtor && (sym == c->sd->name || (c->sd->tmpl && c->sd->tmpl->name == sym) || (c->sd->spec_of && c->sd->spec_of->name == sym));
+    lazy_named(c->sd, ctor ? c->sd->name : sym);
+    Type* fty = nullptr;
+    bool read = softly([&] {
+        Override in_class(cur_class_, c);
+        Type* ret = void_type;
+        if (!ctor && !dtor) {
+            pos_ = at + 1;
+            DeclSpec ds = decl_spec();
+            ret = ds.ty;
+            while (accept(Tok::Star) || accept(Tok::KwConst))
+                if (toks_[pos_ - 1].kind == Tok::Star) ret = ptr(ret);
+            if (accept(Tok::Amp)) ret = ref(ret);
+            if (pos_ != first) return false;
+        }
+        pos_ = k + 1;
+        Vec<Type*> ps;
+        bool variadic = false;
+        if (!is(Tok::RParen) && !(is(Tok::KwVoid) && peek(1).kind == Tok::RParen)) do {
+                if (accept(Tok::Ellipsis)) {
+                    variadic = true;
+                    break;
+                }
+                DeclSpec pd = decl_spec();
+                u32 pn = 0;
+                ps.push_back(declarator(pd, &pn, nullptr));
+            } while (accept(Tok::Comma) || is(Tok::Ellipsis));
+        fty = func(ret, ps, variadic);
+        return true;
+    });
+    if (!read) return false;
+    bool made = false;
+    Vec<Func*> methods;
+    if (!args)
+        for (Func* m : c->sd->methods.all()) methods.push_back(m);
+    for (Func* m : methods)
+            if (m->cls && m->cls->sd == c->sd && !m->tmpl_inst && !m->implicit && !m->defaulted
+                && (dtor ? m->method == S_dtor : ctor ? m->is_ctor : m->method == sym) && same_visible_params(m, fty))
+                use(m), made = true;
+    Vec<TemplateDef*> tds;
+    for (TemplateDef* m : c->sd->member_templates)
+        if (!m->is_class && !m->is_var && !m->is_alias && (ctor ? m->is_ctor : m->name == sym)) tds.push_back(m);
+    for (TemplateDef* td : tds) {
+        if (made) break;
+        Vec<TArg> got;
+        bool fits = softly([&] {
+            if (args) pos_ = args, got = parse_template_arg_list(td);
+            deduce_spec_rest(td, got, fty);
+            got = template_args(td, got);
+            return !any_dependent(got);
+        });
+        if (Func* f = fits ? instantiate_func(td, got) : nullptr; f && same_visible_params(f, fty)) use(f), made = true;
+    }
+    return made;
 }
 
 void Parser::global_var(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {

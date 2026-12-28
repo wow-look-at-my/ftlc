@@ -1480,6 +1480,7 @@ void set_target_vector_bytes(int bytes) { target_vector_bytes = bytes; }
 u32 Parser::read_of_line(u32 line) const {
     if (line >= diag_foreign_base) [[unlikely]]
         return parse_setup.foreign_reads ? line : 0;
+    if (!parse_setup.line_reads) return 0;
     const auto& lr = *parse_setup.line_reads;
     auto it = std::ranges::upper_bound(lr, line, {}, &Pair<u32, u32>::first);
     return it == lr.begin() ? 0 : std::prev(it)->second;
