@@ -1627,14 +1627,20 @@ void Parser::note_meaning(u32 sym, const Entry& e, SrcLoc loc) {
 // The same text in units can name different types: a typedef or an enumerator of each unit. True when the first `n`
 // tokens at `a` and at `b` hold such a name.
 bool Parser::names_differ(usize a, usize b, usize n) const {
-    if (names_differ_.empty() || !cxx()) return false;
+    // The parser does not know the names before a class that is still ahead.
+    if (names_differ_.empty() || !cxx() || b > pos_) return false;
     auto meaning = [&](usize at, u32 sym) {
         const NameMeaning* found = nullptr;
+        Tok before = at ? toks_[at - 1].kind : Tok::Eof;
+        // The qualifier picks the scope of `Space::name`. A member name has no meaning here.
+        if (before == Tok::Dot || before == Tok::Arrow) return found;
+        bool qualified = before == Tok::ColonColon;
+        u32 space = qualified && at > 1 && toks_[at - 2].kind == Tok::Ident ? toks_[at - 2].sym : 0;
         usize unit = at >= tu_start_ ? tu_count_
             : usize(std::ranges::upper_bound(past_tu_starts_, at) - past_tu_starts_.begin()) - 1;
         for (const NameMeaning& m : name_meanings_.find(sym)->second) {
             u32 r = m.unit == unit || m.at >= at ? 0 : read_of_line(m.line);
-            if (m.at < at && encloses(m.ns, cur_ns_) && (!found || ns_depth(m.ns) >= ns_depth(found->ns))
+            if (m.at < at && (qualified ? nss_[m.ns].sym == space : encloses(m.ns, cur_ns_)) && (!found || ns_depth(m.ns) >= ns_depth(found->ns))
                 && (m.unit == unit || (r && unit < parse_setup.exact_reads->size()
                                        && reads_have((*parse_setup.exact_reads)[unit], r))))
                 found = &m;

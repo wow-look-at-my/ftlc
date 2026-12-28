@@ -10,5 +10,4 @@ template <class O, class Leaf> struct Tree : Base<O, int> {
 	int find(int at) const;
 	int find(long at) const;
 	template <class Q> int each(Q q) const;
-	template <class Payload> int own(Payload q) const;
 };
