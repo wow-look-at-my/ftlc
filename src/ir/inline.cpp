@@ -1753,6 +1753,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (const Function* f : sccs[s]) {
                 part.push_back(u32(section_end.size()));
                 if (u32 p = calls.position(f); p != ~u32{0}) insts += body_size[p];
+                else m.outside = true;
             }
             if (insts < section_insts && s + 1 < sccs.size()) continue;
             section_end.push_back(s + 1), insts = 0;

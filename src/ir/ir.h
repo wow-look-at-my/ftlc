@@ -822,6 +822,8 @@ struct Module {
     bool lazy_guards = false;
     // The program has more functions than large_program.
     bool large = false;
+    // A function that funcs does not hold is called too.
+    bool outside = false;
     bool global_uses_ready = false;
     bool avx2 = false;
     bool zmm = false;
