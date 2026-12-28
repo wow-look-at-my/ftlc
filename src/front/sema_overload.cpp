@@ -3944,26 +3944,28 @@ void Parser::drop_unassociated_friends(Vec<Func*>& cands, const Vec<Expr*>& args
     erase_if(cands, unassociated);
 }
 
+// A name that only friend declarations of classes introduced hides no function of an outer namespace.
+const Entry* Parser::past_friends(const Entry* e, u32 sym) {
+    auto friends_only = [&](const Entry& o) {
+        if (o.kind != EntryKind::Func) return false;
+        for (const Func* f = static_cast<const Func*>(o.p); f; f = f->next_overload)
+            if (Type* in = hidden_class(f); !(in && in->is_class()) && !fn_unseen(f)) return false;
+        return true;
+    };
+    for (u32 k = static_cast<Func*>(e->p)->ns; sym && k && friends_only(*e);) {
+        k = nss_[k].parent;
+        if (const Entry* o = lookup_in(k, sym, false); o && (o->kind == EntryKind::Func || o->kind == EntryKind::Template)) e = o;
+    }
+    return e;
+}
 Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg>* explicit_args, SrcLoc loc) {
     Entry ent = *e0;
     const Entry* e = &ent;
     bool using_call = exchange(using_call_, false);
     SrcLoc callee = exchange(callee_loc_, {});
     bool unqualified = adl_;
-    if (unqualified && cxx() && e->kind == EntryKind::Func && !e->rt && !e->value) {
-        auto friends_only = [&](const Entry& o) {
-            if (o.kind != EntryKind::Func) return false;
-            for (const Func* f = static_cast<const Func*>(o.p); f; f = f->next_overload)
-                if (Type* in = hidden_class(f); !(in && in->is_class()) && !fn_unseen(f)) return false;
-            return true;
-        };
-        u32 sym = static_cast<Func*>(e->p)->method ? static_cast<Func*>(e->p)->method : adl_sym_;
-        for (u32 k = static_cast<Func*>(e->p)->ns; sym && friends_only(ent) && k;) {
-            k = nss_[k].parent;
-            if (const Entry* o = lookup_in(k, sym, false); o && (o->kind == EntryKind::Func || o->kind == EntryKind::Template))
-                ent = *o;
-        }
-    }
+    if (unqualified && cxx() && e->kind == EntryKind::Func && !e->rt && !e->value)
+        ent = *past_friends(e, static_cast<Func*>(e->p)->method ? static_cast<Func*>(e->p)->method : adl_sym_);
     Vec<Func*> cands;
     u32 name = 0;
     bool user_tmpl = false;
@@ -4639,6 +4641,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
             cands = ref_qual_viable(cands, operands[0], nullptr);
     }
     const Entry* e = lookup(sym);
+    if (e && e->kind == EntryKind::Func && e->ns && !e->rt && !e->value && cxx()) e = past_friends(e, sym);
     auto add = [&](Func* f) {
         if (!contains(cands, f)) cands.push_back(f);
     };

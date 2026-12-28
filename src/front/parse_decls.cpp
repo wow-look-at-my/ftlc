@@ -6582,7 +6582,7 @@ void Parser::top_level() {
                 }
                 if (f->body || (f->lazy && !cxx() && !f->runtime)) {
                     bool inl = ds.is_inline
-                        || (cxx() && (ds.is_constexpr || ds.is_consteval || f->inline_unit == tu_count_ + 1));
+                        || (cxx() && (ds.is_constexpr || ds.is_consteval || f->friend_inline || f->inline_unit == tu_count_ + 1));
                     if (tu_main_lines_) tu_redefinition(f, inl, dloc);
                     if (!(tu_main_lines_ && inl && (f->declared_inline || f->constexpr_kind >= 2))) {
                         if (!diag_quiet() && f->loc.line) diag_secondary(f->loc, 0, "first defined here");

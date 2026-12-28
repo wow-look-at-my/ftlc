@@ -3095,6 +3095,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     if (last_contracts_) [[unlikely]] declare_contracts(f, last_contracts_, params, redeclares(f, dloc));
                     if (deferred_rp && f) f->req_pos = u32(deferred_rp), deferred_constraints_[f] = {deferred_rp, params, 0, st};
                     declaration_attrs(f, member_from);
+                    if (is_inline || ds.is_inline) f->declared_inline = f->friend_inline = true;
                     add_friend(sd, fname);
                     if (prog_.funcs.size() > known) f->more().hidden_in = st;
                     else if (f && f->hidden_in() && f->hidden_in() != st && !friend_names_.contains(f)) f->more().hidden_in = nullptr;

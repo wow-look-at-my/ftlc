@@ -826,6 +826,7 @@ class Parser {
     Expr* call_func_args(Func* f, Vec<Expr*>& args, usize sret, SrcLoc loc);
     Expr* call_overload_set(const Entry* e, Vec<Expr*>& args, Vec<TArg>* explicit_args, SrcLoc loc);
     Expr* call_overload_set_noted(const Entry* e, Vec<Expr*>& args, Vec<TArg>* explicit_args, SrcLoc loc);
+    const Entry* past_friends(const Entry* e, u32 sym);
     Expr* call_overload_set_impl(const Entry* e, Vec<Expr*>& args, Vec<TArg>* explicit_args, SrcLoc loc);
     bool scalar_elem_mismatch(Expr* x, Type* t) {
         if (!x->ty || !x->ty->is_scalar() || x->kind == ExprKind::InitList || x->kind == ExprKind::Desig) return false;

@@ -779,6 +779,8 @@ struct Func {
     bool queued : 1 = false;
     bool body_use : 1 = false;
     bool declared_inline : 1 = false;
+    // A friend declaration in a class says inline: that holds for the definition in every unit.
+    bool friend_inline : 1 = false;
     u32 inline_unit = 0;
     u32 unit = 0;
     u32 c_ext_unit = 0;
