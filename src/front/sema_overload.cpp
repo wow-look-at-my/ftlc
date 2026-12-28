@@ -191,6 +191,9 @@ void Parser::use(Func* f) {
 
 bool Parser::is_base_of(Type* base, Type* derived, u32* offset) {
     if (!derived || !base || !derived->is_class() || !base->is_class()) return false;
+    // The text of a shared header names the class of its first unit. For the linker both are one class.
+    if (base->sd->split && derived->sd->split && base->sd != derived->sd && base->sd->name == derived->sd->name && base->sd->ns == derived->sd->ns)
+        return !offset || (*offset = 0, true);
     if (derived->sd->complete && !(base_name_bits(derived->sd) & class_name_bit(base->sd))) return false;
     if (nv_base_offset(base, derived, offset)) return true;
     for (const VBase& v : derived->sd->vbases) {

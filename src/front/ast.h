@@ -250,6 +250,8 @@ struct StructDef {
     bool poly_repeat = false;
     bool str_view = false;
     bool deprecated = false, nodiscard = false;
+    // Two units have different definitions of the class.
+    bool split = false;
     bool std_vector = false;
     bool std_string = false;
     bool vec_members = false;

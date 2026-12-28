@@ -1721,8 +1721,7 @@ void Parser::note_meaning(u32 sym, const Entry& e, SrcLoc loc) {
 // The same text in units can name different types: a typedef or an enumerator of each unit. True when the first `n`
 // tokens at `a` and at `b` hold such a name.
 bool Parser::names_differ(usize a, usize b, usize n) const {
-    // The parser does not know the names before a class that is still ahead.
-    if (names_differ_.empty() || !cxx() || b > pos_) return false;
+    if (names_differ_.empty() || !cxx()) return false;
     auto meaning = [&](usize at, u32 sym) {
         const NameMeaning* found = nullptr;
         Tok before = at ? toks_[at - 1].kind : Tok::Eof;
