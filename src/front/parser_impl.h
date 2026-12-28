@@ -87,6 +87,20 @@ struct TParamDef {
     usize ttp_pos = 0;
 };
 
+// The member functions of a user class template that a class instance does not declare until something names them.
+// Every instance of one class body shares them.
+struct LazyMemberSet {
+    struct Decl {
+        u32 name, pos, end;
+        bool tmpl;
+        u8 access;
+    };
+    Vec<Decl> decls;
+    UnorderedMap<u32, Vec<u32>> by_name;
+    // One of them is not public.
+    bool guarded = false;
+};
+
 struct LazyMembers {
     struct Decl {
         u32 name;
@@ -94,6 +108,10 @@ struct LazyMembers {
         bool declared;
         usize pos, end;
     };
+    // A user class uses these two in place of 'decls'. The body passed the first 'seen' members of the set.
+    LazyMemberSet* set = nullptr;
+    Vec<u64> done;
+    u32 seen = 0;
     Vec<Decl> decls;
     struct Type* cls = nullptr;
     usize undeclared = 0;
@@ -331,6 +349,7 @@ struct MethodIndex {
 };
 
 inline bool has_method_named(const StructDef* sd, u32 sym) {
+    if (const LazyMembers* lz = sd->lazy_members; lz && lz->set && lz->undeclared && lz->set->by_name.contains(sym)) return true;
     auto scan = [&] {
         return any_of(sd->methods.vec, [sym](const Func* m) { return m->method == sym && !m->is_ctor; });
     };
@@ -555,6 +574,16 @@ class Parser {
     usize pos_ = 0;
     Program prog_;
     Vec<Vec<Entry>> table_;
+    // A lookup can declare a member function while its caller holds an entry. The entries then keep their old memory.
+    bool entries_held_ = false;
+    Vec<Vec<Entry>> held_entries_;
+    void hold_entries(Vec<Entry>& st) {
+        if (!entries_held_ || st.size() < st.capacity()) [[likely]] return;
+        Vec<Entry> more;
+        more.reserve(2 * st.size() + 4);
+        more.insert(more.end(), st.begin(), st.end());
+        held_entries_.push_back(std::exchange(st, std::move(more)));
+    }
     struct ScopeStack {
         Vec<Vec<u32>> v;
         usize n = 0;
@@ -1069,7 +1098,12 @@ class Parser {
     void define_deferred_nested(Type* t, const NestedPending& p);
     void deferred_nested_body(Type* t, const NestedPending& p);
     void attach_nested_defs(Type* inst, Type* only = nullptr);
-    bool lazy_member_skip(StructDef* sd);
+    bool lazy_member_skip(StructDef* sd, u8 access);
+    bool declares_lazily(const TemplateDef* td) const;
+    void declare_user_members(StructDef* sd, u32 sym);
+    void declare_user_member(Type* st, const LazyMemberSet::Decl& d);
+    usize user_member_end(usize k, usize end) const;
+    UnorderedMap<usize, LazyMemberSet*> lazy_sets_;
     struct LazySkip {
         u32 name = 0;
         bool tmpl = false;
@@ -5343,7 +5377,7 @@ class Parser {
     bool templated_member(const Func* f) const;
     void using_member_templates(Type* cls, u32 name, Vec<TemplateDef*>& tds);
     bool via_using(const StructDef* sd, u32 name, const Type* base) const;
-    static void static_member_templates(Type* c, u32 name, Vec<TemplateDef*>& tds);
+    void static_member_templates(Type* c, u32 name, Vec<TemplateDef*>& tds);
     Expr* static_fn_ref(Vec<Func*>& cands, Vec<TemplateDef*>& tds, SrcLoc loc);
     Vec<TemplateDef*> first_base_member_templates(u32 name, bool static_only);
     Expr* primary_member_paths(const Token& id, const Entry* e, bool qualified, SrcLoc loc);

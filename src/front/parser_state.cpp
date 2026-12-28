@@ -874,6 +874,7 @@ void Parser::declare(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc loc) {
                 && cond_decl_depth_ >= floor_ && !stack.back().member && stack.back().kind == EntryKind::Var
                 && !static_cast<Var*>(stack.back().p)->cap_ref) [[unlikely]]
                 redeclared_in_body(sym, loc);
+            hold_entries(stack);
             stack.push_back(
                 {kind, d, p, value, in_runtime(), cur_ns_,
                  class_body_depth_ > 0
@@ -912,6 +913,7 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
     if (sym >= table_.size()) table_.resize(sym + 64);
     forget_lookup(sym);
     auto& stack = table_[sym];
+    hold_entries(stack);
     if ((force_global_ || (sym == lazy_decl_sym_ && lazy_decl_sym_)) && depth() > 0) {
         usize i = 0;
         while (i < stack.size() && stack[i].depth == 0) ++i;

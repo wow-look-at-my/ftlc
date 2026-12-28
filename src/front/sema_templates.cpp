@@ -1604,6 +1604,7 @@ bool Parser::member_specialization(Type* in_class) {
            }))
         list_at = name_end + 2;
     if (toks_[list_at].kind == Tok::LParen) {
+        lazy_named(cls->sd, name_sym);
         for (const Func* m : cls->sd->methods)
             if (m->method == name_sym && !m->tmpl_inst && cls->sd->tmpl) return false;
         DeclSpec ds = decl_spec();
@@ -2587,6 +2588,7 @@ void Parser::template_decl(TemplateDef* pre) {
             return tu_main_lines_ && m->def->pos < tu_start_ && tu_first_difference(m->def->pos, td->pos) == SIZE_MAX;
         };
         int best = -1;
+        lazy_named(cls->sd, name);
         for (TemplateDef* m : cls->sd->member_templates)
             if (m->name == name && m->fwd_decl && (!m->def || again(m)) && m->params.size() == td->params.size()
                 && fn_params_at(m->pos, name) == fn_params_at(pos_, name)) {
@@ -6129,8 +6131,14 @@ void Parser::instance_body(TemplateDef* td, TemplateDef* ps, Type* st) {
     } else if (td->runtime && lazy_members_marked(ps ? ps : td)) {
         sd->lazy_members = node_arena().make<LazyMembers>();
     }
-    if (sd->lazy_members) sd->lazy_members->cls = st;
     pos_ = ps ? ps->body_pos : td->pos + 2;
+    if (!sd->lazy_members && declares_lazily(td)) {
+        sd->lazy_members = node_arena().make<LazyMembers>();
+        LazyMemberSet*& set = lazy_sets_[pos_];
+        if (!set) set = node_arena().make<LazyMemberSet>();
+        sd->lazy_members->set = set;
+    }
+    if (sd->lazy_members) sd->lazy_members->cls = st;
     usize kw = ps ? ps->args_pos - 2 : td->pos;
     if ((!ps || ps->args_pos >= 2) && toks_[kw].kind == Tok::Ident && toks_[kw].sym == S_union)
         sd->is_union = true;

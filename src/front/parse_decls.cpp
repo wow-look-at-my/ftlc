@@ -73,7 +73,7 @@ static bool method_hides_types(const Type* cls, u32 sym) {
 
 bool Parser::class_member_named(Type* cls, u32 sym) const {
     if (!cls->is_struct()) return false;
-    const_cast<Parser*>(this)->lazy_named(cls->sd, sym);
+    if (!own_member_named(cls->sd, sym)) const_cast<Parser*>(this)->lazy_named(cls->sd, sym);
     if (own_member_named(cls->sd, sym)) return true;
     return any_of(cls->sd->bases, [&](const BaseSpec& b) { return class_member_named(b.ty, sym); });
 }
@@ -388,6 +388,7 @@ Type* Parser::member_type(Type* base, u32 n, SrcLoc loc, TemplateDef*& tmpl) {
         auto any_member = [&](Type* c) {
             for (; c; c = c->sd->bases.empty() ? nullptr : c->sd->bases[0].ty) {
                 if (class_member_named(c, n)) return true;
+                lazy_named(c->sd, n);
                 for (TemplateDef* m : c->sd->member_templates)
                     if (m->name == n) return true;
                 for (auto& [sym, t] : c->sd->nested_templates)
@@ -3471,6 +3472,7 @@ u8 Parser::nx_names_member(usize at) {
         Tok p = toks_[k - 1].kind;
         if (p == Tok::Dot || p == Tok::Arrow
             || (p == Tok::ColonColon && toks_[k - 2].kind == Tok::Ident && toks_[k - 2].sym == sd->name)
+            || (sd->lazy_members && sd->lazy_members->set && sd->lazy_members->set->by_name.contains(s))
             || any_of(sd->methods, [&](const Func* m) { return m->method == s && !m->is_ctor; })
             || any_of(sd->member_templates, [&](const TemplateDef* t) { return t->name == s; }))
             return 1;
@@ -4760,6 +4762,7 @@ void Parser::use_entry(u32 sym, const Entry* e, SrcLoc sym_loc) {
             return;
         }
         Vec<Entry>& stack = table_[sym];
+        hold_entries(stack);
         stack.push_back({copy.kind, depth(), copy.p, copy.value, in_runtime(), cur_ns_, false, in_user_std_});
         if (depth() == 0 && pos_ >= first_pass_end_ && !demand_reading_) stack.back().seq = ++decl_seq_;
         if (tu_main_lines_ && depth() == 0) unit_edit(UnitEdit::Entry, sym, copy.p, cur_ns_, sym_loc);
@@ -5794,6 +5797,7 @@ void Parser::top_level() {
                     for (auto& [sym, g] : t->sd->statics) g->referenced = true;
                 auto make = [&](auto& self, Type* c) -> void {
                     complete_lazy(c);
+                    lazy_named(c->sd, 0);
                     for (Func* m : c->sd->methods) {
                         if (m->cls != c || m->body || m->tmpl_inst || m->implicit || m->defaulted || m->req_unsat
                             || !deferred_constraint_holds(m))
@@ -7251,6 +7255,7 @@ bool Parser::explicit_member_inst(usize at) {
     if (!read) return false;
     bool made = false;
     Vec<Func*> methods;
+    if (!ctor && !dtor) lazy_named(c->sd, sym);
     if (!args)
         for (Func* m : c->sd->methods.all()) methods.push_back(m);
     for (Func* m : methods)

@@ -1128,7 +1128,7 @@ bool Parser::declares_operator(Type* t, StringView op) {
     Vec<Func*> ms;
     collect_methods(t, sym, ms);
     if (!ms.empty() || !member_templates_named(t->sd, sym).empty()) return true;
-    if (t->sd->lazy_members)
+    if (t->sd->lazy_members && !t->sd->lazy_members->set)
         for (const auto& d : t->sd->lazy_members->decls)
             if (d.name == sym) return true;
     for (const auto& [sd, n] : unsat_ops_)
@@ -2686,6 +2686,7 @@ TemplateDef* Parser::member_templates_of(Expr*& obj, u32 name, Vec<TemplateDef*>
             usize from = 0;
             auto collect = [&](auto& self, Type* c) -> void {
                 if (own(c)) {
+                    lazy_named(c->sd, name);
                     for (TemplateDef* m : c->sd->member_templates)
                         if (m->name == name && !contains(all, m)) all.push_back(m);
                     return;
@@ -2712,6 +2713,7 @@ TemplateDef* Parser::member_templates_of(Expr*& obj, u32 name, Vec<TemplateDef*>
         // The base part of an rvalue is an rvalue: a ref-qualified member depends on it.
         if (rv) obj->xvalue = true;
     }
+    lazy_named(obj->ty->sd, name);
     for (TemplateDef* m : obj->ty->sd->member_templates)
         if (m->name == name) td = m, tds.push_back(m);
     if (td) using_member_templates(obj->ty, name, tds);
@@ -3377,6 +3379,7 @@ Expr* Parser::primary_cxx_method_call(u32 sym) {
 }
 
 void Parser::static_member_templates(Type* c, u32 name, Vec<TemplateDef*>& tds) {
+    lazy_named(c->sd, name);
     for (TemplateDef* m : c->sd->member_templates)
         if (m->name == name && !m->is_class && !m->is_ctor && m->is_static) tds.push_back(m);
 }
@@ -3558,7 +3561,7 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
         && outside_member_fn(e, id.sym) && only_in_dependent_base(cur_class_, id.sym);
     bool fn_hides_type = e && e->kind == EntryKind::Type && peek(1).kind != Tok::ColonColon && cur_class_
         && cur_class_->is_struct() && cur_class_->sd->nested_named(id.sym) == e->p
-        && (any_of(cur_class_->sd->methods, [&](Func* m) { return m->method == id.sym && !m->is_ctor; })
+        && (has_method_named(cur_class_->sd, id.sym)
             || (this_var_ && any_of(cur_class_->sd->fields, [&](const Field& f) {
                    return f.name == id.sym;
                })));
