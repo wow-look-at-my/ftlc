@@ -86,8 +86,8 @@ struct Deduction {
         return Types::array(elems_cv(t->base, cv), t->count);
     }
     static TArg elem_targ(const Type* t) {
-        TArg a{nullptr, t->count, t->nt_obj};
-        a.tt = t->tmpl, a.vph = t->vph, a.vty = t->base, a.fn = t->nt_fn, a.ref_param = t->nt_ref;
+        TArg a{nullptr, t->count, t->nt_obj()};
+        a.tt = t->tmpl, a.vph = t->vph, a.vty = t->base, a.fn = t->nt_fn(), a.ref_param = t->nt_ref;
         return a;
     }
     static Type* expansion(Type* t) {
@@ -108,8 +108,8 @@ struct Deduction {
         x = uq(const_cast<Type*>(x)), y = uq(const_cast<Type*>(y));
         if (x == y) return true;
         if (is_value(x) || is_value(y))
-            return is_value(x) && is_value(y) && x->count == y->count && x->vph == y->vph && x->nt_fn == y->nt_fn
-                && x->nt_obj == y->nt_obj;
+            return is_value(x) && is_value(y) && x->count == y->count && x->vph == y->vph && x->nt_fn() == y->nt_fn()
+                && x->nt_obj() == y->nt_obj();
         if (x->kind != y->kind || x->pcv != y->pcv || x->rref != y->rref || !x->mem_of != !y->mem_of || x->mref != y->mref)
             return false;
         if (x->mem_of && !same(x->mem_of, y->mem_of)) return false;
@@ -411,7 +411,7 @@ struct Deduction {
             if (is_arg_pack(b.ty)) {
                 Type* pd = q && !q->is_type && !q->is_template ? ps.nttp_declared_int(t, q) : nullptr;
                 for (Type* e : b.ty->params) {
-                    bool plain = e->ntv && !e->nt_obj && !e->nt_fn && !e->vph;
+                    bool plain = e->ntv && !e->nt_obj() && !e->nt_fn() && !e->vph;
                     al.push_back({e, nullptr, !plain ? nullptr : pd ? pd : autop ? (e->base ? e->base : int_type) : nullptr,
                                   autop && p->tmpl->ttp_index < 0});
                 }

@@ -1839,8 +1839,8 @@ Expr* Parser::finish_unary(Tok op, Expr* a, const UnarySyntax& syntax) {
     SrcLoc loc = syntax.loc;
     switch (op) {
         case Tok::Minus: {
-            if (a->ty->bf_of) [[unlikely]]
-                a = cast(a, a->ty->bf_of);
+            if (a->ty->bf_of()) [[unlikely]]
+                a = cast(a, a->ty->bf_of());
             if (fold_wide() && is_i128(a->ty))
                 if (Expr* c = bigint_relit(a, a->ty, true, loc)) return c;
             if (is_sf(a->ty)) {
@@ -1918,8 +1918,8 @@ Expr* Parser::finish_unary(Tok op, Expr* a, const UnarySyntax& syntax) {
             return fold(bin(ExprKind::Eq, cmp_type(), condition(a), int_lit(0, int_type)));
         }
         case Tok::Tilde: {
-            if (a->ty->bf_of) [[unlikely]]
-                a = cast(a, a->ty->bf_of);
+            if (a->ty->bf_of()) [[unlikely]]
+                a = cast(a, a->ty->bf_of());
             if (fold_wide() && is_i128(a->ty))
                 if (Expr* c = bigint_fold(ExprKind::BitXor, a, int_lit(-1, int_type, loc), loc)) return c;
             if (is_i128(a->ty))

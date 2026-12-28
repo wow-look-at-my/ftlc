@@ -371,7 +371,7 @@ Type* Parser::bitint_field_type(Type* decl, u32 w) {
     *t = *own;
     t->ptr_cache = nullptr;
     t->unq = t->quals = nullptr;
-    t->bf_of = decl;
+    t->more().bf_of = decl;
     return t;
 }
 
@@ -995,7 +995,7 @@ void Parser::open_punned_fields(const StructDef* a, const StructDef* b) {
 Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
     if (to->kind == TypeKind::Void && (e->ty == to || (e->ty->is_scalar() && e->kind != ExprKind::FuncRef)))
         return e->ty == to ? e : un(ExprKind::Cast, to, e);
-    if (e->ty->bf_of && e->ty != to && same_type(e->ty, to)) [[unlikely]]
+    if (e->ty->bf_of() && e->ty != to && same_type(e->ty, to)) [[unlikely]]
         return to->is_scalar() ? un(ExprKind::Cast, to, e) : reinterpret128(e, to);
     if (e->ty->is_arith() && to->is_arith() && !e->ty->mem_of && !to->mem_of) [[likely]]
         return same_type(e->ty, to) ? e : scalar_cast(e, to);
@@ -1270,8 +1270,8 @@ Type* Parser::promote(Type* t) {
 
 Type* Parser::operand_type(Expr* e) {
     Type* t = e->ty->cv && !e->ty->is_class() ? Types::unqual(e->ty) : e->ty;
-    if (t->bf_of) [[unlikely]]
-        return t->bf_of;
+    if (t->bf_of()) [[unlikely]]
+        return t->bf_of();
     const Expr* m = comma_last(e);
     if ((m->kind == ExprKind::Assign || m->kind == ExprKind::PreInc || m->kind == ExprKind::PostInc) && m->a)
         m = m->a;

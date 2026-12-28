@@ -20,36 +20,47 @@ struct StructDef;
 struct Expr;
 struct TemplateDef;
 
+// The part of a node that few nodes have. A copy of the node gets its own.
+template <class T>
+struct OwnMore {
+    T* p = nullptr;
+    OwnMore() = default;
+    OwnMore(const OwnMore& o) : p(o.p ? node_arena().make<T>(*o.p) : nullptr) {}
+    OwnMore& operator=(const OwnMore& o) {
+        p = o.p ? node_arena().make<T>(*o.p) : nullptr;
+        return *this;
+    }
+};
+
 struct Type {
     u32 size = 0, align = 1;
     TypeKind kind;
-    bool variadic = false;
-    bool copy_in = false;
-    bool is_enum = false;
-    bool enum_uns = false;
-    bool param_named = false;
-    bool nullp = false;
-    bool rref = false;
-    bool ntv = false;
+    bool variadic : 1 = false;
+    bool copy_in : 1 = false;
+    bool is_enum : 1 = false;
+    bool enum_uns : 1 = false;
+    bool param_named : 1 = false;
+    bool nullp : 1 = false;
+    bool rref : 1 = false;
+    bool ntv : 1 = false;
     u8 vph = 0;
     u8 nt_ref = 0;
-    bool const_pointee = false;
-    bool atomic = false;
-    bool std_vector = false;
-    bool std_string = false;
-    bool nx = false;
-    bool fn_const = false;
-    bool fn_vol = false;
-    bool noproto = false;
+    bool const_pointee : 1 = false;
+    bool atomic : 1 = false;
+    bool std_vector : 1 = false;
+    bool std_string : 1 = false;
+    bool nx : 1 = false;
+    bool fn_const : 1 = false;
+    bool fn_vol : 1 = false;
+    bool noproto : 1 = false;
     u8 mref = 0;
-    bool vol = false;
-    bool pack = false;
+    bool vol : 1 = false;
+    bool pack : 1 = false;
     u8 chr = 0;
     u8 alt = 0;
     u8 cv = 0, pcv = 0;
     u16 bitw = 0;
     Type* base = nullptr;
-    Type* bf_of = nullptr;
     i64 count = 0;
     static constexpr i64 unknown_count = -1;
     static constexpr i64 ctad_count = -2;
@@ -65,8 +76,17 @@ struct Type {
         Expr* vla = nullptr;
         const struct DepNode* dep;
     };
-    struct Var* nt_obj = nullptr;
-    struct Func* nt_fn = nullptr;
+    // What few types have: more() makes it.
+    struct More {
+        Type* bf_of = nullptr;
+        struct Var* nt_obj = nullptr;
+        struct Func* nt_fn = nullptr;
+    };
+    OwnMore<More> more_;
+    [[nodiscard]] Type* bf_of() const { return more_.p ? more_.p->bf_of : nullptr; }
+    [[nodiscard]] Var* nt_obj() const { return more_.p ? more_.p->nt_obj : nullptr; }
+    [[nodiscard]] Func* nt_fn() const { return more_.p ? more_.p->nt_fn : nullptr; }
+    More& more() { return more_.p ? *more_.p : *(more_.p = node_arena().make<More>()); }
 
     bool is_integer() const { return kind >= TypeKind::Bool && kind <= TypeKind::ULong; }
     bool is_float() const { return kind == TypeKind::Double || kind == TypeKind::Float; }
@@ -416,18 +436,6 @@ String pretty_function(
 String gxx_display(const Type* t);
 void gxx_anon(String& s, const char* as = "{anonymous}");
 }
-
-// The part of a node that few nodes have. A copy of the node gets its own.
-template <class T>
-struct OwnMore {
-    T* p = nullptr;
-    OwnMore() = default;
-    OwnMore(const OwnMore& o) : p(o.p ? node_arena().make<T>(*o.p) : nullptr) {}
-    OwnMore& operator=(const OwnMore& o) {
-        p = o.p ? node_arena().make<T>(*o.p) : nullptr;
-        return *this;
-    }
-};
 
 struct Var {
     u32 name;

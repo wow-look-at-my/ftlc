@@ -1507,9 +1507,9 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
             if (Expr* u = user_operator(op_name(op), {l, r}, loc)) return u;
         return cast(vec_binary(op, cast(l, v), cast(r, v), loc), l->ty);
     }
-    if (l->ty->bf_of || r->ty->bf_of) [[unlikely]] {
-        if (l->ty->bf_of) l = cast(l, l->ty->bf_of);
-        if (r->ty->bf_of) r = cast(r, r->ty->bf_of);
+    if (l->ty->bf_of() || r->ty->bf_of()) [[unlikely]] {
+        if (l->ty->bf_of()) l = cast(l, l->ty->bf_of());
+        if (r->ty->bf_of()) r = cast(r, r->ty->bf_of());
     }
     if ((is_i128(l->ty) || is_i128(r->ty)) && !is_cplx(l->ty) && !is_cplx(r->ty)) {
         auto addr = [](const Type* t) { return t->is_ptr() || t->kind == TypeKind::Array; };
@@ -1740,7 +1740,7 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
 Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     if (view_on_) [[unlikely]]
         note_operator(op, l, r, loc);
-    auto builtin_scalar = [](const Type* t) { return (t->is_arith() || t->kind == TypeKind::Ptr) && !t->is_enum && !t->bf_of; };
+    auto builtin_scalar = [](const Type* t) { return (t->is_arith() || t->kind == TypeKind::Ptr) && !t->is_enum && !t->bf_of(); };
     if (!builtin_scalar(l->ty) || !builtin_scalar(r->ty))
         if (Expr* x = binary_class_operands(op, l, r, loc)) return x;
     if (op == ExprKind::LogAnd || op == ExprKind::LogOr) return bin(op, cmp_type(), condition(l), condition(r));

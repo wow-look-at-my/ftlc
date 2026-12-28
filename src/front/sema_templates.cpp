@@ -3202,9 +3202,9 @@ void Parser::type_key_to(Type* t, String& k) {
         case TypeKind::String: k += "string"; return;
         case TypeKind::Long:
             if (t->ntv) {
-                if (t->nt_obj || t->nt_fn) {
+                if (t->nt_obj() || t->nt_fn()) {
                     TArg a;
-                    a.obj = t->nt_obj, a.fn = t->nt_fn;
+                    a.obj = t->nt_obj(), a.fn = t->nt_fn();
                     targ_key_rare(a, k);
                     return;
                 }
@@ -3652,10 +3652,10 @@ Vec<TArg> Parser::parse_template_arg_list(TemplateDef* td_in, const Vec<Template
                             v.push_back({el, 0});
                             continue;
                         }
-                        v.push_back({nullptr, el->count, el->nt_obj});
+                        v.push_back({nullptr, el->count, el->nt_obj()});
                         v.back().vph = el->vph;
                         v.back().vty = el->base;
-                        v.back().fn = el->nt_fn;
+                        v.back().fn = el->nt_fn();
                         v.back().ref_param = el->nt_ref;
                     }
                 } else {
@@ -5173,7 +5173,8 @@ Type* Parser::instantiate_class(TemplateDef* td, Vec<TArg> args) {
                 v->count = a.value;
                 v->vph = a.vph;
                 v->base = a.vty;
-                v->nt_obj = a.obj, v->nt_fn = a.fn, v->nt_ref = a.ref_param;
+                if (a.obj || a.fn) v->more().nt_obj = a.obj, v->more().nt_fn = a.fn;
+                v->nt_ref = a.ref_param;
                 t->params.push_back(v);
             }
         }
@@ -7692,7 +7693,7 @@ bool Parser::type_constraint(TArg first) {
         && first.ty->count == Type::unknown_count) {
         for (Type* el : first.ty->params) {
             Vec<TArg> a = args;
-            a[0] = {el->ntv ? el->base ? el->base : el->nt_obj ? Types::unqual(el->nt_obj->ty) : int_type : el, 0};
+            a[0] = {el->ntv ? el->base ? el->base : el->nt_obj() ? Types::unqual(el->nt_obj()->ty) : int_type : el, 0};
             if (!eval_concept(cd, std::move(a))) return false;
         }
         return true;
@@ -11216,8 +11217,8 @@ void Parser::partial_body(TemplateDef* td, TemplateDef* ps, const Vec<TArg>& out
 }
 
 void Parser::declare_pack_elem(u32 sym, Type* el) {
-    if (el->nt_obj) declare(sym, EntryKind::Var, el->nt_obj, el->nt_ref, {});
-    else if (el->nt_fn) declare(sym, EntryKind::Func, el->nt_fn, in_runtime() ? 0 : el->nt_ref ? fn_nttp_ref : fn_nttp_ptr, {});
+    if (el->nt_obj()) declare(sym, EntryKind::Var, el->nt_obj(), el->nt_ref, {});
+    else if (el->nt_fn()) declare(sym, EntryKind::Func, el->nt_fn(), in_runtime() ? 0 : el->nt_ref ? fn_nttp_ref : fn_nttp_ptr, {});
     else if (el->ntv) declare(sym, EntryKind::EnumConst, vph_entry_p(el->vph, el->base), el->count, {});
     else if (el->kind == TypeKind::Void && el->tmpl) declare(sym, EntryKind::Template, el->tmpl, 0, {});
     else declare(sym, EntryKind::Type, el, 0, {});
@@ -11246,9 +11247,8 @@ Type* Parser::pack_elem(const TArg& a) {
     if (a.ty) return a.ty;
     if (a.tt) return tt_marker(a.tt);
     Type* t = ntv_type(a.value, a.vty, a.vph);
-    t->nt_obj = a.obj;
+    if (a.obj || a.fn) t->more().nt_obj = a.obj, t->more().nt_fn = a.fn;
     t->nt_ref = a.ref_param;
-    t->nt_fn = a.fn;
     return t;
 }
 
@@ -11495,9 +11495,9 @@ void Parser::pack_tokens(usize from, usize to, int i, Vec<Token>& out, const Pac
             Type* el = pack->params[i];
             t.sym = pack_elem_sym(t.sym, i);
             const Entry* x = lookup(t.sym);
-            bool ntv = el->ntv && !el->nt_obj && !el->nt_fn;
-            const void* p = el->nt_obj ? static_cast<const void*>(el->nt_obj)
-                : el->nt_fn            ? static_cast<const void*>(el->nt_fn)
+            bool ntv = el->ntv && !el->nt_obj() && !el->nt_fn();
+            const void* p = el->nt_obj() ? static_cast<const void*>(el->nt_obj())
+                : el->nt_fn()            ? static_cast<const void*>(el->nt_fn())
                 : ntv                  ? vph_entry_p(el->vph, el->base)
                 : el->kind == TypeKind::Void && el->tmpl ? static_cast<const void*>(el->tmpl) : el;
             if (!x || x->p != p || (ntv && (x->kind != EntryKind::EnumConst || x->value != el->count)))

@@ -3292,13 +3292,13 @@ Expr* Parser::minmax_call(StringView name, bool adl, SrcLoc loc) {
     bool fast = name[0] != 'm';
     if (!fast && a.size() == 2 && a[0]->kind != ExprKind::InitList && a[1]->kind != ExprKind::InitList) {
         if (!explicit_t) check_minmax_deduction(name, a, loc);
-        auto decl = [](const Expr* e) { return Types::unqual(e->ty->bf_of ? e->ty->bf_of : e->ty); };
+        auto decl = [](const Expr* e) { return Types::unqual(e->ty->bf_of() ? e->ty->bf_of() : e->ty); };
         fast = a[0]->ty->is_arith() && a[1]->ty->is_arith()
             && (explicit_t ? explicit_t->is_arith() : same_type(decl(a[0]), decl(a[1])));
         if (fast && !explicit_t) explicit_t = decl(a[0]);
     }
     if (!fast && !explicit_t && a[0]->kind == ExprKind::InitList && !a[0]->args().empty() && !in_template_code()) {
-        auto decl = [&](Expr* e) { return Types::unqual(e->ty->bf_of ? e->ty->bf_of : decayed_type(e)); };
+        auto decl = [&](Expr* e) { return Types::unqual(e->ty->bf_of() ? e->ty->bf_of() : decayed_type(e)); };
         Expr* first = a[0]->args()[0];
         for (Expr* x : a[0]->args())
             if (first->kind != ExprKind::InitList && x->kind != ExprKind::InitList && !same_type(decl(x), decl(first)))
@@ -3357,7 +3357,7 @@ Expr* Parser::finish_minmax(StringView name, Type* explicit_t, Vec<Expr*>& a, Sr
         Expr* list = a[0];
         if (list->args().empty()) fatal(loc, "empty initializer list");
         Type* t = explicit_t ? Types::unqual(explicit_t) : decayed_type(list->args()[0]);
-        auto decl = [&](Expr* e) { return Types::unqual(e->ty->bf_of ? e->ty->bf_of : decayed_type(e)); };
+        auto decl = [&](Expr* e) { return Types::unqual(e->ty->bf_of() ? e->ty->bf_of() : decayed_type(e)); };
         for (Expr* x : list->args())
             if (!explicit_t && !in_template_code() && !same_type(decl(x), decl(list->args()[0])))
                 fatal(x->loc, "no matching function for call to '{}': the list's elements are '{}' and '{}'",

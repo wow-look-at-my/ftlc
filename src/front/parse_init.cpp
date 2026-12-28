@@ -573,7 +573,7 @@ bool Parser::converts_to_number_only(Type* cls) {
 }
 
 [[gnu::noinline]] void Parser::check_minmax_deduction(StringView name, const Vec<Expr*>& a, SrcLoc loc) {
-    auto decl = [](const Expr* e) { return Types::unqual(e->ty->bf_of ? e->ty->bf_of : e->ty); };
+    auto decl = [](const Expr* e) { return Types::unqual(e->ty->bf_of() ? e->ty->bf_of() : e->ty); };
     Type* x = decl(a[0]);
     Type* y = decl(a[1]);
     if (x == y || same_type(x, y) || a[1]->kind == ExprKind::InitList || in_template_code()) return;
