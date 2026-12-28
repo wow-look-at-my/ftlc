@@ -893,7 +893,7 @@ bool Parser::member_var_template_def(TemplateDef* td) {
 }
 
 // Two units can define class, alias or variable templates of one name with different texts. Each unit then sees its own.
-bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, SrcLoc loc) {
+bool Parser::other_class_template(const Entry*& e, TemplateDef* td, bool fwd, SrcLoc loc) {
     auto same = [&](const TemplateDef* t) {
         if (!std::ranges::equal(t->params, td->params, [](const TParamDef& a, const TParamDef& b) {
                 return a.is_type == b.is_type && a.is_pack == b.is_pack && a.is_template == b.is_template;
@@ -928,28 +928,21 @@ bool Parser::other_class_template(const Entry* e, TemplateDef* td, bool fwd, Src
         return x.kind == EntryKind::Template && x.depth == 0 && !x.rt && !x.member && (t->is_class || t->is_var) && t->is_class == td->is_class
             && t->is_alias == td->is_alias && t->ns == td->ns;
     };
-    bool seen = e && other(*e);
-    const TemplateDef* old = seen ? static_cast<const TemplateDef*>(e->p) : nullptr;
-    if (!several_templates_.contains(td->name)) {
-        if (!old || old->pos >= tu_start_ || same(old)) return false;
-        several_templates_.insert(td->name);
-        for (Entry& x : table_[td->name]) {
-            if (!other(x) || x.view) continue;
-            usize at = static_cast<const TemplateDef*>(x.p)->pos;
-            u32 unit = u32(std::ranges::upper_bound(past_tu_starts_, at) - past_tu_starts_.begin()) - 1;
-            entry_views_.push_back({unit, read_of_line(toks_[at].loc().line)});
-            x.view = u32(entry_views_.size());
-        }
-    } else if (old && (old->pos >= tu_start_ || same(old))) {
-        return false;
-    }
-    TemplateDef* known = nullptr;
+    const TemplateDef* old = e && other(*e) ? static_cast<const TemplateDef*>(e->p) : nullptr;
+    if (old && (old->pos >= tu_start_ || same(old))) return false;
+    TemplateDef *known = nullptr, *twin = nullptr;
     for (const Entry& x : table_[td->name])
-        if (other(x) && x.p != td && same(static_cast<const TemplateDef*>(x.p))) known = static_cast<TemplateDef*>(x.p);
-    if (!known) td->class_fwd = fwd;
-    if (!known && old) note_split(old->pos, td->pos, td->name);
-    declare(td->name, EntryKind::Template, known ? known : td, 0, loc);
-    return true;
+        if (other(x) && x.p != td) (same(static_cast<const TemplateDef*>(x.p)) ? known : twin) = static_cast<TemplateDef*>(x.p);
+    if (!known) {
+        if (twin) note_split(twin->pos, td->pos, td->name);
+        td->class_fwd = fwd;
+        declare(td->name, EntryKind::Template, td, 0, loc);
+        return true;
+    }
+    // This unit declares the template of an earlier unit again.
+    declare(td->name, EntryKind::Template, known, 0, loc);
+    e = lookup_in(td->ns, td->name, false);
+    return false;
 }
 
 void Parser::define_forward_template(TemplateDef* old, Vec<TParamDef> params, usize pos) {
@@ -2522,9 +2515,8 @@ void Parser::template_decl(TemplateDef* pre) {
             old->pos = td->pos, old->var_init = td->var_init, old->params = td->params;
             return;
         }
-        if (view_filter_ && depth() == 0 && class_body_depth_ == 0 && !in_runtime()
-            && other_class_template(lookup_in(cur_ns_, td->name, false), td, false, loc))
-            return;
+        const Entry* prev = lookup_in(cur_ns_, td->name, false);
+        if (view_filter_ && depth() == 0 && class_body_depth_ == 0 && !in_runtime() && other_class_template(prev, td, false, loc)) return;
         if (!earlier_unit_template(td)) declare(td->name, EntryKind::Template, td, 0, loc);
         return;
     }

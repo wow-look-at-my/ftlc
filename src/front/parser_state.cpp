@@ -974,7 +974,7 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
     if (!stack.empty() && stack.back().depth == depth() && kind != EntryKind::Func
         && stack.back().kind != EntryKind::Func && !shadows_runtime && kind != EntryKind::Namespace
         && (depth() > 0 || stack.back().ns == cur_ns_)
-        && !entry_hides(stack.back()) && !hidden_ns
+        && !entry_hides(stack.back(), true) && !hidden_ns
         && !(
             (kind == EntryKind::Type || kind == EntryKind::Template || kind == EntryKind::EnumConst)
             && stack.back().kind == kind
