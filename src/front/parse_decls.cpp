@@ -1535,7 +1535,9 @@ Type* Parser::struct_spec() {
         && !is(Tok::Colon) && slot->is_struct() && slot->sd->complete && !slot->sd->tmpl && slot->sd->def_pos >= user_start_
         && slot->sd->def_unit != tu_count_ && pos_ >= tu_start_ && unit_redefines(key, slot->sd))
         slot = nullptr;
-    if (view_filter_ && slot && cxx() && !anon && depth() == 0 && class_body_depth_ == 0 && !in_runtime())
+    // `Ref<class X> f();` in a class body also declares X in the namespace.
+    bool elaborated = !nest && !fwd_decl && !is(Tok::LBrace) && !is(Tok::Colon);
+    if (view_filter_ && slot && cxx() && !anon && depth() == 0 && (class_body_depth_ == 0 || elaborated) && !in_runtime())
         tu_view_decls_[slot].push_back({static_cast<u32>(tu_count_), read_of_line(loc.line)});
     CVariant* c_type = nullptr;
     if (!cxx() && unit_c_std && (!anon || td_anon) && depth() == 0 && !in_runtime() && (!slot || slot->is_struct())) {
