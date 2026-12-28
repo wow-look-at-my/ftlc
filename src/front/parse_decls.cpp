@@ -5925,7 +5925,7 @@ void Parser::top_level() {
                     ty = declarator(ds, &name, &ps);
                     const Entry* te = name && !qual_class_ && ty->kind == TypeKind::Func ? lookup(name) : nullptr;
                     Vec<TemplateDef*> tds;
-                    if (Type* c = qual_class_; name && c && c->is_struct() && c->sd && !c->sd->tmpl && ty->kind == TypeKind::Func) {
+                    if (Type* c = qual_class_; name && c && c->is_struct() && c->sd && (partial_ || !c->sd->tmpl) && ty->kind == TypeKind::Func) {
                         lazy_named(c->sd, name);
                         for (TemplateDef* m : c->sd->member_templates)
                             if (m->name == name && !m->is_class) tds.push_back(m);
