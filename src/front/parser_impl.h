@@ -1310,7 +1310,23 @@ class Parser {
         const Func* f;
         const StructDef* target;
     };
-    using AccessClasses = SmallVec<StructDef*, 8>;
+    // The classes whose private names a place can use: 'own', and each class that names one of 'friends' as its friend.
+    // One name can have thousands of friend declarations, so nothing lists them.
+    struct AccessClasses {
+        SmallVec<StructDef*, 8> own;
+        SmallVec<Pair<u32, Type*>, 8> friends;
+        bool empty() const { return own.empty() && friends.empty(); }
+    };
+    template<class F>
+    bool any_access_class(const AccessClasses& cl, F&& pred) {
+        for (StructDef* d : cl.own)
+            if (pred(d)) return true;
+        for (auto& [name, cls] : cl.friends)
+            if (const Vec<StructDef*>* v = befrienders_.contains(name) ? &befrienders_[name] : nullptr)
+                for (usize i = 0; i < v->size(); ++i)
+                    if (StructDef* d = (*v)[i]; pred(d) && (!cls || friend_spec_ok(d, cls))) return true;
+        return false;
+    }
     // The last answer of access_classes: one function asks many times in a row.
     struct AccessClassesMemo {
         const void* key[7] = {};

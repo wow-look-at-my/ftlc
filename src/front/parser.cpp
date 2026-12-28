@@ -2071,6 +2071,8 @@ void Parser::unit_header_statics() {
     UnorderedMap<Var*, Var*> copies;
     for (auto& [sym, v] : header_statics_) {
         if (v->tls_dyn || !v->global || v->header_code_use) continue;
+        // The next unit can keep a variable that no unit used yet.
+        if (!v->referenced && !v->addr_taken) continue;
         auto& st = table_[sym];
         usize i = st.size();
         while (i > 0 && !(st[i - 1].depth == 0 && st[i - 1].p == v)) --i;

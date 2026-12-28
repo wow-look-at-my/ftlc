@@ -1498,15 +1498,11 @@ u8 Parser::hierarchy_access(StructDef* sd) {
 void Parser::access_classes(Func* ctx, AccessClasses& out) {
     ++access_asked_;
     auto add = [&](StructDef* d) {
-        if (!std::ranges::contains(out, d)) out.push_back(d);
+        if (!std::ranges::contains(out.own, d)) out.own.push_back(d);
     };
     auto befriended = [&](u32 name, Type* cls = nullptr) {
-        auto it = befrienders_.find(plain_name(name));
-        if (it == befrienders_.end()) return;
-        // One name can have thousands of friend declarations.
-        usize before = out.size();
-        for (StructDef* d : it->second)
-            if (!std::ranges::contains(out.begin(), out.begin() + before, d) && (!cls || friend_spec_ok(d, cls))) out.push_back(d);
+        u32 plain = plain_name(name);
+        if (befrienders_.contains(plain)) out.friends.push_back({plain, cls});
     };
     bool own = !default_arg_fn_;
     Type *cur = cur_class_, *body = body_class_, *fr = friend_class_;
@@ -1552,7 +1548,7 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
 }
 
 bool Parser::in_access_scope(const StructDef* x, const AccessClasses& cl) {
-    if (std::ranges::contains(cl, x)) return true;
+    if (any_access_class(cl, [&](const StructDef* d) { return d == x; })) return true;
     // A default member initializer has the access rights of its class.
     for (const Type* c = init_class_; c && c->is_struct() && c->sd; c = c->sd->outer)
         if (c->sd == x) return true;
@@ -1568,9 +1564,10 @@ bool Parser::accessible_in(StructDef* n, const AccessQuery& q, const StructDef* 
     u8 a = member_access(n, q);
     if (a == 0 || a == 4) return true;
     if (a <= 2 && in_access_scope(n, cl)) return true;
-    if (a == 1)
-        for (StructDef* p : cl)
-            if (p != n && derives_from(p, n) && (!nonstatic || !obj || obj == p || derives_from(obj, p))) return true;
+    if (a == 1 && any_access_class(cl, [&](StructDef* p) {
+            return p != n && derives_from(p, n) && (!nonstatic || !obj || obj == p || derives_from(obj, p));
+        }))
+        return true;
     if (own_access(n, q) != 4) return false;
     for (const BaseSpec& b : n->bases)
         if (b.ty->is_struct() && b.ty->sd && member_access(b.ty->sd, q) != 4
@@ -1586,8 +1583,10 @@ bool Parser::base_accessible(StructDef* n, const StructDef* b, const AccessClass
     u8 a = member_access(n, q);
     if (a == 0 || a == 4) return true;
     if (a <= 2 && in_access_scope(n, cl)) return true;
-    for (StructDef* p : cl)
-        if (a == 1 && p != n && derives_from(p, n) && (!obj || obj == p || derives_from(obj, p))) return true;
+    if (a == 1 && any_access_class(cl, [&](StructDef* p) {
+            return p != n && derives_from(p, n) && (!obj || obj == p || derives_from(obj, p));
+        }))
+        return true;
     for (const BaseSpec& s : n->bases)
         if (s.ty->is_struct() && s.ty->sd && s.ty->sd != b && derives_from(s.ty->sd, b)
             && base_accessible(n, s.ty->sd, cl, obj) && base_accessible(s.ty->sd, b, cl, obj))
