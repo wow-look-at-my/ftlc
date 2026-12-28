@@ -192,8 +192,30 @@ Type *string_type, *char_ptr_type, *nullptr_type;
 Type *char8_type, *char16_type, *char32_type, *wchar_type;
 Type *schar_type, *llong_type, *ullong_type, *ldouble_type, *float32_type, *float64_type, *float32x_type;
 
+namespace {
+struct SharedKey {
+    const Type* base;
+    i64 n;
+    bool operator==(const SharedKey&) const = default;
+};
+struct SharedHash {
+    usize operator()(const SharedKey& k) const {
+        return usize((reinterpret_cast<uptr>(k.base) >> 3 ^ u64(k.n) * 0x9E3779B97F4A7C15ull) * 0xD6E8FEB86659FD93ull >> 7);
+    }
+};
+struct SharedTypes {
+    UnorderedMap<SharedKey, Type*, SharedHash> arrays, refs;
+    UnorderedMap<u64, Vec<Type*>> packs;
+    Vec<Type*> spare;
+};
+Unique<SharedTypes> shared;
+}
+void share(bool on) { shared = on ? std::make_unique<SharedTypes>() : nullptr; }
+
 static Type* basic(TypeKind k, u32 size) {
-    Type* t = node_arena().make<Type>();
+    Type* t;
+    if (shared && !shared->spare.empty()) *(t = take_back(shared->spare)) = Type();
+    else t = node_arena().make<Type>();
     t->kind = k;
     t->size = size;
     t->align = size ? size : 1;
@@ -272,6 +294,27 @@ Type* ref(Type* base) {
     return t;
 }
 
+Type* settled(Type* r) {
+    if (!shared || r->kind != TypeKind::Ref) return r;
+    auto [it, fresh] = shared->refs.try_emplace({r->base, r->pcv | i64(r->rref) << 8 | i64(r->copy_in) << 9}, r);
+    if (!fresh && it->second != r) shared->spare.push_back(r);
+    return it->second;
+}
+
+Type* pack(Vec<Type*> elems) {
+    u64 h = 0;
+    for (const Type* e : elems) h = (h ^ reinterpret_cast<uptr>(e)) * 0x9E3779B97F4A7C15ull, h ^= h >> 29;
+    if (shared)
+        for (Type* t : shared->packs[h])
+            if (t->params == elems) return t;
+    Type* t = basic(TypeKind::TParam, 0);
+    t->pack = true;
+    t->count = Type::unknown_count;
+    t->params = std::move(elems);
+    if (shared) shared->packs[h].push_back(t);
+    return t;
+}
+
 Type* unqual_elems(Type* a) {
     return a->kind == TypeKind::Array ? array(unqual_elems(a->base), a->count) : unqual(a);
 }
@@ -289,6 +332,9 @@ Type* qual(Type* t, u8 cv) {
     if (t->kind == TypeKind::Array && !t->cv) {
         Type* b = qual(t->base, cv);
         if (b == t->base) return t;
+        if (shared)
+            if (auto it = shared->arrays.find({t->base, t->count}); it != shared->arrays.end() && it->second == t)
+                return array(b, t->count);
         Type* a = node_arena().make<Type>();
         *a = *t;
         a->ptr_cache = nullptr;
@@ -326,11 +372,17 @@ void sync_quals(Type* u) {
 }
 
 Type* array(Type* base, i64 count) {
+    Type** slot = nullptr;
+    if (shared && count > 0 && base->size) {
+        slot = &shared->arrays[{base, count}];
+        if (*slot && (*slot)->size == u32(base->size * count) && (*slot)->align == base->align) return *slot;
+    }
     Type* t = basic(TypeKind::Array, u32(base->size * (count < 0 ? 0 : count)));
     t->align = base->align;
     t->base = base;
     t->count = count;
     note_if_open(t);
+    if (slot) *slot = t;
     return t;
 }
 Type* complete_arrays() {

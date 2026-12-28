@@ -389,6 +389,11 @@ Type* complete_arrays();
 Type* ref(Type* base);
 Type* unqual_elems(Type* a);
 Type* array(Type* base, i64 count);
+// One object per meaning for the types that nothing changes later. The parse of a large program turns it on.
+void share(bool on);
+// Takes a reference that the caller just made and finished, and that nothing else holds. The result can be an older one.
+Type* settled(Type* ref);
+Type* pack(Vec<Type*> elems);
 inline Type* loop_compared_array(Type* t) {
     if (t->kind != TypeKind::Array || t->count <= 0 || !t->base->size || t->compare_unrolls_within(64)) return nullptr;
     i64 n = 1;

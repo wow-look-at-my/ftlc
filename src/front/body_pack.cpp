@@ -333,6 +333,7 @@ void free_body_arena(LivePages& live, bool all) {
 
 void begin_bodies(bool on) {
     body_packing = on, ast_at = &ast_arena;
+    Types::share(on);
     made_bodies.clear();
     packed_bodies.forget();
 }

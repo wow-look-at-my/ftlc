@@ -25,7 +25,7 @@ struct BodyKeep {
     Vec<const Expr*> exprs;
     Vec<const Stmt*> stmts;
 };
-// Before the first body. 'on' says that units follow.
+// Before the first body. 'on' says that units follow: bodies are then packed, and equal types are one object.
 void begin_bodies(bool on);
 // Packs the bodies that the unit made, and frees the pages of the body arena that nothing in 'keep' needs. All nodes of
 // the next unit go to that arena, except those of class definitions.

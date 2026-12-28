@@ -5266,6 +5266,7 @@ Type* Parser::instantiate_class_new(TemplateDef* td, Vec<TArg>& args, String& ke
         if (!vt->is_integer() || vt == int_type || vt->is_enum) vt = nullptr;
         for (i64 i = 0; i < args[1].value; ++i) elems.push_back(ntv_type(i, vt));
         Type* pk = make_pack(std::move(elems));
+        if (pk->params.empty()) pk = node_arena().make<Type>(*pk);
         pk->ntv = true;
         Type* seq = instantiate_class(static_cast<TemplateDef*>(e->p), {args[0], {pk, 0}});
         Type* st = node_arena().make<Type>();
@@ -11270,14 +11271,7 @@ Type* Parser::tparam_type(usize i, bool pack) {
     return t;
 }
 
-Type* Parser::make_pack(Vec<Type*> elems) {
-    Type* t = node_arena().make<Type>();
-    t->kind = TypeKind::TParam;
-    t->pack = true;
-    t->count = Type::unknown_count;
-    t->params = std::move(elems);
-    return t;
-}
+Type* Parser::make_pack(Vec<Type*> elems) { return Types::pack(std::move(elems)); }
 
 Type* Parser::find_pack(Type* t) {
     if (t && t->kind == TypeKind::Dep && !t->tmpl && t->count == pattern_pack_marker) return t->base;
@@ -11297,13 +11291,13 @@ Type* Parser::subst_pack(Type* t, Type* pack, Type* elem) {
                 if (b->rref && !t->rref) {
                     Type* r = ref(b->base);
                     r->pcv = b->pcv;
-                    return r;
+                    return Types::settled(r);
                 }
                 return b;
             }
             Type* r = ref(Types::qual(b, t->pcv));
             r->rref = t->rref;
-            return r;
+            return Types::settled(r);
         }
         case TypeKind::Ptr: return ptr(Types::qual(subst_pack(t->base, pack, elem), t->pcv));
         case TypeKind::Array: return array(subst_pack(t->base, pack, elem), t->count);

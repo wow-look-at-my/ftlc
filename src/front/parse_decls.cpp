@@ -3608,7 +3608,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
             if (base->kind == TypeKind::Ref && cxx()) return collapse_ref(base, is_r_ref);
             Type* r = ref_cv(base, referent_cv);
             r->rref = is_r_ref;
-            return r;
+            return Types::settled(r);
         }
     }
     usize ends_at = pos_;
@@ -4192,6 +4192,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                         bool rv = et->rref;
                         et = ref(et->base);
                         et->pcv = referent_cv, et->rref = rv;
+                        et = Types::settled(et);
                     }
                     pack_elem_param(et, pname, i, pcv);
                 }
@@ -4213,6 +4214,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
             incomplete_param_decls_ += pt->sd && !pt->sd->complete;
                 pt = ref(pt);
                 pt->copy_in = true;
+                pt = Types::settled(pt);
             }
             u32 dflt = 0;
             Vec<Var*>* dflt_names = nullptr;
@@ -4353,7 +4355,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
             ret = ref(base->base);
             ret->pcv = base->pcv;
         }
-        if (ret != base) ret->rref = is_r_ref;
+        if (ret != base) ret->rref = is_r_ref, ret = Types::settled(ret);
         if (cxx() && !is_ref && (cv & (Var::obj_const | Var::obj_vol)) && ret->is_struct() && !ret->cv && !in_runtime()
             && !in_pattern_)
             ret = Types::qual(ret, u8((cv & Var::obj_const ? Type::cv_const : 0) | (cv & Var::obj_vol ? Type::cv_volatile : 0)));
@@ -4481,7 +4483,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
     if (base->kind == TypeKind::Ref && cxx()) return collapse_ref(base, is_r_ref);
     Type* r = ref_cv(base, referent_cv);
     r->rref = is_r_ref;
-    return r;
+    return Types::settled(r);
 }
 
 Type* Parser::scope_instance(TemplateDef* td) {
@@ -4498,11 +4500,11 @@ Type* Parser::collapse_ref(Type* base, bool rref) {
         if (!base->rref || rref) return base;
         Type* r = ref(base->base);
         r->pcv = base->pcv;
-        return r;
+        return Types::settled(r);
     }
     Type* r = ref(base);
     r->rref = rref;
-    return r;
+    return Types::settled(r);
 }
 
 void Parser::using_directive() {
