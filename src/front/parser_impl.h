@@ -2177,6 +2177,8 @@ class Parser {
     void drop_synthetic(usize start, usize n);
     Pair<usize, usize> synth_{SIZE_MAX, 0};
     usize user_tok_pos() const { return pos_ < synth_.first ? pos_ : pattern_pos(); }
+    // The place in the units that decides which names are visible: the copy of a pack expansion stands for its pattern.
+    usize view_pos() const { return pos_ < synth_.first ? pos_ : synth_.second; }
     usize pattern_pos() const;
     Expr* parse_synthetic(Vec<Token>& tk, bool comma_expr);
     bool expand_pack(Vec<Expr*>& out);
@@ -2985,6 +2987,7 @@ class Parser {
         if (it == unit_hidden_vars_.end()) return nullptr;
         Var* v = it->second;
         unit_hidden_vars_.erase(it);
+        if (v->viewed) var_views_[v].push_back({u32(tu_count_), 0});
         return v;
     }
     struct HdrExtern {
@@ -3257,6 +3260,11 @@ class Parser {
     mutable usize read_pos_unit_ = 0;
     bool fns_unseen(const Func* chain) const;
     bool fn_unseen(const Func* f) const;
+    // The declarations of a variable at namespace scope: the unit and the read of each.
+    UnorderedMap<const Var*, Vec<Pair<u32, u32>>> var_views_;
+    void note_var_view(Var* v, SrcLoc loc);
+    bool var_unseen(const Var* v) const;
+    void show_linked_var(u32 name, SrcLoc loc);
     // The friend declaration that declare_func handles is in this class.
     Type* friend_in_ = nullptr;
     UnorderedMap<const Func*, Vec<Pair<u32, u32>>> friend_names_;
@@ -3271,6 +3279,7 @@ class Parser {
     bool entry_hides(const Entry& x, bool fns = false) const {
         return view_filter_ && !x.rt
             && ((x.kind == EntryKind::Type && view_hides(x.p, false, true)) || (x.view && entry_view_hides(x.view))
+                || (x.depth == 0 && x.kind == EntryKind::Var && !x.member && var_unseen(static_cast<const Var*>(x.p)))
                 || (fns && x.depth == 0 && x.kind == EntryKind::Func && fns_unseen(static_cast<const Func*>(x.p)))
                 || (fns && x.depth == 0 && x.kind == EntryKind::Template && tmpls_unseen(static_cast<const TemplateDef*>(x.p))));
     }

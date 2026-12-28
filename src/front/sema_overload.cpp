@@ -2400,7 +2400,7 @@ Func* Parser::pick_overload(const Vec<Func*>& cands, Vec<Expr*>& args, SrcLoc lo
                     if (!fn_hidden(f)) seen.push_back(f);
                 if (seen.size() == cands.size()) break;
                 if (!seen.empty()) return pick_overload(seen, args, loc, what, name, obj_first, copy_init);
-                if (pos_ >= tu_start_) break;
+                if (view_pos() >= tu_start_) break;
             }
         }
         if (!asm_same_func_.empty() && any_of(cands, [](Func* f) { return f->extern_c; })) {
@@ -4999,6 +4999,11 @@ bool Parser::converts_memoized(TemplateDef* td, usize i, Expr* a, Type* p) {
     fresh_memos(td);
     Type* t = unref(a->ty);
     Type* up = unref(p);
+    // A conversion to a base class needs the complete instance.
+    if (t->is_struct() && t->sd && t->sd->lazy && up->is_class() && up->sd != t->sd && none_of(t->sd->bindings, [](const auto& b) {
+            return b.second.ty && b.second.ty->is_class() && !b.second.ty->sd->complete && !b.second.ty->sd->lazy;
+        }))
+        complete_lazy(t);
     auto unstable = [](Type* c) { return !c->sd || c->sd->lazy || !c->sd->complete; };
     if (conv_ctor_depth_ || td->converts_memo.size() >= 64 || a->kind == ExprKind::InitList
         || a->kind == ExprKind::FuncRef || a->kind == ExprKind::Str || a->kind == ExprKind::Desig

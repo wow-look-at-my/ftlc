@@ -7275,6 +7275,15 @@ void Parser::global_var(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         if (u32 r = parse_setup.line_reads ? read_of_line(loc.line) : 0) extern_reads_[u64{cur_ns_} << 32 | name].push_back(r);
     LexResult::AttrRec attrs = in_runtime() ? LexResult::AttrRec{} : attrs_in(ds.from, pos_);
     Override attrs_of(var_attrs_, &attrs);
+    show_linked_var(name, loc);
+    struct ViewNote {
+        Parser* p;
+        u32 name;
+        SrcLoc loc;
+        ~ViewNote() {
+            if (Var* g = p->global_named(name)) p->note_var_view(g, loc);
+        }
+    } view_note{this, name, loc};
     if (ds.is_constinit && !ds.const_kw) ds.is_constexpr = false;
     if (cxx() && !ds.is_extern && ty->is_struct() && !ty->sd->complete && !ty->sd->lazy)
         diag_kind(DiagKind::IncompleteType, {{DiagEntity::Type, ty}}),

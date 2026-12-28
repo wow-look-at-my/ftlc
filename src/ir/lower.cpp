@@ -561,8 +561,11 @@ class Lowerer {
                 for (const Func* f : it->second)
                     if (f->ref_qual == g->ref_qual && Types::signature(f) == Types::signature(g)
                         && std::ranges::equal(f->ty->params, g->ty->params, [](Type* a, Type* b) {
+                               if (a->kind == TypeKind::Ref && b->kind == TypeKind::Ref) a = Types::unqual(a->base), b = Types::unqual(b->base);
                                return a == b || (!a->is_enum && !b->is_enum && Types::display(a) == Types::display(b));
-                           }))
+                           })
+                        && (!f->cls || !f->cls->sd->outer || !g->cls || !g->cls->sd->outer
+                            || Types::display(f->cls->sd->outer) == Types::display(g->cls->sd->outer)))
                         show(g, Types::signature(g), g->loc, f->loc);
         for (auto [v, user] : vars)
             if (auto it = globals.find(v->name); it != globals.end()) show(v, String(interner().name(v->name)), v->loc, it->second->loc);

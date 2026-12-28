@@ -1493,7 +1493,7 @@ bool Parser::reads_have(const Vec<u32>& reads, u32 read) const {
 
 // True when the unit of the current token includes this shared read only after that token.
 bool Parser::read_later(u32 read) const {
-    if (!read || pos_ < tu_start_ || !parse_setup.read_at || tu_count_ >= parse_setup.read_at->size()) return false;
+    if (!read || view_pos() < tu_start_ || !parse_setup.read_at || tu_count_ >= parse_setup.read_at->size()) return false;
     if (read_pos_unit_ != tu_count_ + 1) {
         read_pos_unit_ = tu_count_ + 1;
         read_pos_.clear();
@@ -1520,13 +1520,14 @@ bool Parser::read_later(u32 read) const {
         std::ranges::sort(read_pos_, {}, &Pair<u32, usize>::first);
     }
     auto it = std::ranges::lower_bound(read_pos_, read, {}, &Pair<u32, usize>::first);
-    return it != read_pos_.end() && it->first == read && pos_ < it->second;
+    return it != read_pos_.end() && it->first == read && view_pos() < it->second;
 }
 // The unit whose names the current token sees. An instance of a shared template sees the names of the unit that needs it.
 usize Parser::unit_at_pos() const {
-    if (pos_ >= tu_start_ || pos_ < user_start_ || !parse_setup.exact_reads || tu_count_ >= parse_setup.exact_reads->size()) return tu_count_;
-    if (u32 r = view_home_ ? 0 : read_of_line(toks_[pos_].loc().line); r && reads_have((*parse_setup.unit_reads)[tu_count_], r)) return tu_count_;
-    return usize(std::ranges::upper_bound(past_tu_starts_, pos_) - past_tu_starts_.begin()) - 1;
+    usize at = view_pos();
+    if (at >= tu_start_ || at < user_start_ || !parse_setup.exact_reads || tu_count_ >= parse_setup.exact_reads->size()) return tu_count_;
+    if (u32 r = view_home_ ? 0 : read_of_line(toks_[at].loc().line); r && reads_have((*parse_setup.unit_reads)[tu_count_], r)) return tu_count_;
+    return usize(std::ranges::upper_bound(past_tu_starts_, at) - past_tu_starts_.begin()) - 1;
 }
 bool Parser::includes_header(StringView h) const {
     const Vec<Vec<String>>* units = in_runtime() ? nullptr : parse_setup.unit_includes;
@@ -1555,6 +1556,30 @@ bool Parser::fn_unseen(const Func* f) const {
     if (f->view_kept ? !unseen_exact(f) : decl_seen(f->unit, f->loc.line)) return f->seen_unit = u32(at + 1), false;
     return true;
 }
+void Parser::note_var_view(Var* v, SrcLoc loc) {
+    if (!view_filter_ || !cxx() || in_runtime() || user_extern_c_ || v->header_static) return;
+    Pair<u32, u32> at{u32(tu_count_), read_of_line(loc.line)};
+    Vec<Pair<u32, u32>>& all = var_views_[v];
+    if (all.empty() || all.back() != at) all.push_back(at);
+    v->viewed = true;
+}
+bool Parser::var_unseen(const Var* v) const {
+    if ((!v->viewed && !v->header_static) || !cxx() || in_runtime()) return false;
+    if (v->header_static) return !decl_seen(v->unit, v->loc.line);
+    usize at = unit_at_pos();
+    if (!parse_setup.exact_reads || at >= parse_setup.exact_reads->size()) return false;
+    const Vec<u32>& reads = (*parse_setup.exact_reads)[at];
+    return none_of(var_views_.find(v)->second, [&](Pair<u32, u32> e) { return e.first == at || (e.second && reads_have(reads, e.second)); });
+}
+// A declaration with external linkage names the variable of the earlier units.
+void Parser::show_linked_var(u32 name, SrcLoc loc) {
+    if (!view_filter_ || !cxx() || in_runtime() || decl_internal_ || name >= table_.size()) return;
+    for (const Entry& x : table_[name])
+        if (x.kind == EntryKind::Var && x.depth == 0 && !x.rt && !x.member && x.ns == cur_ns_ && !static_cast<Var*>(x.p)->header_static
+            && var_unseen(static_cast<Var*>(x.p)))
+            note_var_view(static_cast<Var*>(x.p), loc), forget_lookup(name);
+}
+
 // True when the current unit reads no declaration of any function in the chain.
 bool Parser::fns_unseen(const Func* f) const {
     if (!cxx() || in_runtime()) return false;
@@ -1575,7 +1600,7 @@ bool Parser::unseen_exact(const void* p) const {
 bool Parser::ns_view_hides(u64 id) const {
     if (id < ns_view_seen_.size() && ns_view_seen_[id] == tu_count_ + 1) return false;
     if (view_hides(ns_view_key(id))) return true;
-    if (pos_ >= tu_start_ && !in_instance()) {
+    if (view_pos() >= tu_start_ && !in_instance()) {
         if (id >= ns_view_seen_.size()) ns_view_seen_.resize(nss_.size());
         ns_view_seen_[id] = u32(tu_count_ + 1);
     }
@@ -1585,7 +1610,7 @@ bool Parser::fn_view_hides(Func* f) {
     if (f->view_exact) [[unlikely]]
         return in_runtime() ? false : unseen_exact(f);
     if (in_runtime()) return false;
-    if (pos_ < tu_start_ || in_instance()) {
+    if (view_pos() < tu_start_ || in_instance()) {
         // The text can be older than the use: neither the unit of the text nor the present one may see the function.
         const Vec<Vec<u32>>& all = *parse_setup.unit_reads;
         usize text = unit_at_pos();
@@ -1610,8 +1635,8 @@ bool Parser::class_unseen(const void* p) const {
 }
 bool Parser::view_hides(const void* p, bool enums, bool class_name) const {
     if (in_runtime() || !cxx()) return false;
-    if (class_name && (pos_ < tu_start_ || in_instance())) return class_unseen(p);
-    if (pos_ < tu_start_ || in_instance()
+    if (class_name && (view_pos() < tu_start_ || in_instance())) return class_unseen(p);
+    if (view_pos() < tu_start_ || in_instance()
         || tu_count_ >= parse_setup.unit_reads->size())
         return false;
     const auto& views = enums ? tu_view_enums_ : tu_view_decls_;

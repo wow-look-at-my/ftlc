@@ -455,6 +455,7 @@ struct Var {
     u32 unit = 0;
     bool spec_def = false;
     bool unused_cand = false;
+    bool viewed = false;
     SrcLoc loc;
     Type* ty;
     struct Func* cleanup = nullptr;
