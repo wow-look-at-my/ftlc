@@ -1665,12 +1665,13 @@ bool Parser::unseen_exact(const void* p) const {
 }
 
 bool Parser::ns_view_hides(u64 id) const {
+    if (in_runtime() || !cxx()) return false;
+    // The text of a template finds the namespaces of its own unit, also when another unit asks for the instance.
+    if (view_pos() < tu_start_ || in_instance()) return parse_setup.exact_reads && unseen_exact(ns_view_key(id));
     if (id < ns_view_seen_.size() && ns_view_seen_[id] == tu_count_ + 1) return false;
     if (view_hides(ns_view_key(id))) return true;
-    if (view_pos() >= tu_start_ && !in_instance()) {
-        if (id >= ns_view_seen_.size()) ns_view_seen_.resize(nss_.size());
-        ns_view_seen_[id] = u32(tu_count_ + 1);
-    }
+    if (id >= ns_view_seen_.size()) ns_view_seen_.resize(nss_.size());
+    ns_view_seen_[id] = u32(tu_count_ + 1);
     return false;
 }
 // The functions of the chain that the unit sees; empty when it sees all of them or none.

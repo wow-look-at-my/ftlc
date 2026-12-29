@@ -701,7 +701,9 @@ void Parser::ns_prefix_to(u32 n, String& s) const {
     s += p;
 }
 
-const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const Entry* skip) const {
+const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const Entry* skip, bool hidden_too) const {
+    const bool twins = ns_has_twin(sym);
+    bool hidden = false;
     const Entry* best = nullptr;
     int best_rank = 1 << 30;
     for (usize i = st.size(); i-- > 0;) {
@@ -715,6 +717,10 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const
         if (entry_hides(x, true)) [[unlikely]]
             continue;
         if (&x == skip) continue;
+        if (!hidden_too && twins && x.kind == EntryKind::Namespace && !x.rt && ns_view_hides(u64(x.value))) [[unlikely]] {
+            hidden = true;
+            continue;
+        }
         int r = x.rt && !ns_effective(x.ns) ? lib_rank(sym) : ns_rank(x.ns);
         if (!x.rt && in_runtime() && r >= 0) r += 1 << 20;
         bool over_member = best && best->member && !x.member && !x.rt;
@@ -727,9 +733,7 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const
             best_rank = r;
         }
     }
-    if (!skip && ns_has_twin(sym) && best && best->kind == EntryKind::Namespace
-        && !best->rt && ns_view_hides(u64(best->value)))
-        if (const Entry* other = lookup_ns(st, sym, nullptr, best)) return other;
+    if (!best && hidden) return lookup_ns(st, sym, nullptr, skip, true);
     return best;
 }
 

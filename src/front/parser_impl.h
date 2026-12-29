@@ -4215,7 +4215,7 @@ class Parser {
     u32 depth() const { return u32(scopes_.size() - 1); }
     void push_scope() { scopes_.emplace_back(); }
     void push_floor_scope() { push_scope(), floor_ = depth(); }
-    const Entry* lookup_ns(const Vec<Entry>& st, u32 sym, bool* local = nullptr, const Entry* skip = nullptr) const;
+    const Entry* lookup_ns(const Vec<Entry>& st, u32 sym, bool* local = nullptr, const Entry* skip = nullptr, bool hidden_too = false) const;
     int lib_rank(u32 sym) const;
     struct BlockTag {
         u32 depth, key;
