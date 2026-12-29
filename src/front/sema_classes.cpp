@@ -6260,7 +6260,7 @@ Expr* Parser::raw_storage(Expr*& obj, SrcLoc loc) {
 }
 
 Expr* Parser::zero_owning(Type* cls, Expr* obj, SrcLoc loc, bool only_parts) {
-    if (!only_parts && cls->sd->vbases.empty() && !cls->zero_parts()) {
+    if (cls->is_owning() || (!only_parts && cls->sd->vbases.empty() && !cls->zero_parts())) {
         if (cls->size > 512)
             return rt_call("memset", {un(ExprKind::Cast, ptr(void_type), addr_of(obj)), int_lit(0, int_type, loc),
                                       int_lit(cls->size, ulong_type, loc)}, loc);

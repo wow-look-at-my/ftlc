@@ -8398,6 +8398,8 @@ Expr* Parser::aggregate_init(Expr* obj, Expr* list) {
     }
     if (simple) return bin(ExprKind::Assign, ty, obj, check_init(ty, list));
     SrcLoc loc = list->loc;
+    // The clear also sets the members that the list does not name.
+    Override whole(keep_storage_, false);
     Expr* seq = raw_storage(obj, loc);
     usize i = 0;
     usize elems_mark = live_.size();
