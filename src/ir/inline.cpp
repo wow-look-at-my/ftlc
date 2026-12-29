@@ -1803,6 +1803,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         float_leaf[k] = !calls && fops >= 4 && !has_cycle(*f);
     };
     std::atomic<bool> late_calls{false};
+    // The slots that a body takes in its pages, and those that one more copy of it adds to a caller.
+    Vec<u32> slots_of(by_section ? n + 1 : 0, 0), copy_of(slots_of.size(), 0);
     auto finish_function = [&](Function* f, bool leaf_flags = true) {
         number_blocks(*f);
         usize k = id(f);
@@ -1832,6 +1834,14 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (!vector_only && size_of[k] > inline_limit && size_of[k] <= loop_hinted_limit)
             loop_bounds[k] = loop_bound_params(*f);
         if (leaf_flags && !vector_only) compute_float_leaf(f);
+        if (by_section) {
+            usize insts = 0, args = 0;
+            for (const Block* b : f->blocks) insts += b->insts.size();
+            if (!f->blocks.empty())
+                for (const Inst* i : f->blocks[0]->insts) args += i->op == Op::Arg;
+            slots_of[k] = u32(insts + f->blocks.size() * BodyPage::block_slots);
+            copy_of[k] = u32(insts - args) + (f->blocks.size() > 1 ? u32(f->blocks.size() + 1) * BodyPage::block_slots : 0);
+        }
         if (size_of[k] <= cold_inline_cost) {
             leaf[k] = 1;
             for (const Inst* i : insts_of(*f)) leaf[k] &= i->op != Op::Call;
@@ -1854,27 +1864,26 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (Function* g : calls.of(all[k])) callee_ids[k].push_back(u32(id(g)));
     for (const Vec<u32>& c : callee_ids)
         for (u32 g : c) ++call_sites[g];
-    // The copies in a large program share one budget, and the smallest callees come first. The limit changes only between
+    // The copies in a large program share one budget of page slots, and the smallest callees come first. The estimate of the
+    // machine code is no measure here: it leaves out much that takes memory. The limit changes only between
     // sections, from the sizes of all functions: it does not depend on the threads.
     u32 copy_limit = ~u32{0};
     Vec<u32> sites_left = by_section ? call_sites : Vec<u32>();
     const bool budget = by_section && m.funcs.size() > copy_budget_program;
-    i64 code_now = 0, code_max = 0;
-    // A function that no caller can copy has this size.
-    constexpr u32 no_size = 1 << 20;
-    auto code_of = [&](const usize k) { return size_of[k] < no_size ? i64(size_of[k]) : 0; };
+    constexpr u32 free_copy = 4;
+    i64 slots_now = 0, slots_max = 0;
     if (by_section) {
-        for (usize k = 0; k < n; ++k) code_now += code_of(k);
-        code_max = code_now + code_now * FTLC_COPY_BUDGET / 100;
+        for (usize k = 0; k < n; ++k) slots_now += slots_of[k];
+        slots_max = slots_now + slots_now * FTLC_COPY_BUDGET / 100;
     }
     auto set_copy_limit = [&](usize first, usize last) {
         if (!budget) return;
         Vec<i64> cost(single_site_loop_limit + 1, 0);
         for (usize k = 0; k < n; ++k)
-            if (u32 z = size_of[k]; sites_left[k] > 1 && z > always_inline_cost && z < cost.size() && !always[k])
-                cost[z] += i64(sites_left[k]) * (z - always_inline_cost);
-        copy_limit = always_inline_cost;
-        for (i64 room = code_max - code_now; copy_limit + 1 < cost.size() && (room -= cost[copy_limit + 1]) >= 0;) ++copy_limit;
+            if (u32 z = size_of[k]; sites_left[k] > 1 && z > free_copy && z < cost.size() && !always[k])
+                cost[z] += i64(sites_left[k]) * copy_of[k];
+        copy_limit = free_copy;
+        for (i64 room = slots_max - slots_now; copy_limit + 1 < cost.size() && (room -= cost[copy_limit + 1]) >= 0;) ++copy_limit;
         for (usize s = first; s < last; ++s)
             for (const Function* f : sccs[s])
                 for (u32 g : callee_ids[id(f)]) --sites_left[g];
@@ -1882,7 +1891,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     auto section_size = [&](usize first, usize last) {
         i64 size = 0;
         for (usize s = first; s < last; ++s)
-            for (const Function* f : sccs[s]) size += code_of(id(f));
+            for (const Function* f : sccs[s]) size += slots_of[id(f)];
         return size;
     };
     // For the log: the live functions of a section, their instructions and blocks, and the room of their pages.
@@ -2493,7 +2502,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 if (ok && by_section && !g->always_inline && !ai_chain && !vector && !intrinsic[gi] && gs > cold_inline_cost
                     && live_sites(g) != 1 && !hot(c) && !in_loop.contains(c) && !in_loop_by_order(c))
                     ok = false;
-                if (ok && !ai_chain && !intrinsic[gi] && gs > call_cost(c, g) && over_budget(g, gs, live_sites(g))) ok = false;
+                if (ok && !ai_chain && !intrinsic[gi] && over_budget(g, gs, live_sites(g))) ok = false;
                 if (!ok) continue;
                 if (!f->is_runtime && (g->attrs & FnAttr::Const) && g->is_runtime && !vector_only) {
                     c->late = true, late_calls.store(true, std::memory_order_relaxed), f->late_size += gs;
@@ -2731,7 +2740,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (const Function* g : std::exchange(callees[k], {})) refer(g, f, -1, &gone);
         }
         sort(dead), dead.erase(std::unique(dead.begin(), dead.end()), dead.end());
-        for (const Function* f : dead) code_now -= code_of(id(f));
+        for (const Function* f : dead) slots_now -= slots_of[id(f)];
         for_each_function(m, dead, [](Function& f) { release_body(f); });
     };
     for (usize part = 0, first = 0; part < section_end.size(); first = section_end[part++]) {
@@ -2772,15 +2781,15 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             }
         }
         if (!by_section) continue;
-        code_now += section_size(first, section_end[part]) - size_before;
+        slots_now += section_size(first, section_end[part]) - size_before;
         release_dead(first, section_end[part]), end_section();
         if (Cold::reports()) {
             const Function* big = nullptr;
             for (usize s = first; s < section_end[part]; ++s)
                 for (const Function* f : sccs[s])
-                    if ((!big || code_of(id(f)) > code_of(id(big))) && !f->blocks.empty()) big = f;
-            std::fprintf(stderr, "SECTION %zu of %zu: copies up to %u, code %lld of %lld; largest function %u: %s\n", part + 1, section_end.size(),
-                         copy_limit, (long long)code_now, (long long)code_max, big ? u32(code_of(id(big))) : 0, big ? String(big->name).c_str() : "");
+                    if ((!big || slots_of[id(f)] > slots_of[id(big)]) && !f->blocks.empty()) big = f;
+            std::fprintf(stderr, "SECTION %zu of %zu: copies up to %u, slots %lld of %lld; largest function %u: %s\n", part + 1, section_end.size(),
+                         copy_limit, (long long)slots_now, (long long)slots_max, big ? slots_of[id(big)] : 0, big ? String(big->name).c_str() : "");
             const Census now = census(first, section_end[part]);
             std::fprintf(stderr, "SECTION functions %zu to %zu, instructions %zu to %zu, blocks %zu to %zu, pages %zu to %zu MB, lists %zu to %zu MB\n", old.funcs, now.funcs,
                          old.insts, now.insts, old.blocks, now.blocks, old.room >> 20, now.room >> 20, old.lists >> 20, now.lists >> 20);
