@@ -3820,6 +3820,15 @@ static void append_chain(Vec<Func*>& cands, Func* f, auto keep) {
         if (keep(f) && !listed.contains(f)) cands.push_back(f);
 }
 
+// The same for the functions of a list.
+static void append_listed(Vec<Func*>& cands, const Vec<Func*>& list, auto keep) {
+    usize before = cands.size();
+    UnorderedSet<Func*> listed;
+    if (before > 8 && list.size() > 4) listed.insert(cands.begin(), cands.end());
+    for (Func* f : list)
+        if (keep(f) && !(listed.empty() ? contains(cands.begin(), cands.begin() + before, f) : listed.contains(f))) cands.push_back(f);
+}
+
 static bool user_in(const Entry& o) {
     if (o.kind != EntryKind::Template) return false;
     for (const Func* f = static_cast<const TemplateDef*>(o.p)->plain; f; f = f->next_overload)
@@ -3871,10 +3880,16 @@ void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* 
                 : e->kind == EntryKind::Template ? static_cast<TemplateDef*>(e->p)->runtime
                                                  : false)) {
             Func* f = e->kind == EntryKind::Func ? static_cast<Func*>(e->p) : static_cast<TemplateDef*>(e->p)->plain;
-            append_chain(cands, f, [&](const Func* f) {
+            auto takes = [&](const Func* f) {
                 return (!f->runtime && own(f->ns))
                     || (hidden_class(f) && contains(work, hidden_class(f)->sd, &Type::sd));
-            });
+            };
+            if (n_keys && f)
+                if (const FitList& l = fitting(f, keys, n_keys); l.all > most_unfit) {
+                    append_listed(cands, l.fits, takes);
+                    continue;
+                }
+            append_chain(cands, f, takes);
             continue;
         }
         if (e->kind == EntryKind::Func && !explicit_args) {
@@ -4730,9 +4745,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
             }
         }
         if (!n_keys || verify_memos()) return append_chain(cands, f, fits);
-        usize before = cands.size();
-        for (Func* g : fitting(f, keys, n_keys).fits)
-            if (!contains(cands.begin(), cands.begin() + before, g)) cands.push_back(g);
+        append_listed(cands, fitting(f, keys, n_keys).fits, [](const Func*) { return true; });
     };
     auto add_entry = [&](const Entry* x) {
         if (x && x->kind == EntryKind::Func) {
