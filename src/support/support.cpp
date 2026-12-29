@@ -39,8 +39,11 @@ NodeSpan* NodeArena::add_span(usize item, u32 last_size, void (*destroy)(NodeSpa
     s->next = node_spans, node_spans = s;
     return s;
 }
+// The bodies move from one kind to the other: then the store can give the whole pool of the old kind back.
+static std::atomic<Cold::Kind> page_kind{Cold::Kind::Bodies};
 Vec<void*> take_page_chunks() {
     Guard lock(node_chunks_mu);
+    page_kind = page_kind == Cold::Kind::Bodies ? Cold::Kind::Bodies2 : Cold::Kind::Bodies;
     return std::exchange(page_chunks, {});
 }
 void release_nodes(bool owned) {
@@ -75,7 +78,8 @@ void pack_plain_arenas() {
 }
 void* Arena::new_chunk() {
     void* m = new_arena_chunk();
-    if (use_ != Plain) Cold::add(m, use_ == Nodes ? Cold::Kind::Nodes : Cold::Kind::Ir);
+    if (use_ != Plain)
+        Cold::add(m, use_ == Nodes ? Cold::Kind::Nodes : use_ == Pages ? page_kind.load() : Cold::Kind::Ir);
     else plain_chunk(m);
     if (use_ == Nodes || use_ == Pages) {
         Guard lock(node_chunks_mu);

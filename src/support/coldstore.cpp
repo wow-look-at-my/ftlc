@@ -743,7 +743,7 @@ void report(const char* when) {
             for (usize b = 0; b < chunk_blocks; ++b)
                 if (c.state[b] == Stored) ++stored[usize(c.kind)], packed[usize(c.kind)] += Pool::cells(c.size[b]) * sizeof(Cell);
                 else ++open[usize(c.kind)];
-    static const char* names[] = {"nodes", "tree", "tokens", "text", "names", "heap", "ir"};
+    static const char* names[] = {"nodes", "tree", "tokens", "text", "names", "heap", "ir", "body", "body2"};
     for (usize k = 0; k < kinds; ++k) known += (open[k] >> 4) + (s.pools[k].mapped >> 20);
     std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
     for (usize k = 0; k < kinds; ++k)

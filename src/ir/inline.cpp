@@ -2439,6 +2439,10 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     && !intrinsic[gi]
                     && gs > cold_inline_cost && !(live_sites(g) == 1 && !recursive[gi]))
                     ok = false;
+                // Most code of a very large program runs rarely: there a copy costs more than the call.
+                if (ok && by_section && !g->always_inline && !ai_chain && !vector && !intrinsic[gi] && gs > cold_inline_cost
+                    && live_sites(g) != 1 && !hot(c) && !in_loop.contains(c) && !in_loop_by_order(c))
+                    ok = false;
                 if (!ok) continue;
                 if (!f->is_runtime && (g->attrs & FnAttr::Const) && g->is_runtime && !vector_only) {
                     c->late = true, late_calls.store(true, std::memory_order_relaxed), f->late_size += gs;

@@ -11,8 +11,8 @@
 namespace Ftl::Cold {
 
 // Memory of one kind goes away as a whole, and then its packed form does too.
-enum class Kind : u8 { Nodes, Tree, Tokens, Text, Names, Heap, Ir };
-constexpr usize kinds = 7;
+enum class Kind : u8 { Nodes, Tree, Tokens, Text, Names, Heap, Ir, Bodies, Bodies2 };
+constexpr usize kinds = 9;
 // Registers a chunk of arena_chunk_size bytes, aligned to its size. No system call and no lock can use the memory.
 void add(void* chunk, Kind kind);
 // Ends the registration. The caller then unmaps the chunk.
