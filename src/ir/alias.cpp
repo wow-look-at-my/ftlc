@@ -376,105 +376,113 @@ bool is_atomic_access(AsmOp k) {
 }
 }
 
+// One look at each body lists the parameters that it captures, and those that it only passes on. A walk over that graph
+// then finds the parameters that a callee captures. A parameter has the number base[function] + index.
 void compute_no_capture(Module& m) {
-    for (Function* f : m.funcs) f->no_capture.assign(f->params.size(), f->naked_asm ? 0 : 1);
-    struct Walk {
-        Vec<u32> seen;
-        u32 stamp = 0;
-        Vec<Inst*> work;
+    const usize n = m.funcs.size();
+    // The inliner numbers functions in this field and clears it at its end.
+    constexpr u32 none = ~u32{0};
+    Vec<u32> base(n + 1, 0);
+    for (usize k = 0; k < n; ++k) {
+        Function* f = m.funcs[k];
+        f->no_capture.assign(f->params.size(), f->naked_asm ? 0 : 1);
+        f->inline_id = u32(k);
+        base[k + 1] = base[k] + u32(f->params.size());
+    }
+    struct Passed {
+        u32 to, from;
     };
-    Vec<UseLists> users_of(m.funcs.size());
-    auto captures = [](Function* f, const UseLists& users, Inst* arg, Walk& w) {
-        if (w.seen.size() < usize(f->next_id)) w.seen.resize(usize(f->next_id), 0);
-        ++w.stamp;
-        w.work.assign(1, arg);
-        w.seen[arg->id] = w.stamp;
-        while (!w.work.empty()) {
-            Inst* v = take_back(w.work);
-            for (u32 n = users.start[v->id]; n < users.start[v->id + 1]; ++n) {
-                Inst* u = users.list[n];
-                if (is_int_compare(u->op)) continue;
-                switch (u->op) {
-                    case Op::Load:
-                    case Op::MemCopy: continue;
-                    case Op::Store:
-                        if (u->ops[1] == v) return true;
-                        continue;
-                    case Op::Syscall:
-                        if (!is_atomic_access(asm_kind(u))) return true;
-                        for (usize k = 0; k < u->ops.size(); ++k)
-                            if (u->ops[k] == v && k != 1) return true;
-                        continue;
-                    case Op::Call:
-                        for (usize k = 0; k < u->ops.size(); ++k)
-                            if (u->ops[k] == v
-                                && !(u->callee && k < u->callee->no_capture.size() && u->callee->no_capture[k]))
-                                return true;
-                        continue;
-                    case Op::Add:
-                    case Op::Sub:
-                    case Op::Phi:
-                    case Op::Select:
-                    case Op::Copy:
-                        if (w.seen[u->id] != w.stamp) {
-                            w.seen[u->id] = w.stamp;
-                            w.work.push_back(u);
-                        }
-                        continue;
-                    default: return true;
+    Vec<Vec<Passed>> passed_of(n);
+    Vec<u8> captured(base[n], 0);
+    compute_write_summaries(m, nullptr, [&](Function& f, usize fi) {
+        if (f.blocks.empty()) return;
+        UseLists users;
+        Vec<u8> seen;
+        Vec<Inst*> work, reached;
+        Vec<Passed> passed;
+        // True when the body itself captures the value.
+        auto captures = [&](Inst* arg, u32 from) {
+            for (const Inst* i : reached) seen[i->id] = 0;
+            reached.assign(1, arg), work.assign(1, arg);
+            seen[arg->id] = 1;
+            while (!work.empty()) {
+                Inst* v = take_back(work);
+                for (Inst* u : users.of(v)) {
+                    if (is_int_compare(u->op)) continue;
+                    switch (u->op) {
+                        case Op::Load:
+                        case Op::MemCopy: continue;
+                        case Op::Store:
+                            if (u->ops[1] == v) return true;
+                            continue;
+                        case Op::Syscall:
+                            if (!is_atomic_access(asm_kind(u))) return true;
+                            for (usize k = 0; k < u->ops.size(); ++k)
+                                if (u->ops[k] == v && k != 1) return true;
+                            continue;
+                        case Op::Call:
+                            for (usize k = 0; k < u->ops.size(); ++k) {
+                                if (u->ops[k] != v) continue;
+                                const Function* g = u->callee;
+                                const u32 gk = g ? g->inline_id : none;
+                                if (gk == none) {
+                                    if (!g || k >= g->no_capture.size() || !g->no_capture[k]) return true;
+                                    continue;
+                                }
+                                const u32 first = base[gk];
+                                if (first + k >= base[gk + 1]) return true;
+                                passed.push_back({u32(first + k), from});
+                            }
+                            continue;
+                        case Op::Add:
+                        case Op::Sub:
+                        case Op::Phi:
+                        case Op::Select:
+                        case Op::Copy:
+                            if (!seen[u->id]) seen[u->id] = 1, reached.push_back(u), work.push_back(u);
+                            continue;
+                        default: return true;
+                    }
                 }
             }
+            return false;
+        };
+        for (Inst* i : f.blocks[0]->insts) {
+            if (i->op != Op::Arg || i->ty != Ty::I64) continue;
+            const u32 p = base[fi] + u32(i->imm);
+            if (p >= base[fi + 1] || f.naked_asm || captured[p]) continue;
+            if (users.empty()) users.build(f), seen.assign(usize(f.next_id), 0);
+            const usize before = passed.size();
+            if (captures(i, p)) captured[p] = 1, passed.resize(before);
         }
-        return false;
-    };
-    Vec<Vec<u32>> captured(m.funcs.size());
-    Vec<u8> recheck(m.funcs.size(), 1), changed_fn(m.funcs.size(), 0);
-    UnorderedMap<const Function*, u32> pos;
-    for (usize k = 0; k < m.funcs.size(); ++k) pos.emplace(m.funcs[k], u32(k));
-    Vec<Vec<u32>> callees(m.funcs.size()), callers(m.funcs.size());
-    u64 work = 0;
-    Vec<u32> order = largest_first(
-        m.funcs.size(), [&](usize k) { return function_size(*m.funcs[k]); }, work, true
-    );
-    for (bool first = true;; first = false) {
-        parallel_for(order, work * work_ns, [&](u32 k) {
-            Function& f = *m.funcs[k];
-            captured[k].clear();
-            if (first)
-                for (Inst* i : insts_of(f))
-                    if (i->op == Op::Call && i->callee)
-                        if (auto it = pos.find(i->callee); it != pos.end()) callees[k].push_back(it->second);
-            if (f.blocks.empty() || !recheck[k]) return;
-            Walk w;
-            for (Inst* i : f.blocks[0]->insts) {
-                if (i->op != Op::Arg || i->ty != Ty::I64) continue;
-                usize p = usize(i->imm);
-                if (p >= f.no_capture.size() || !f.no_capture[p]) continue;
-                if (users_of[k].empty()) users_of[k].build(f);
-                if (captures(&f, users_of[k], i, w)) captured[k].push_back(u32(p));
-            }
-        });
-        if (first)
-            for (usize k = 0; k < m.funcs.size(); ++k)
-                for (u32 g : callees[k]) callers[g].push_back(u32(k));
-        bool changed = false;
-        std::fill(changed_fn.begin(), changed_fn.end(), u8{0});
-        for (usize k = 0; k < m.funcs.size(); ++k)
-            for (u32 p : captured[k]) {
-                m.funcs[k]->no_capture[p] = 0;
-                changed_fn[k] = 1;
-                changed = true;
-            }
-        if (!changed) break;
-        std::fill(recheck.begin(), recheck.end(), u8{0});
-        for (usize k = 0; k < m.funcs.size(); ++k)
-            if (changed_fn[k])
-                for (u32 c : callers[k]) recheck[c] = 1;
+        passed_of[fi].assign(passed.begin(), passed.end());
+    });
+    Vec<u32> start(usize{base[n]} + 1, 0), from;
+    for (const Vec<Passed>& list : passed_of)
+        for (Passed p : list) ++start[p.to];
+    u32 sum = 0;
+    for (u32& s : start) s = sum += s;
+    from.resize(sum);
+    for (const Vec<Passed>& list : passed_of)
+        for (Passed p : list) from[--start[p.to]] = p.from;
+    Vec<u32> work;
+    for (usize k = 0; k < n; ++k)
+        for (u32 p = base[k]; p < base[k + 1]; ++p) {
+            if (m.funcs[k]->naked_asm) captured[p] = 1;
+            if (captured[p]) work.push_back(p);
+        }
+    while (!work.empty()) {
+        u32 p = take_back(work);
+        for (u32 k = start[p]; k < start[p + 1]; ++k)
+            if (!captured[from[k]]) captured[from[k]] = 1, work.push_back(from[k]);
     }
-    compute_write_summaries(m);
+    for (usize k = 0; k < n; ++k)
+        for (u32 p = base[k]; p < base[k + 1]; ++p)
+            if (captured[p]) m.funcs[k]->no_capture[p - base[k]] = 0;
+    for (Function* f : m.funcs) f->inline_id = none;
 }
 
-void compute_write_summaries(Module& m, Vec<Function*>* hoist_candidates) {
+void compute_write_summaries(Module& m, Vec<Function*>* hoist_candidates, const std::function<void(Function&, usize)>& each) {
     constexpr i32 own_local = -2, other_memory = -1;
     auto param_of = [](const Inst* a) -> i32 {
         for (int d = 0; d < 8; ++d) {
@@ -497,7 +505,7 @@ void compute_write_summaries(Module& m, Vec<Function*>* hoist_candidates) {
         i32 block;
     };
     struct Own {
-        u32 first_site = 0, sites = 0;
+        u32 first_site = 0, sites = 0, chunk = 0;
         bool pure_calls = false;
     };
     Vec<Own> own(m.funcs.size());
@@ -505,16 +513,23 @@ void compute_write_summaries(Module& m, Vec<Function*>* hoist_candidates) {
     Vec<Vec<Site>> sites_of(m.funcs.size() / chunk + 1);
     Vec<Vec<Arg>> args_of(sites_of.size());
     u64 work = 0;
-    for (const Function* f : m.funcs) work += f->blocks.size();
+    Vec<u32> order;
+    if (Cold::active()) {
+        for (const Function* f : m.funcs) work += f->pages.count;
+        order = Cold::address_order(m.funcs.size(), [&](usize k) { return m.funcs[k]->pages.first; });
+    } else
+        for (const Function* f : m.funcs) work += f->blocks.size();
     parallel_runs(m.funcs.size(), chunk, 8 * work * work_ns, [&](usize c, usize begin, usize end) {
         Vec<Site>& sites = sites_of[c];
         Vec<Arg>& args = args_of[c];
         Vec<Pair<i32, i32>> back;
         Vec<i32> pure_blocks;
-        for (usize fi = begin; fi < end; ++fi) {
+        for (usize at = begin; at < end; ++at) {
+            const usize fi = order.empty() ? at : order[at];
             Function* f = m.funcs[fi];
             f->written_params = 0;
             bool other = f->blocks.empty();
+            own[fi].chunk = u32(c);
             own[fi].first_site = u32(sites.size());
             u64 w = 0;
             f->loops = false;
@@ -576,6 +591,7 @@ void compute_write_summaries(Module& m, Vec<Function*>* hoist_candidates) {
                 for (u32 si = own[fi].first_site; si < sites.size(); ++si) sites[si].block = in_loop(sites[si].block);
                 own[fi].pure_calls = any_of(pure_blocks, in_loop);
             }
+            if (each) each(*f, fi);
         }
     });
     for (bool changed = true, down = false; changed; down = !down) {
@@ -586,9 +602,9 @@ void compute_write_summaries(Module& m, Vec<Function*>* hoist_candidates) {
             if (f->writes_other) continue;
             u64 w = f->written_params;
             bool other = false;
-            const Vec<Arg>& args = args_of[fi / chunk];
+            const Vec<Arg>& args = args_of[own[fi].chunk];
             for (u32 si = own[fi].first_site, se = si + own[fi].sites; si < se && !other; ++si) {
-                const Site& st = sites_of[fi / chunk][si];
+                const Site& st = sites_of[own[fi].chunk][si];
                 if (st.g->writes_other) {
                     other = true;
                     break;
@@ -615,8 +631,8 @@ void compute_write_summaries(Module& m, Vec<Function*>* hoist_candidates) {
     for (usize fi = 0; fi < m.funcs.size(); ++fi) {
         bool any = own[fi].pure_calls;
         for (u32 si = own[fi].first_site, se = si + own[fi].sites; si < se && !any; ++si) {
-            const Function* g = sites_of[fi / chunk][si].g;
-            any = sites_of[fi / chunk][si].block && !g->writes_other && !g->written_params && g->loops && !g->reg_ret
+            const Function* g = sites_of[own[fi].chunk][si].g;
+            any = sites_of[own[fi].chunk][si].block && !g->writes_other && !g->written_params && g->loops && !g->reg_ret
                 && g->ret_ty != Ty::None;
         }
         if (any) hoist_candidates->push_back(m.funcs[fi]);

@@ -393,7 +393,7 @@ struct Store {
     Chunk** ring = nullptr;
     std::atomic<usize> chunks{0};
     std::atomic<i64> open_bytes{0}, stored{0}, packed{0};
-    std::atomic<u64> restores{0}, faults{0};
+    std::atomic<u64> restores{0}, faults{0}, restores_of[kinds]{};
     std::atomic<i64> cuts{0};
     i64 most_areas = 65530;
     // The store keeps the resident memory of the process below the limit. The budget is its share for open blocks.
@@ -594,7 +594,7 @@ void restore_stored(Chunk& c, usize b) {
     s.open_bytes += i64(block_size), s.stored -= i64(block_size), s.packed -= i64(c.size[b]);
     c.packed[b] = nullptr;
     c.state[b] = Watched;
-    ++s.restores;
+    ++s.restores, ++s.restores_of[usize(c.kind)];
 }
 
 void scan();
@@ -975,9 +975,10 @@ void report(const char* when) {
                 else ++open[usize(c.kind)];
     static const char* names[] = {"nodes", "tree", "tokens", "text", "names", "heap", "ir", "body", "body2"};
     for (usize k = 0; k < kinds; ++k) known += (open[k] >> 4) + (s.pools[k].mapped >> 20);
-    std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores, %zu cuts; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), usize(max<i64>(s.cuts, 0)), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
+    std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores, %zu cuts; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool/restores:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), usize(max<i64>(s.cuts, 0)), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
     for (usize k = 0; k < kinds; ++k)
-        std::fprintf(stderr, " %s %zu/%zu/%zu/%zu", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20);
+        if (open[k] || stored[k])
+            std::fprintf(stderr, " %s %zu/%zu/%zu/%zu/%zuk", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20, usize(s.restores_of[k]) / 1000);
     std::fprintf(stderr, "; largest new block %ld MB\n", largest_block.exchange(0) >> 20);
 }
 Stats stats() {
