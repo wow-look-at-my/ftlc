@@ -9,7 +9,8 @@ namespace Ftl::Cold {
 
 // A 4-bit tag per word, then the payload of each word in order.
 namespace {
-enum Tag : u8 { Zero, Same, Near16, Near32, Byte, Self, Low32, Raw, Loc8, Loc16 };
+// Again: as far from the word before as that one from its own. Step: a small distance from the word before, in units of 8.
+enum Tag : u8 { Zero, Same, Near16, Near32, Byte, Self, Low32, Raw, Loc8, Loc16, Again, Step };
 struct Dict {
     u64 by_page[256] = {};
     u64 by_half[64] = {};
@@ -90,10 +91,13 @@ usize pack_words(const u64* words, uptr at, u8* out) {
             u64 above = i >= 8 ? words[i - 8] : 0;
             i64 line = i64(u32(v)) - i64(u32(above));
             u32 hi = u32(v >> 32);
-            if (d.by_page[slot] == v) tag = Same, put(p, u8(slot));
+            u64 before = i ? words[i - 1] : 0, step = v - before;
+            if (i > 1 && step == before - words[i - 2] && v >> 32) tag = Again, d.note(v);
+            else if (d.by_page[slot] == v) tag = Same, put(p, u8(slot));
             else if (v < 256) tag = Byte, put(p, u8(v));
             else {
-                if ((self & 7) == 0 && self >= -(i64{1} << 18) && self < i64{1} << 18) tag = Self, put(p, i16(self >> 3));
+                if (hi && (step & 7) == 0 && i64(step) >= -1024 && i64(step) < 1024) tag = Step, put(p, i8(i64(step) >> 3));
+                else if ((self & 7) == 0 && self >= -(i64{1} << 18) && self < i64{1} << 18) tag = Self, put(p, i16(self >> 3));
                 else if (hi < 256 && line >= -128 && line < 128) tag = Loc8, put(p, i8(line)), put(p, u8(hi));
                 else if ((d.by_page[slot] ^ v) >> 16 == 0) tag = Near16, put(p, u8(slot)), put(p, u16(v));
                 else if (hi < 65536 && line >= -128 && line < 128) tag = Loc16, put(p, i8(line)), put(p, u16(hi));
@@ -120,6 +124,8 @@ void unpack_words(const u8* in, uptr at, u64* words) {
             case Same: words[i] = d.by_page[take<u8>(p)]; continue;
             case Byte: words[i] = take<u8>(p); continue;
             case Self: v = u64(i64(at + 8 * i) + i64(take<i16>(p)) * 8); break;
+            case Again: v = 2 * words[i - 1] - words[i - 2]; break;
+            case Step: v = words[i - 1] + u64(i64(take<i8>(p)) * 8); break;
             case Loc8:
             case Loc16: {
                 u32 lo = u32(above) + u32(i32(take<i8>(p)));
