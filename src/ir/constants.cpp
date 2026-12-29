@@ -1584,10 +1584,23 @@ u64 fresh_images(const Inst* call, usize at) {
 // For each function that all callers give such locals: its calls, and the parameters.
 static void propagate_constant_copies(Module& m, const Vec<Pair<u32, u64>>& images, const Vec<Vec<CopySite>>& sites) {
     Vec<Unique<Addressed>> callers(m.funcs.size());
+    // A table is about as large as its function, so it goes after the last call that reads it.
+    Vec<u32> left(m.funcs.size(), 0);
+    for (const Vec<CopySite>& calls : sites)
+        for (const CopySite& c : calls) ++left[c.caller];
     for (usize gk = 0; gk < images.size(); ++gk) {
         Function* g = m.funcs[images[gk].first];
         const u64 cand = images[gk].second;
         const Vec<CopySite>& calls = sites[gk];
+        struct Release {
+            Vec<Unique<Addressed>>& callers;
+            Vec<u32>& left;
+            const Vec<CopySite>& calls;
+            ~Release() {
+                for (const CopySite& c : calls)
+                    if (!--left[c.caller]) callers[c.caller].reset();
+            }
+        } release{callers, left, calls};
         Addressed arg(*g, [&](const Inst* i) { return i->op == Op::Arg && i->imm >= 0 && i->imm < 64 && (cand >> i->imm & 1); });
         u64 bad = 0;
         Unique<Addressed> locals;
@@ -1722,7 +1735,9 @@ void propagate_constant_arguments(Module& m) {
         for (const CopySite& c : list)
             if (u32 at = copied_at[c.call->callee->inline_id]; at != none) sites[at].push_back(c);
     for (Function* f : m.funcs) f->inline_id = none;
+    own_sites = {};
     propagate_constant_copies(m, copied, sites);
+    sites = {};
     Vec<Function*> targets;
     Vec<u32> target_base;
     for (usize k = 0; k < n; ++k)

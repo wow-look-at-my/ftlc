@@ -523,20 +523,23 @@ void count_cuts(Chunk& c) {
     store().cuts += i64(n) - i64(std::exchange(c.cuts, n));
 }
 
-void visit(Chunk& c) {
-    if (just_used(c) || !c.lock.try_lock()) return;
+// Returns false for a chunk that has nothing to store.
+bool visit(Chunk& c) {
+    if (just_used(c) || !c.lock.try_lock()) return false;
+    bool any = false;
     if (c.live) {
         for (usize b = 0; b < chunk_blocks; ++b)
-            if (c.state[b] == Watched) store_block(c, b);
+            if (c.state[b] == Watched) store_block(c, b), any = true;
             else if (c.state[b] == Open) {
                 usize e = b;
                 while (e < chunk_blocks && c.state[e] == Open) ++e;
                 if (protect(c, b, e - b, PROT_NONE)) std::fill(c.state + b, c.state + e, u8(Watched));
-                b = e - 1;
+                b = e - 1, any = true;
             }
     }
     count_cuts(c);
     c.lock.unlock();
+    return any;
 }
 
 // Blocks that come back leave holes in a pool. This moves the cells together and gives the empty slabs back.
@@ -559,16 +562,18 @@ void evict(i64 goal, usize steps) {
     if (s.paused) return;
     // Several threads can restore blocks faster than one of them stores blocks. Far above the budget all of them help.
     bool alone = s.evictors.fetch_add(1) == 0;
-    if (s.paused || (!alone && s.open_bytes <= s.budget + s.budget / 8)) return void(s.evictors.fetch_sub(1));
+    if (s.paused || (!alone && s.open_bytes <= s.budget + min(s.budget / 8, s.limit / 32))) return void(s.evictors.fetch_sub(1));
     usize n = s.chunks.load(std::memory_order_acquire);
     bool threads = steps > 64 && !in_parallel_job() && jobs() > 1;
-    for (steps = min(steps, 2 * n); steps && s.open_bytes > goal;) {
+    // Most chunks of a large program are stored already. A visit to one of them makes no room, so it is no step.
+    usize visits = steps > n / 32 ? 2 * n : 32 * steps;
+    for (steps = min(steps, visits); steps && visits && s.open_bytes > goal;) {
         usize k = threads ? min<usize>(steps, 32) : 1, from = s.hand.fetch_add(k, std::memory_order_relaxed);
-        steps -= k;
         if (!threads) {
-            visit(*s.ring[from % n]);
+            steps -= visit(*s.ring[from % n]), --visits;
             continue;
         }
+        steps -= k;
         std::atomic<usize> next{0};
         run_on_workers(usize(min(jobs(), 8)) - 1, [&] {
             for (usize j; (j = next.fetch_add(1, std::memory_order_relaxed)) < k;) visit(*s.ring[(from + j) % n]);
@@ -638,7 +643,8 @@ bool restore(uptr addr) {
     if (was_stored && s.restores % 16 == 0) measure();
     // The heap can grow without a new arena.
     if (was_stored && s.heap && s.restores % 4096 == 0 && s.adding.try_lock()) scan(), s.adding.unlock();
-    if (was_stored && s.open_bytes > s.budget) evict(s.budget, 4);
+    // The limit holds: far above the budget a thread makes room before it goes on.
+    if (i64 over = s.open_bytes - s.budget; was_stored && over > 0) evict(s.budget, over > s.limit / 32 ? 64 : 4);
     return true;
 }
 
