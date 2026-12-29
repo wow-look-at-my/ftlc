@@ -2306,7 +2306,8 @@ bool Parser::image_relocs(ConstEval& ev, u32 b, Type* t, Var* self, const Vec<u3
             for (auto& [si, sb] : ev.strs)
                 if (auto [it, fresh] = str_of.try_emplace(sb, si); !fresh) it->second = min(it->second, si);
             for (auto& [gv, gb] : ev.globals)
-                if (gv != self && !ev.mem[gb].dead && !gv->tls) global_of[gb] = gv;
+                // The initializer of a global can hold the address of that global.
+                if ((gv != self || gv->global) && !ev.mem[gb].dead && !gv->tls) global_of[gb] = gv;
         }
         auto s = str_of.find(blk);
         i64 idx = s == str_of.end() ? -1 : s->second;
