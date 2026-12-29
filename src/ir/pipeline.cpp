@@ -891,8 +891,29 @@ static bool same_body(const Function& a, const Function& b) {
     return true;
 }
 
-static Vec<i32> identical_functions(const Module& m) {
+static Vec<i32> identical_functions(Module& m) {
     Vec<i32> rep_of(m.funcs.size(), -1);
+    if (Cold::active()) {
+        // One look at each body: only equal keys bring two bodies back.
+        Vec<u64> keys(m.funcs.size(), 0);
+        for_each_function(m, m.funcs, [&](Function& f, usize k) {
+            if (shareable(m, f)) keys[k] = Hasher().add_u64(body_prefix_key(f, ~0u)).add_u64(facts_key(f)).finish().lo | 1;
+        });
+        UnorderedMap<u64, u32> count;
+        for (u64 key : keys) ++count[key];
+        UnorderedMap<u64, Vec<i32>> reps;
+        for (usize k = 0; k < m.funcs.size(); ++k) {
+            if (!keys[k] || count[keys[k]] < 2) continue;
+            Vec<i32>& rs = reps[keys[k]];
+            for (i32 r : rs)
+                if (facts_key(*m.funcs[k]) == facts_key(*m.funcs[r]) && same_body(*m.funcs[k], *m.funcs[r])) {
+                    rep_of[k] = r;
+                    break;
+                }
+            if (rep_of[k] < 0) rs.push_back(i32(k));
+        }
+        return rep_of;
+    }
     Vec<u64> keys(m.funcs.size());
     UnorderedMap<u64, u32> shapes;
     for (usize k = 0; k < m.funcs.size(); ++k) {
