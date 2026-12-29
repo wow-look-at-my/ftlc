@@ -239,6 +239,13 @@ void* map_pages(usize n) {
     return p;
 }
 
+void* map_aligned(usize n) {
+    char* p = static_cast<char*>(map_pages(2 * n));
+    char* at = reinterpret_cast<char*>((reinterpret_cast<uptr>(p) + n - 1) & ~(n - 1));
+    if (at > p) munmap(p, usize(at - p));
+    munmap(at + n, usize(p + n - at));
+    return at;
+}
 // A packed block is a chain of cells, so a free cell serves a block of any size.
 struct Cell {
     static constexpr usize payload = 1024 - sizeof(void*);
@@ -246,12 +253,29 @@ struct Cell {
     u8 bytes[payload];
 };
 struct Pool {
-    static constexpr usize slab = usize{32} << 20;
+    static constexpr usize slab = usize{4} << 20;
     SpinLock lock;
     Cell* free = nullptr;
     char *cur = nullptr, *end = nullptr;
-    // The first cell of a slab holds the address of the slab before it.
-    char* slabs = nullptr;
+    // The first cell of a slab. A slab starts at a multiple of its size.
+    struct Head {
+        Head* before;
+        usize free;
+        bool kept, closed;
+    };
+    Head* slabs = nullptr;
+    bool closing = false;
+    static Head* head_of(const void* p) { return reinterpret_cast<Head*>(reinterpret_cast<uptr>(p) & ~(slab - 1)); }
+    // The caller holds the lock.
+    Cell* take() {
+        if (free) return std::exchange(free, free->next);
+        if (cur == end) {
+            cur = static_cast<char*>(map_aligned(slab)), end = cur + slab, mapped += slab;
+            slabs = new (cur) Head{slabs, 0, false, false};
+            cur += sizeof(Cell);
+        }
+        return reinterpret_cast<Cell*>(std::exchange(cur, cur + sizeof(Cell)));
+    }
     usize used = 0, mapped = 0;
     static usize cells(usize n) { return (n + Cell::payload - 1) / Cell::payload; }
     Cell* put(const u8* p, usize n) {
@@ -259,16 +283,7 @@ struct Pool {
         {
             SpinGuard g(lock);
             for (usize left = cells(n); left; --left) {
-                if (free) {
-                    *to = free, free = free->next;
-                } else {
-                    if (cur == end) {
-                        cur = static_cast<char*>(map_pages(slab)), end = cur + slab;
-                        std::memcpy(cur, &slabs, sizeof slabs), slabs = cur, mapped += slab;
-                        cur += sizeof(Cell);
-                    }
-                    *to = reinterpret_cast<Cell*>(cur), cur += sizeof(Cell);
-                }
+                *to = take();
                 ++used, to = &(*to)->next;
             }
             *to = nullptr;
@@ -290,14 +305,62 @@ struct Pool {
         Cell* last = head;
         while (last->next) last = last->next;
         SpinGuard g(lock);
-        last->next = free, free = head;
-        if (used -= cells(n)) return;
-        while (slabs) {
-            char* s = slabs;
-            std::memcpy(&slabs, s, sizeof slabs);
-            munmap(s, slab), mapped -= slab;
+        used -= cells(n);
+        if (closing) {
+            // A closed slab goes away: no block may get its cells.
+            for (Cell* c = head; c;) {
+                Cell* next = c->next;
+                if (!head_of(c)->closed) c->next = free, free = c;
+                c = next;
+            }
+            return;
         }
+        last->next = free, free = head;
+        if (used) return;
+        while (slabs) munmap(std::exchange(slabs, slabs->before), slab), mapped -= slab;
         cur = end = nullptr, free = nullptr;
+    }
+    usize waste() const { return mapped > used * sizeof(Cell) ? mapped - used * sizeof(Cell) : 0; }
+    // Closes the emptiest slabs, as far as the others have room for their cells. Returns false when there is none.
+    bool close_slabs() {
+        SpinGuard g(lock);
+        if (closing || !slabs) return false;
+        for (Head* h = slabs; h; h = h->before) h->free = 0, h->kept = h->closed = false;
+        for (Cell* c = free; c; c = c->next) ++head_of(c)->free;
+        constexpr usize room = slab / sizeof(Cell) - 1;
+        usize have = 0, open = 0, all = 0;
+        for (Head* h = slabs; h; h = h->before) ++all;
+        // The slab with the end of the pool stays.
+        if (cur != end) slabs->kept = true, have = room, ++open, slabs->free += usize(end - cur) / sizeof(Cell);
+        for (usize want = used + used / 32 + room / 4; have < want && open < all; have += room, ++open) {
+            Head* best = nullptr;
+            for (Head* h = slabs; h; h = h->before)
+                if (!h->kept && (!best || h->free < best->free)) best = h;
+            best->kept = true;
+        }
+        if (open == all) return false;
+        for (Head* h = slabs; h; h = h->before) h->closed = !h->kept;
+        Cell** to = &free;
+        for (Cell* c = free; c; c = c->next)
+            if (!head_of(c)->closed) *to = c, to = &c->next;
+        *to = nullptr;
+        return closing = true;
+    }
+    // Moves the cells of a chain out of the closed slabs.
+    void move(Cell** link) {
+        SpinGuard g(lock);
+        for (; *link; link = &(*link)->next) {
+            if (!head_of(*link)->closed) continue;
+            Cell* c = take();
+            *c = **link, *link = c;
+        }
+    }
+    void drop_slabs() {
+        SpinGuard g(lock);
+        for (Head** link = &slabs; *link;)
+            if (Head* h = *link; h->closed) *link = h->before, munmap(h, slab), mapped -= slab;
+            else link = &h->before;
+        closing = false;
     }
 };
 
@@ -439,6 +502,20 @@ void visit(Chunk& c) {
     c.lock.unlock();
 }
 
+// Blocks that come back leave holes in a pool. This moves the cells together and gives the empty slabs back.
+void compact(Kind kind) {
+    Store& s = store();
+    Pool& p = s.pools[usize(kind)];
+    if (!p.close_slabs()) return;
+    for (usize k = 0; k < s.chunks.load(std::memory_order_acquire); ++k) {
+        Chunk& c = *s.ring[k];
+        SpinGuard g(c.lock);
+        for (usize b = 0; c.live && c.kind == kind && b < chunk_blocks; ++b)
+            if (c.state[b] == Stored) p.move(&c.packed[b]);
+    }
+    p.drop_slabs();
+}
+
 // The hand goes round the chunks. A block that no code used since the last visit goes to the store.
 void evict(i64 goal, usize steps) {
     Store& s = store();
@@ -460,6 +537,8 @@ void evict(i64 goal, usize steps) {
             for (usize j; (j = next.fetch_add(1, std::memory_order_relaxed)) < k;) visit(*s.ring[(from + j) % n]);
         });
     }
+    for (usize k = 0; alone && k < kinds; ++k)
+        if (usize w = s.pools[k].waste(); w > 8 * Pool::slab && w > s.pools[k].mapped / 4) compact(Kind(k));
     s.evictors.fetch_sub(1);
 }
 

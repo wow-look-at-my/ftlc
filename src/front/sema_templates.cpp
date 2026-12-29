@@ -2938,7 +2938,7 @@ void Parser::template_decl(TemplateDef* pre) {
             }))
             return;
         owner->members.push_back(td);
-        if (in_tu_main(toks_[td->pos].loc())) unit_member_defs_ = true;
+        if (in_tu_main(toks_[td->pos].loc())) unit_member_owners_.push_back(owner);
         if (td->outer && td->outer->params.empty()) owner->own_member_defs = true;
         if (td->static_data && !td->outer)
             for (Type* inst : instances_so_far(owner))

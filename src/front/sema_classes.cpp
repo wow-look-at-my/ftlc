@@ -8819,6 +8819,11 @@ void Parser::finish_polymorphism() {
     ids_classes_ = poly_classes_.size(), ids_subs_ = sub_ids_.size();
     Vec<Type*> fam;
     auto family = [&](Func* f, Type* t) -> Vec<Type*>* {
+        // Most families do not change from one unit to the next. This look does not touch the class.
+        if (tables_late_ && !subs)
+            if (auto it = family_seen_.find(f); it != family_seen_.end())
+                if (auto b = poly_bases_.find(it->second.first); (b == poly_bases_.end() ? 0 : b->second.derived.size()) + 1 == it->second.second)
+                    return nullptr;
         if (f->body && same && !subs) return nullptr;
         const auto it = poly_bases_.find(t->sd);
         const i32 id = t->sd->class_id;
@@ -8829,6 +8834,7 @@ void Parser::finish_polymorphism() {
         fam = poly_family(t);
         if (tables_late_) fam.erase(fam.begin(), fam.begin() + n), n += u32(fam.size());
         else n = u32(fam.size());
+        if (tables_late_ && listed && n == size) family_seen_[f] = {t->sd, n};
         return &fam;
     };
     auto when_id = [&](Func* f, i64 k, Expr* then, Expr*& r) {

@@ -750,7 +750,8 @@ class Parser {
     UnorderedMap<Func*, Vec<Pair<u32, TArg>>> lambda_dflt_bindings_;
     Vec<Type*> poly_classes_;
     usize poly_unit_start_ = 0;
-    bool unit_member_defs_ = false;
+    // The templates that got a member definition in the main file of this unit.
+    Vec<TemplateDef*> unit_member_owners_;
     UnorderedSet<const Func*> unit_end_made_;
     struct SubId {
         Type* cls;
@@ -3349,6 +3350,8 @@ class Parser {
     void use_overriders();
     void begin_tables();
     UnorderedMap<Func*, u32> ids_built_;
+    // The class of each function in ids_built_, and the size of the family that the function knows.
+    UnorderedMap<Func*, Pair<StructDef*, u32>> family_seen_;
     void list_poly_bases();
     Vec<Type*> poly_family(Type* t);
     u8 main_line(u32 line) const;

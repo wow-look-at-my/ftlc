@@ -1815,7 +1815,18 @@ void Parser::end_translation_unit() {
     };
     drain_lazy();
     unit_weak_end();
-    for (usize i = unit_member_defs_ ? 0 : poly_unit_start_; i < poly_classes_.size(); ++i)
+    Vec<usize> look;
+    for (TemplateDef* td : unit_member_owners_)
+        for (const auto& [key, inst] : td->class_inst)
+            if (inst && inst->is_struct() && inst->sd->class_id > 0 && usize(inst->sd->class_id) <= poly_unit_start_)
+                look.push_back(usize(inst->sd->class_id) - 1);
+    sort(look), look.erase(std::unique(look.begin(), look.end()), look.end());
+    if (verify_memos()) [[unlikely]]
+        for (usize i = 0; i < poly_unit_start_; ++i)
+            if (const TemplateDef* td = poly_classes_[i]->sd->tmpl; td && contains(unit_member_owners_, td) && !contains(look, i))
+                fatal(SrcLoc{}, "internal: an instance is missing ({})", Types::display(poly_classes_[i]));
+    for (usize i = poly_unit_start_; i < poly_classes_.size(); ++i) look.push_back(i);
+    for (usize i : look)
         for (Func* m : poly_classes_[i]->sd->methods) {
             const TemplateDef* td = poly_classes_[i]->sd->tmpl;
             if (!m->is_virtual || m->body) continue;
@@ -1845,7 +1856,7 @@ void Parser::end_translation_unit() {
     }
     fid_unit_start_ = func_by_id_.size();
     poly_unit_start_ = poly_classes_.size();
-    unit_member_defs_ = false;
+    unit_member_owners_.clear();
     define_decl_only_instances();
     if (!contracts_.empty()) check_undefined_contracts();
     finish_noproto_calls(false);
