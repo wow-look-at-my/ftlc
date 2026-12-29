@@ -81,8 +81,17 @@ void unpack_text(const u8* p, u8* out) {
 
 usize pack_words(const u64* words, uptr at, u8* out) {
     Dict d;
-    u8* p = out + block_words / 2;
-    for (usize i = 0; i < block_words; ++i) {
+    // Most groups of words are zero in a heap with many holes: they have one bit and no tags.
+    std::fill(out, out + groups / 8, u8(0));
+    usize full = 0;
+    for (usize g = 0; g < groups; ++g)
+        if (std::any_of(words + g * group_words, words + (g + 1) * group_words, [](u64 v) { return v != 0; })) out[g / 8] |= u8(1 << g % 8), ++full;
+    u8 *tags = out + groups / 8, *p = tags + full * group_words / 2;
+    for (usize i = 0, k = 0; i < block_words; ++i, ++k) {
+        if (i % group_words == 0 && !(out[i / group_words / 8] >> i / group_words % 8 & 1)) {
+            i += group_words - 1, --k;
+            continue;
+        }
         u64 v = words[i];
         u8 tag = Zero;
         if (v) {
@@ -107,17 +116,24 @@ usize pack_words(const u64* words, uptr at, u8* out) {
                 d.note(v);
             }
         }
-        if (i & 1) out[i / 2] = u8(out[i / 2] | tag << 4);
-        else out[i / 2] = tag;
+        if (k & 1) tags[k / 2] = u8(tags[k / 2] | tag << 4);
+        else tags[k / 2] = tag;
     }
     return usize(p - out);
 }
 
 void unpack_words(const u8* in, uptr at, u64* words) {
     Dict d;
-    const u8* p = in + block_words / 2;
-    for (usize i = 0; i < block_words; ++i) {
-        u8 tag = in[i / 2] >> (i & 1 ? 4 : 0) & 15;
+    usize full = 0;
+    for (usize g = 0; g < groups / 8; ++g) full += usize(std::popcount(in[g]));
+    const u8 *tags = in + groups / 8, *p = tags + full * group_words / 2;
+    for (usize i = 0, k = 0; i < block_words; ++i, ++k) {
+        if (i % group_words == 0 && !(in[i / group_words / 8] >> i / group_words % 8 & 1)) {
+            std::fill(words + i, words + i + group_words, u64{0});
+            i += group_words - 1, --k;
+            continue;
+        }
+        u8 tag = tags[k / 2] >> (k & 1 ? 4 : 0) & 15;
         u64 v = 0, above = i >= 8 ? words[i - 8] : 0;
         switch (tag) {
             case Zero: words[i] = 0; continue;
