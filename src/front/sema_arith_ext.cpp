@@ -1388,8 +1388,16 @@ Expr* Parser::convert_arg(Expr* e, Type* to) {
     if (to->kind == TypeKind::Ref && !to->copy_in && e->ty->is_class() && cxx())
         if (Expr* p = ref_user_conversion(e, to, false)) return p;
     if (to->kind == TypeKind::Ref && !to->copy_in && e->ty->is_struct() && cxx() && !to->base->is_class()
-        && !lib_base_of(to->base, e->ty))
+        && !lib_base_of(to->base, e->ty)) {
         if (Expr* c = ref_conversion(e, to->base, to)) return addr_of(c);
+        // A conversion to a const reference or to a value gives nothing that this reference can bind to.
+        if (to->base->is_owning() && !to->rref && !in_runtime() && !same_type(e->ty, to->base)
+            && ((to->pcv | to->base->cv) & (Type::cv_const | Type::cv_volatile)) != Type::cv_const) {
+            if (sfinae_fails()) return e;
+            fatal(e->loc, "cannot bind non-const lvalue reference of type '{}' to a value of type '{}'", Types::display(to),
+                  Types::display(e->ty));
+        }
+    }
     if (to->kind == TypeKind::Ref) {
         Type* base = to->base;
         if (base->is_class()) {

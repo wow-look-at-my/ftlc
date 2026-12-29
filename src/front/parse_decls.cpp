@@ -1621,6 +1621,7 @@ Type* Parser::struct_spec() {
         declare(name, EntryKind::Type, slot, 0, loc);
     }
     Type* st = slot;
+    if (cxx() && !anon && !nest && (fwd_decl || is(Tok::LBrace) || is(Tok::Colon))) shared_name(name, st, loc);
     if (view_filter_ && cxx() && !anon && class_body_depth_ > 0 && !st->sd->outer && !fn_ && !in_runtime())
         tu_view_decls_[st].push_back({static_cast<u32>(tu_count_), read_of_line(loc.line)});
     if (!anon && !lx_.attrs.empty()) {
@@ -1962,6 +1963,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         }
         if (EnumDef& d = enums_[enum_ty]; (scoped || fixed) && enum_ty->is_enum)
             d.scoped |= scoped, d.user_scoped |= scoped && !in_runtime(), d.fixed = true;
+        if (cxx() && !owner) shared_name(name, enum_ty, name_at);
         if (tkey && enum_ty->is_enum) tu_enums_.push_back({tkey, enum_ty, is(Tok::LBrace) ? enum_at : SIZE_MAX});
     } else if (cxx()) {
         if (!owner && depth() == 0 && class_body_depth_ == 0 && is(Tok::LBrace) && peek(1).kind == Tok::Ident) {
@@ -4551,12 +4553,16 @@ void Parser::using_directive() {
     if (depth() == 0) {
         forget_all_lookups();
         usize at = in_runtime() || pos_ < user_start_ ? 0 : pos_;
-        if (at && view_filter_)
-            using_views_[at] = {static_cast<u32>(tu_count_), read_of_line(toks_[at - 1].loc().line)};
+        const Pair<u32, u32> view{static_cast<u32>(tu_count_), at ? read_of_line(toks_[at - 1].loc().line) : 0};
+        if (at && view_filter_) using_views_[at] = {view};
         for (u32 n = cur_ns_;; n = nss_[n].parent) {
             bool known = false;
             for (usize i = 0; i < nss_[n].usings.size() && !known; ++i)
-                known = nss_[n].usings[i] == target && nss_[n].using_pos[i] <= at && using_visible(nss_[n].using_pos[i]);
+                if (nss_[n].usings[i] == target && nss_[n].using_pos[i] <= at && using_visible(nss_[n].using_pos[i])) {
+                    known = true;
+                    if (auto it = using_views_.find(nss_[n].using_pos[i]); at && it != using_views_.end() && !contains(it->second, view))
+                        it->second.push_back(view);
+                }
             if (!known) {
                 nss_[n].usings.push_back(target);
                 nss_[n].using_pos.push_back(at);

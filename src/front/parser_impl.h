@@ -3121,6 +3121,12 @@ class Parser {
     // A variable of an earlier unit to its copy in the next one.
     UnorderedMap<Var*, Var*> header_static_now_;
     Vec<Pair<u32, Type*>> group_tags_;
+    // A source file can declare a name and then read the header that declares it. The name is not local then.
+    void shared_name(u32 sym, const void* p, SrcLoc at) {
+        if ((tu_local_.empty() && group_local_.empty() && tu_tags_.empty() && group_tags_.empty()) || depth() != 0 || class_body_depth_ != 0 || in_tu_main(at)) return;
+        for (auto* l : {&tu_local_, &group_local_}) erase_if(*l, [&](const Pair<u32, void*>& x) { return x.first == sym && x.second == p; });
+        for (auto* l : {&tu_tags_, &group_tags_}) erase_if(*l, [&](const Pair<u32, Type*>& x) { return x.second == p; });
+    }
     [[gnu::noinline]] void tu_local(u32 sym, void* p, SrcLoc loc) {
         (in_group_header(loc) ? group_local_ : tu_local_).push_back({sym, p});
     }
@@ -4258,7 +4264,9 @@ class Parser {
     UnorderedMap<u64, NoUserOp> no_user_op_;
     UnorderedMap<u64, Pair<NoUserOp, i8>> cmp_memo_;
     Vec<usize> user_using_pos_;
-    UnorderedMap<usize, Pair<u32, u32>> using_views_;
+    // The place of a using-directive: each unit and read that has it. Headers can repeat a directive.
+    UnorderedMap<usize, Vec<Pair<u32, u32>>> using_views_;
+    bool using_seen(const Vec<Pair<u32, u32>>& views, usize unit) const;
     static constexpr i64 pattern_pack_marker = -7;
     Type* pattern_pack(usize from, usize to);
     UnorderedSet<const StructDef*> deleted_ctor_classes_;

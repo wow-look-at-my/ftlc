@@ -963,6 +963,7 @@ bool Parser::other_class_template(const Entry*& e, TemplateDef* td, bool fwd, Sr
     };
     const TemplateDef* old = e && other(*e) ? static_cast<const TemplateDef*>(e->p) : nullptr;
     if (old && (old->pos >= tu_start_ || same(old))) {
+        shared_name(td->name, old, loc.line ? loc : peek().loc());
         // A unit can read this declaration and not the earlier one.
         if (e->view && entry_views_[e->view - 1] != Pair<u32, u32>{u32(tu_count_), read_of_line(loc.line ? loc.line : peek().loc().line)}) {
             declare(td->name, EntryKind::Template, const_cast<TemplateDef*>(old), 0, loc);
@@ -3001,6 +3002,7 @@ void Parser::template_decl(TemplateDef* pre) {
             }
     if (e && e->kind == EntryKind::Template && !static_cast<TemplateDef*>(e->p)->is_class && e->rt == in_runtime()
         && static_cast<TemplateDef*>(e->p)->ns == td->ns) {
+        shared_name(name, e->p, toks_[td->pos].loc());
         TemplateDef* t = static_cast<TemplateDef*>(e->p);
         if (tu_main_lines_) {
             bool known = false;

@@ -607,24 +607,26 @@ u32 Parser::ns_depth(u32 n) const {
     return d;
 }
 
+bool Parser::using_seen(const Vec<Pair<u32, u32>>& views, usize unit) const {
+    return any_of(views, [&](Pair<u32, u32> v) {
+        return v.first == unit || (v.second && reads_have((*parse_setup.unit_reads)[unit], v.second));
+    });
+}
+
 bool Parser::using_visible(usize at) const {
-    if (at < tu_start_ && !using_views_.empty() && !in_instance() && tu_count_ < parse_setup.unit_reads->size())
+    const bool instance = in_instance();
+    if ((instance || at < tu_start_) && !using_views_.empty() && tu_count_ < parse_setup.unit_reads->size())
         if (auto it = using_views_.find(at); it != using_views_.end()) {
-            auto [first, read] = it->second;
-            auto sees = [&](usize unit) { return first == unit || (read && reads_have((*parse_setup.unit_reads)[unit], read)); };
+            // The text of a template sees the directives of its own unit, not those of the unit that asks for the instance.
+            if (instance) return using_seen(it->second, unit_at_pos());
             // Older text also has the directives of the unit that read it first.
             const usize pos = view_pos();
             const bool old = pos < tu_start_ && pos >= user_start_;
-            if (!sees(tu_count_) && !(old && sees(usize(std::ranges::upper_bound(past_tu_starts_, pos) - past_tu_starts_.begin()) - 1))) return false;
+            if (!using_seen(it->second, tu_count_)
+                && !(old && using_seen(it->second, usize(std::ranges::upper_bound(past_tu_starts_, pos) - past_tu_starts_.begin()) - 1)))
+                return false;
         }
-    if (in_instance()) {
-        // The text of a template sees the directives of its own unit, not those of the unit that asks for the instance.
-        auto it = using_views_.find(at);
-        const usize unit = it == using_views_.end() ? 0 : unit_at_pos();
-        return it == using_views_.end() || unit >= parse_setup.unit_reads->size() || it->second.first == unit
-            || (it->second.second && reads_have((*parse_setup.unit_reads)[unit], it->second.second));
-    }
-    if (at <= view_pos()) return true;
+    if (at <= view_pos() || instance) return true;
     for (Type* c = cur_class_; c; c = c->sd->outer)
         if (c->sd->tmpl) return true;
     return false;
