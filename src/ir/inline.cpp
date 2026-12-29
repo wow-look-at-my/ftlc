@@ -2615,6 +2615,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     && !(i->callee->attrs & FnAttr::NoInline) && !i->callee->calls_setjmp && inlining_edge(i, &f))
                     guard_calls[k].push_back(i);
             }
+    };
+    auto plan_guards = [&](usize k) {
         if (vector_only || !guarded(k)) return;
         Inliner::GuardPlan plan;
         for (Inst* c : guard_calls[k])
@@ -2649,14 +2651,14 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         for (usize s = from; s < to; ++s)
             for (Function* f : sccs[s])
                 if (calls.position(f) != ~u32{0}) ready.push_back(f);
-        // The collection also reads callees: it starts when no body moves.
+        // A plan also reads callees: it starts when no body moves.
         Vec<Function*> bodies;
         for (usize s = from; s < to; ++s) bodies.insert(bodies.end(), sccs[s].begin(), sccs[s].end());
-        for_each_function(m, bodies, [](Function& f) { finish_body(f); });
-        for_each_function(m, ready, [&](Function& f) {
-            collect(f, calls.position(&f));
-            f.global_uses = scan_global_uses(f, m.globals.size());
+        for_each_function(m, bodies, [&](Function& f) {
+            finish_body(f);
+            if (u32 k = calls.position(&f); k != ~u32{0}) collect(f, k), f.global_uses = scan_global_uses(f, m.globals.size());
         });
+        for_each_function(m, ready, [&](Function& f) { plan_guards(calls.position(&f)); });
         Vec<u32> gone;
         for (const Function* f : ready) {
             u32 k = calls.position(f);
@@ -2730,7 +2732,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             callees[k] = std::move(calls.every_listed(k));
             return;
         }
-        collect(f, k);
+        collect(f, k), plan_guards(k);
     });
     UnorderedSet<const Function*> changed_here;
     UnorderedMap<const Function*, usize> last_read;
