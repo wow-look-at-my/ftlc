@@ -3101,7 +3101,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         lx.preprocessed_arg = &pp_text;
     }
     lex_options.files = !plan.first_line.empty() ? &plan : nullptr;
-    if (front_units && src.size() >> 26) Cold::no_huge_pages();
+    if (front_units && src.size() >> 26) Cold::prepare();
     lex_options.defer_macros = deferred ? StringView(all_intrinsic_macros()) : StringView();
     if ((opt.deps || object || !embed_dirs.empty()) && lex_options.files)
         plan_find = exchange(plan.find, &find_noting_embeds);

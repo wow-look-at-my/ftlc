@@ -35,7 +35,8 @@ void trim_heap();
 // the packing. use() makes a buffer safe for a system call after that.
 void watch_heap(bool on);
 // A large link gives much memory back in parts. A huge page keeps its memory while any part of it is open.
-void no_huge_pages();
+// The allocator lists its large blocks from here on, so that the store finds them.
+void prepare();
 void use(const void* p, usize bytes);
 
 // True after the packing started. Work in address order then restores each block once, not once per item.
