@@ -8799,7 +8799,7 @@ void Parser::begin_tables() {
     ast_at = &ast_arena;
     ids_built_.clear();
     for (auto& [key, info] : fp_dispatchers_) info.built_fns = info.built_cls = SIZE_MAX;
-    built_callables_ = 0, dispatchers_settled_ = 0;
+    built_callables_ = 0, dispatchers_settled_ = fp_wide_seen_ = dispatchers_seen_ = 0;
     callable_mgr_ = nullptr;
 }
 

@@ -9633,6 +9633,7 @@ void Parser::parse_lazy(Func* f) {
     u32 sv_decltype = exchange(decltype_depth_, 0);
     bool sv_check = exchange(no_exc_check_, false);
     bool sv_sfinae = exchange(sfinae_, false);
+    ++lazy_parsed_;
     parse_lazy_body(f);
     sfinae_ = sv_sfinae;
     decltype_depth_ = sv_decltype;
@@ -9710,6 +9711,7 @@ void Parser::parse_lazy_body(Func* f) {
 }
 
 void Parser::drain_lazy() {
+    ++lazy_parsed_;
     do {
         while (!lazy_queue_.empty()) {
             Func* f = lazy_queue_.back();

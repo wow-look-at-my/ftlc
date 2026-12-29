@@ -3763,6 +3763,10 @@ class Parser {
     u64 fn_dispatcher_inputs() const;
     // The inputs of the last look at the dispatchers that changed nothing, or 0 to look again.
     u64 dispatchers_settled_ = 0;
+    // The lazy bodies parsed and the drains begun so far. Without a change of them and of fn_dispatcher_inputs() a scan of
+    // the functions finds what the last one found.
+    u64 lazy_parsed_ = 0, fp_wide_seen_ = 0, dispatchers_seen_ = 0;
+    u64 dispatcher_state() const { return fn_dispatcher_inputs() * 0x100000001b3 ^ lazy_parsed_; }
     Type* fp_shape(Type* t);
     struct LiveObj {
         Var* v;

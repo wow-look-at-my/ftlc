@@ -1472,7 +1472,7 @@ Expr* Parser::fp_wide_call(Expr* id, const Vec<Expr*>& args, bool sse, SrcLoc lo
         w = internal_func(interner().intern(sse ? "__ftl_fnptr_wide_f" : "__ftl_fnptr_wide"),
                           sse ? double_type : long_type, ps);
         w->attrs = FnAttr::Cold;
-        fp_wide_built_ = SIZE_MAX;
+        fp_wide_built_ = SIZE_MAX, fp_wide_seen_ = dispatchers_seen_ = 0;
     }
     Expr* c = mk(ExprKind::Call, w->ty->base, loc);
     c->fn = w;
@@ -1510,6 +1510,8 @@ Stmt* Parser::fp_raw_test(Func* raw, Func* in, Type* rt, SrcLoc loc) {
 }
 bool Parser::build_fp_wide() {
     if (fp_cast_fns_.empty() && fp_cast_from_.empty()) return false;
+    const u64 state = dispatcher_state();
+    if (state == fp_wide_seen_) return false;
     u64 in = fp_cast_fns_.size() * 31 + fp_cast_from_.size();
     auto mix = [&](u64 v) { in = (in ^ v) * 0x100000001b3; };
     auto mix_fn = [&](Func* f) {
@@ -1522,7 +1524,10 @@ bool Parser::build_fp_wide() {
         if (auto at = addr_taken_.find(k); at != addr_taken_.end())
             for (Func* f : at->second) mix_fn(f);
     }
-    if (in == fp_wide_inputs_ && fp_wide_built_ != SIZE_MAX) return false;
+    if (in == fp_wide_inputs_ && fp_wide_built_ != SIZE_MAX) {
+        fp_wide_seen_ = state;
+        return false;
+    }
     fp_wide_inputs_ = in;
     auto reaches_other = [&](const String& own, const StringSet* also, const String* taken) {
         Vec<const String*> work{&own};
@@ -1569,7 +1574,10 @@ bool Parser::build_fp_wide() {
     }
     bool more = fns.size() != fp_wide_fns_.size();
     fp_wide_fns_ = std::move(fns);
-    if (fp_wide_built_ == shape) return more;
+    if (fp_wide_built_ == shape) {
+        if (!more) fp_wide_seen_ = state;
+        return more;
+    }
     fp_wide_built_ = shape;
     SrcLoc loc{};
     for (int sse = 0; sse < 2; ++sse) {
@@ -1701,6 +1709,8 @@ bool Parser::build_fn_dispatchers() {
 }
 // Writes the bodies of the dispatchers whose functions changed. Without `bodies` it only uses the functions.
 bool Parser::write_fn_dispatchers(bool bodies) {
+    const u64 state = dispatcher_state();
+    if (!bodies && state == dispatchers_seen_) return false;
     bool changed = build_callable_manager();
     auto bare = [&](Type* t) {
         Override c_enums(c_enum_keys_, true);
@@ -2150,6 +2160,7 @@ bool Parser::write_fn_dispatchers(bool bodies) {
         no_function(outer);
         d->body = outer;
     }
+    if (!bodies && !changed && state == dispatcher_state()) dispatchers_seen_ = state;
     return changed;
 }
 
