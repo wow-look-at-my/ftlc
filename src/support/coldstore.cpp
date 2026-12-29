@@ -214,6 +214,8 @@ struct Chunk {
     Kind kind = Kind::Nodes;
     SpinLock lock;
     std::atomic<u64> used{0};
+    // Where an open block meets one that is not open. Each such place costs the kernel a memory area.
+    u32 cuts = 0;
     u8 state[chunk_blocks] = {};
     u32 size[chunk_blocks] = {};
     Cell* packed[chunk_blocks] = {};
@@ -221,10 +223,17 @@ struct Chunk {
 };
 
 constexpr usize max_chunks = usize{1} << 17;
+// The fault handler can hold a lock of the store, and the usual report reads memory that the store holds.
+[[noreturn]] void die(const char* what) {
+    char text[160];
+    int n = std::snprintf(text, sizeof text, "ftlc: error: %s (errno %d)\n", what, errno);
+    static_cast<void>(!::write(2, text, usize(n)));
+    _exit(1);
+}
 // The store cannot use malloc: the fault handler can run inside code that holds the allocator's lock.
 void* map_pages(usize n) {
     void* p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (p == MAP_FAILED) fatal("out of memory");
+    if (p == MAP_FAILED) die("out of memory");
     return p;
 }
 
@@ -296,6 +305,8 @@ struct Store {
     std::atomic<usize> chunks{0};
     std::atomic<i64> open_bytes{0}, stored{0}, packed{0};
     std::atomic<u64> restores{0}, faults{0};
+    std::atomic<i64> cuts{0};
+    i64 most_areas = 65530;
     // The store keeps the resident memory of the process below the limit. The budget is its share for open blocks.
     i64 limit = 0;
     std::atomic<i64> budget{0};
@@ -403,6 +414,13 @@ void store_block(Chunk& c, usize b) {
 constexpr u64 recent_faults = 64;
 bool just_used(const Chunk& c) { return c.used && store().faults - c.used < recent_faults; }
 
+// The caller holds the chunk's lock.
+void count_cuts(Chunk& c) {
+    u32 n = 0;
+    for (usize b = 1; c.live && b < chunk_blocks; ++b) n += (c.state[b] == Open) != (c.state[b - 1] == Open);
+    store().cuts += i64(n) - i64(std::exchange(c.cuts, n));
+}
+
 void visit(Chunk& c) {
     if (just_used(c) || !c.lock.try_lock()) return;
     if (c.live) {
@@ -415,6 +433,7 @@ void visit(Chunk& c) {
                 b = e - 1;
             }
     }
+    count_cuts(c);
     c.lock.unlock();
 }
 
@@ -451,7 +470,7 @@ void restore_stored(Chunk& c, usize b) {
     unpack(form, c.base + b * block_size, reinterpret_cast<u64*>(words));
     give_buffer(form);
     // No other thread sees a part of the block: the page is still protected.
-    if (!copy_block(c, b, words, false)) fatal("internal: the cold store cannot restore a block: {}", std::strerror(errno));
+    if (!copy_block(c, b, words, false)) die("internal: the cold store cannot restore a block");
     give_buffer(words);
     s.pool(c).give(c.packed[b], c.size[b]);
     s.open_bytes += i64(block_size), s.stored -= i64(block_size), s.packed -= i64(c.size[b]);
@@ -469,11 +488,22 @@ bool restore(uptr addr) {
     {
         SpinGuard g(c->lock);
         if (!c->live) return false;
-        if (c->state[b] == Stored) was_stored = true, restore_stored(*c, b);
-        if (c->state[b] == Watched) {
-            if (!protect(*c, b, 1, PROT_READ | PROT_WRITE)) fatal("out of memory: too many memory areas (vm.max_map_count)");
-            c->state[b] = Open;
+        if (c->state[b] != Open) {
+            // The kernel has a limit for memory areas. Near it a fault opens the neighbours too, which joins areas.
+            i64 room = s.most_areas - i64(s.chunks.load(std::memory_order_relaxed)) - 4096;
+            usize wide = s.cuts > room / 4 * 3 ? chunk_blocks : s.cuts > room / 2 ? 8 : 1;
+            for (;; wide = chunk_blocks) {
+                usize from = b / wide * wide;
+                for (usize k = from; k < from + wide; ++k)
+                    if (c->state[k] == Stored) was_stored = true, restore_stored(*c, k);
+                if (protect(*c, from, wide, PROT_READ | PROT_WRITE)) {
+                    std::fill(c->state + from, c->state + from + wide, u8(Open));
+                    break;
+                }
+                if (wide == chunk_blocks) die("out of memory: too many memory areas (vm.max_map_count)");
+            }
             c->used = ++s.faults;
+            count_cuts(*c);
         }
     }
     if (was_stored && s.restores % 16 == 0) measure();
@@ -494,6 +524,12 @@ void on_fault(int sig, siginfo_t* info, void* context) {
 
 bool start() {
     Store& s = store();
+    if (const char* e = std::getenv("FTLC_COLD_AREAS")) s.most_areas = std::atoll(e);
+    else if (int fd = ::open("/proc/sys/vm/max_map_count", O_RDONLY | O_CLOEXEC); fd >= 0) {
+        char text[32] = {};
+        if (pread(fd, text, sizeof text - 1, 0) > 0) s.most_areas = std::max(std::atoll(text), 8192ll);
+        ::close(fd);
+    }
     s.mem = ::open("/proc/self/mem", O_RDWR | O_CLOEXEC);
     if (s.mem < 0) return false;
     // A system can forbid a write to a protected page.
@@ -545,6 +581,7 @@ bool enroll(uptr base, Kind kind, const u8* state) {
     std::copy(state, state + chunk_blocks, c->state);
     s.open_bytes += i64(std::count(state, state + chunk_blocks, u8(Open)) * block_size);
     c->live = true;
+    count_cuts(*c);
     return true;
 }
 
@@ -650,6 +687,7 @@ void remove(void* chunk) {
     SpinGuard g(c->lock);
     if (!c->live) return;
     c->live = false;
+    count_cuts(*c);
     for (usize b = 0; b < chunk_blocks; ++b) {
         if (c->state[b] != Stored) {
             s.open_bytes -= i64(block_size);
@@ -703,6 +741,7 @@ void pack_range(const void* p, usize bytes) {
         SpinGuard g(c->lock);
         usize b = (at - c->base) / block_size;
         if (c->live && (c->state[b] == Open || c->state[b] == Watched)) store_block(*c, b);
+        count_cuts(*c);
     }
 }
 
@@ -745,7 +784,7 @@ void report(const char* when) {
                 else ++open[usize(c.kind)];
     static const char* names[] = {"nodes", "tree", "tokens", "text", "names", "heap", "ir", "body", "body2"};
     for (usize k = 0; k < kinds; ++k) known += (open[k] >> 4) + (s.pools[k].mapped >> 20);
-    std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
+    std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores, %zu cuts; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), usize(max<i64>(s.cuts, 0)), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
     for (usize k = 0; k < kinds; ++k)
         std::fprintf(stderr, " %s %zu/%zu/%zu/%zu", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20);
     std::fputc(10, stderr);
