@@ -3958,6 +3958,10 @@ struct Preprocessor {
         next_counter = 0, pushed_macros.clear(), user_macros.clear(), poisoned.clear();
         program_files->unit_includes.push_back(std::move(unit_includes));
         if (share) note_unit_reads();
+#if defined(__FTLC__)
+        // The room of a large output is reserved: the buffer does not move.
+        if (dst->size() >> 24) Cold::add_range(dst->data(), dst->size() * sizeof(Token), Cold::Kind::Tokens);
+#endif
         if (++unit_at == program_files->units.size()) return false;
         static const u32 sym_tu_end = interner().intern("__ftl_tu_end");
         Token end = in[i];

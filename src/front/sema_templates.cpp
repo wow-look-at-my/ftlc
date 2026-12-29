@@ -2938,7 +2938,7 @@ void Parser::template_decl(TemplateDef* pre) {
             }))
             return;
         owner->members.push_back(td);
-        if (in_tu_main(toks_[td->pos].loc())) unit_member_defs_ = true;
+        if (in_tu_main(toks_[td->pos].loc())) unit_member_owners_.push_back(owner);
         if (td->outer && td->outer->params.empty()) owner->own_member_defs = true;
         if (td->static_data && !td->outer)
             for (Type* inst : instances_so_far(owner))
@@ -3707,8 +3707,7 @@ Vec<TArg> Parser::parse_template_arg_list(TemplateDef* td_in, const Vec<Template
                     for (fe = fe->a; fe->kind == ExprKind::Cast && fe->a->ty->is_ptr();) fe = fe->a;
                 Func* afn = fe->kind == ExprKind::FuncRef ? fe->fn : nullptr;
                 auto fn_of_id = [&](i64 id) {
-                    for (auto& [f, fid] : func_ids_)
-                        if (fid == id) afn = f;
+                    if (Func* f = func_of_id(id)) afn = f;
                 };
                 if (fe->kind == ExprKind::Int && fe->ival > 0 && fe->ty->is_ptr() && !fe->ty->mem_of
                     && fe->ty->base->kind == TypeKind::Func)
@@ -5003,8 +5002,7 @@ Expr* Parser::nttp_default_overload(Expr* e, TemplateDef* td, const Vec<TArg>& g
 Func* Parser::nttp_default_func(Expr* e) {
     if (e->kind == ExprKind::FuncRef) return several_fns(e) ? nullptr : e->fn;
     if (e->kind == ExprKind::Int && e->ival > 0 && e->ty->is_ptr() && !e->ty->mem_of && e->ty->base->kind == TypeKind::Func)
-        for (auto& [f, id] : func_ids_)
-            if (id == e->ival) return f;
+        return func_of_id(e->ival);
     return nullptr;
 }
 
@@ -9635,6 +9633,7 @@ void Parser::parse_lazy(Func* f) {
     u32 sv_decltype = exchange(decltype_depth_, 0);
     bool sv_check = exchange(no_exc_check_, false);
     bool sv_sfinae = exchange(sfinae_, false);
+    ++lazy_parsed_;
     parse_lazy_body(f);
     sfinae_ = sv_sfinae;
     decltype_depth_ = sv_decltype;
@@ -9712,6 +9711,7 @@ void Parser::parse_lazy_body(Func* f) {
 }
 
 void Parser::drain_lazy() {
+    ++lazy_parsed_;
     do {
         while (!lazy_queue_.empty()) {
             Func* f = lazy_queue_.back();

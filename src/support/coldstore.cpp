@@ -9,7 +9,8 @@ namespace Ftl::Cold {
 
 // A 4-bit tag per word, then the payload of each word in order.
 namespace {
-enum Tag : u8 { Zero, Same, Near16, Near32, Byte, Self, Low32, Raw, Loc8, Loc16 };
+// Again: as far from the word before as that one from its own. Step: a small distance from the word before, in units of 8.
+enum Tag : u8 { Zero, Same, Near16, Near32, Byte, Self, Low32, Raw, Loc8, Loc16, Again, Step };
 struct Dict {
     u64 by_page[256] = {};
     u64 by_half[64] = {};
@@ -80,8 +81,17 @@ void unpack_text(const u8* p, u8* out) {
 
 usize pack_words(const u64* words, uptr at, u8* out) {
     Dict d;
-    u8* p = out + block_words / 2;
-    for (usize i = 0; i < block_words; ++i) {
+    // Most groups of words are zero in a heap with many holes: they have one bit and no tags.
+    std::fill(out, out + groups / 8, u8(0));
+    usize full = 0;
+    for (usize g = 0; g < groups; ++g)
+        if (std::any_of(words + g * group_words, words + (g + 1) * group_words, [](u64 v) { return v != 0; })) out[g / 8] |= u8(1 << g % 8), ++full;
+    u8 *tags = out + groups / 8, *p = tags + full * group_words / 2;
+    for (usize i = 0, k = 0; i < block_words; ++i, ++k) {
+        if (i % group_words == 0 && !(out[i / group_words / 8] >> i / group_words % 8 & 1)) {
+            i += group_words - 1, --k;
+            continue;
+        }
         u64 v = words[i];
         u8 tag = Zero;
         if (v) {
@@ -90,10 +100,13 @@ usize pack_words(const u64* words, uptr at, u8* out) {
             u64 above = i >= 8 ? words[i - 8] : 0;
             i64 line = i64(u32(v)) - i64(u32(above));
             u32 hi = u32(v >> 32);
-            if (d.by_page[slot] == v) tag = Same, put(p, u8(slot));
+            u64 before = i ? words[i - 1] : 0, step = v - before;
+            if (i > 1 && step == before - words[i - 2] && v >> 32) tag = Again, d.note(v);
+            else if (d.by_page[slot] == v) tag = Same, put(p, u8(slot));
             else if (v < 256) tag = Byte, put(p, u8(v));
             else {
-                if ((self & 7) == 0 && self >= -(i64{1} << 18) && self < i64{1} << 18) tag = Self, put(p, i16(self >> 3));
+                if (i && hi && (step & 7) == 0 && i64(step) >= -1024 && i64(step) < 1024) tag = Step, put(p, i8(i64(step) >> 3));
+                else if ((self & 7) == 0 && self >= -(i64{1} << 18) && self < i64{1} << 18) tag = Self, put(p, i16(self >> 3));
                 else if (hi < 256 && line >= -128 && line < 128) tag = Loc8, put(p, i8(line)), put(p, u8(hi));
                 else if ((d.by_page[slot] ^ v) >> 16 == 0) tag = Near16, put(p, u8(slot)), put(p, u16(v));
                 else if (hi < 65536 && line >= -128 && line < 128) tag = Loc16, put(p, i8(line)), put(p, u16(hi));
@@ -103,23 +116,32 @@ usize pack_words(const u64* words, uptr at, u8* out) {
                 d.note(v);
             }
         }
-        if (i & 1) out[i / 2] = u8(out[i / 2] | tag << 4);
-        else out[i / 2] = tag;
+        if (k & 1) tags[k / 2] = u8(tags[k / 2] | tag << 4);
+        else tags[k / 2] = tag;
     }
     return usize(p - out);
 }
 
 void unpack_words(const u8* in, uptr at, u64* words) {
     Dict d;
-    const u8* p = in + block_words / 2;
-    for (usize i = 0; i < block_words; ++i) {
-        u8 tag = in[i / 2] >> (i & 1 ? 4 : 0) & 15;
+    usize full = 0;
+    for (usize g = 0; g < groups / 8; ++g) full += usize(std::popcount(in[g]));
+    const u8 *tags = in + groups / 8, *p = tags + full * group_words / 2;
+    for (usize i = 0, k = 0; i < block_words; ++i, ++k) {
+        if (i % group_words == 0 && !(in[i / group_words / 8] >> i / group_words % 8 & 1)) {
+            std::fill(words + i, words + i + group_words, u64{0});
+            i += group_words - 1, --k;
+            continue;
+        }
+        u8 tag = tags[k / 2] >> (k & 1 ? 4 : 0) & 15;
         u64 v = 0, above = i >= 8 ? words[i - 8] : 0;
         switch (tag) {
             case Zero: words[i] = 0; continue;
             case Same: words[i] = d.by_page[take<u8>(p)]; continue;
             case Byte: words[i] = take<u8>(p); continue;
             case Self: v = u64(i64(at + 8 * i) + i64(take<i16>(p)) * 8); break;
+            case Again: v = 2 * words[i - 1] - words[i - 2]; break;
+            case Step: v = words[i - 1] + u64(i64(take<i8>(p)) * 8); break;
             case Loc8:
             case Loc16: {
                 u32 lo = u32(above) + u32(i32(take<i8>(p)));
@@ -175,11 +197,15 @@ void unpack(const u8* in, uptr at, u64* words) {
 #include <unistd.h>
 
 #if defined(__FTLC__)
-// FTLC's own allocator: its heap chunks, and the reservations of large vectors.
+// FTLC's own allocator: its heap chunks, the reservations of large vectors, and the other large blocks.
 extern "C" {
 extern __attribute__((weak)) long __ftl_chunk_log[4096];
 extern __attribute__((weak)) char* __ftl_reserved[256];
 extern __attribute__((weak)) void (*__ftl_reserved_gone)(void*, long);
+extern __attribute__((weak)) void (*__ftl_pages_dropped)(void*, long);
+extern __attribute__((weak)) void (*__ftl_heap_grew)();
+extern __attribute__((weak)) int __ftl_big_watch;
+__attribute__((weak)) void __ftl_big_each(int (*f)(char*, long));
 __attribute__((weak)) void __ftl_heap_retire(void);
 }
 #endif
@@ -211,9 +237,11 @@ struct Cell;
 struct Chunk {
     uptr base = 0;
     bool live = false;
-    Phase phase = Phase::Front;
+    Kind kind = Kind::Nodes;
     SpinLock lock;
     std::atomic<u64> used{0};
+    // Where an open block meets one that is not open. Each such place costs the kernel a memory area.
+    u32 cuts = 0;
     u8 state[chunk_blocks] = {};
     u32 size[chunk_blocks] = {};
     Cell* packed[chunk_blocks] = {};
@@ -221,13 +249,27 @@ struct Chunk {
 };
 
 constexpr usize max_chunks = usize{1} << 17;
+// The fault handler can hold a lock of the store, and the usual report reads memory that the store holds.
+[[noreturn]] void die(const char* what) {
+    char text[160];
+    int n = std::snprintf(text, sizeof text, "ftlc: error: %s (errno %d)\n", what, errno);
+    static_cast<void>(!::write(2, text, usize(n)));
+    _exit(1);
+}
 // The store cannot use malloc: the fault handler can run inside code that holds the allocator's lock.
 void* map_pages(usize n) {
     void* p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (p == MAP_FAILED) fatal("out of memory");
+    if (p == MAP_FAILED) die("out of memory");
     return p;
 }
 
+void* map_aligned(usize n) {
+    char* p = static_cast<char*>(map_pages(2 * n));
+    char* at = reinterpret_cast<char*>((reinterpret_cast<uptr>(p) + n - 1) & ~(n - 1));
+    if (at > p) munmap(p, usize(at - p));
+    munmap(at + n, usize(p + n - at));
+    return at;
+}
 // A packed block is a chain of cells, so a free cell serves a block of any size.
 struct Cell {
     static constexpr usize payload = 1024 - sizeof(void*);
@@ -235,29 +277,37 @@ struct Cell {
     u8 bytes[payload];
 };
 struct Pool {
-    static constexpr usize slab = usize{32} << 20;
+    static constexpr usize slab = usize{4} << 20;
     SpinLock lock;
     Cell* free = nullptr;
     char *cur = nullptr, *end = nullptr;
-    // The first cell of a slab holds the address of the slab before it.
-    char* slabs = nullptr;
-    usize used = 0;
+    // The first cell of a slab. A slab starts at a multiple of its size.
+    struct Head {
+        Head* before;
+        usize free;
+        bool kept, closed;
+    };
+    Head* slabs = nullptr;
+    bool closing = false;
+    static Head* head_of(const void* p) { return reinterpret_cast<Head*>(reinterpret_cast<uptr>(p) & ~(slab - 1)); }
+    // The caller holds the lock.
+    Cell* take() {
+        if (free) return std::exchange(free, free->next);
+        if (cur == end) {
+            cur = static_cast<char*>(map_aligned(slab)), end = cur + slab, mapped += slab;
+            slabs = new (cur) Head{slabs, 0, false, false};
+            cur += sizeof(Cell);
+        }
+        return reinterpret_cast<Cell*>(std::exchange(cur, cur + sizeof(Cell)));
+    }
+    usize used = 0, mapped = 0;
     static usize cells(usize n) { return (n + Cell::payload - 1) / Cell::payload; }
     Cell* put(const u8* p, usize n) {
         Cell *head = nullptr, **to = &head;
         {
             SpinGuard g(lock);
             for (usize left = cells(n); left; --left) {
-                if (free) {
-                    *to = free, free = free->next;
-                } else {
-                    if (cur == end) {
-                        cur = static_cast<char*>(map_pages(slab)), end = cur + slab;
-                        std::memcpy(cur, &slabs, sizeof slabs), slabs = cur;
-                        cur += sizeof(Cell);
-                    }
-                    *to = reinterpret_cast<Cell*>(cur), cur += sizeof(Cell);
-                }
+                *to = take();
                 ++used, to = &(*to)->next;
             }
             *to = nullptr;
@@ -279,14 +329,62 @@ struct Pool {
         Cell* last = head;
         while (last->next) last = last->next;
         SpinGuard g(lock);
-        last->next = free, free = head;
-        if (used -= cells(n)) return;
-        while (slabs) {
-            char* s = slabs;
-            std::memcpy(&slabs, s, sizeof slabs);
-            munmap(s, slab);
+        used -= cells(n);
+        if (closing) {
+            // A closed slab goes away: no block may get its cells.
+            for (Cell* c = head; c;) {
+                Cell* next = c->next;
+                if (!head_of(c)->closed) c->next = free, free = c;
+                c = next;
+            }
+            return;
         }
+        last->next = free, free = head;
+        if (used) return;
+        while (slabs) munmap(std::exchange(slabs, slabs->before), slab), mapped -= slab;
         cur = end = nullptr, free = nullptr;
+    }
+    usize waste() const { return mapped > used * sizeof(Cell) ? mapped - used * sizeof(Cell) : 0; }
+    // Closes the emptiest slabs, as far as the others have room for their cells. Returns false when there is none.
+    bool close_slabs() {
+        SpinGuard g(lock);
+        if (closing || !slabs) return false;
+        for (Head* h = slabs; h; h = h->before) h->free = 0, h->kept = h->closed = false;
+        for (Cell* c = free; c; c = c->next) ++head_of(c)->free;
+        constexpr usize room = slab / sizeof(Cell) - 1;
+        usize have = 0, open = 0, all = 0;
+        for (Head* h = slabs; h; h = h->before) ++all;
+        // The slab with the end of the pool stays.
+        if (cur != end) slabs->kept = true, have = room, ++open, slabs->free += usize(end - cur) / sizeof(Cell);
+        for (usize want = used + used / 32 + room / 4; have < want && open < all; have += room, ++open) {
+            Head* best = nullptr;
+            for (Head* h = slabs; h; h = h->before)
+                if (!h->kept && (!best || h->free < best->free)) best = h;
+            best->kept = true;
+        }
+        if (open == all) return false;
+        for (Head* h = slabs; h; h = h->before) h->closed = !h->kept;
+        Cell** to = &free;
+        for (Cell* c = free; c; c = c->next)
+            if (!head_of(c)->closed) *to = c, to = &c->next;
+        *to = nullptr;
+        return closing = true;
+    }
+    // Moves the cells of a chain out of the closed slabs.
+    void move(Cell** link) {
+        SpinGuard g(lock);
+        for (; *link; link = &(*link)->next) {
+            if (!head_of(*link)->closed) continue;
+            Cell* c = take();
+            *c = **link, *link = c;
+        }
+    }
+    void drop_slabs() {
+        SpinGuard g(lock);
+        for (Head** link = &slabs; *link;)
+            if (Head* h = *link; h->closed) *link = h->before, munmap(h, slab), mapped -= slab;
+            else link = &h->before;
+        closing = false;
     }
 };
 
@@ -296,6 +394,8 @@ struct Store {
     std::atomic<usize> chunks{0};
     std::atomic<i64> open_bytes{0}, stored{0}, packed{0};
     std::atomic<u64> restores{0}, faults{0};
+    std::atomic<i64> cuts{0};
+    i64 most_areas = 65530;
     // The store keeps the resident memory of the process below the limit. The budget is its share for open blocks.
     i64 limit = 0;
     std::atomic<i64> budget{0};
@@ -307,8 +407,8 @@ struct Store {
     std::atomic<bool> paused{false};
     u32 since_scan = ~0u >> 1;
     SpinLock adding;
-    Pool pools[2];
-    Pool& pool(const Chunk& c) { return pools[usize(c.phase)]; }
+    Pool pools[kinds];
+    Pool& pool(const Chunk& c) { return pools[usize(c.kind)]; }
     // A buffer for one block in the handler, whose stack is small.
     struct Buffer { Buffer* next; };
     Buffer* buffers = nullptr;
@@ -368,19 +468,43 @@ void give_buffer(u8* p) {
 
 bool protect(const Chunk& c, usize b, usize n, int prot) { return mprotect(c.at(b), n * block_size, prot) == 0; }
 
+bool copy_block(const Chunk& c, usize b, u8* words, bool in) {
+    // This access goes round the page protection.
+    for (usize done = 0; done < block_size;) {
+        auto at = static_cast<off_t>(c.base + b * block_size + done);
+        long k = in ? pread(store().mem, words + done, block_size - done, at) : pwrite(store().mem, words + done, block_size - done, at);
+        if (k <= 0) return false;
+        done += usize(k);
+    }
+    return true;
+}
+
 void store_block(Chunk& c, usize b) {
     Store& s = store();
-    // A reader can go on until the pages go away. A writer faults and waits for the chunk's lock.
-    if (!protect(c, b, 1, PROT_READ)) return;
-    u8* out = take_buffer();
-    usize n = pack(reinterpret_cast<const u64*>(c.at(b)), c.base + b * block_size, out);
-    Cell* keep = s.pool(c).put(out, n);
-    give_buffer(out);
-    if (!protect(c, b, 1, PROT_NONE)) {
-        s.pool(c).give(keep, n);
-        c.state[b] = protect(c, b, 1, PROT_READ | PROT_WRITE) ? Open : Watched;
-        return;
+    // No thread can use the block now: one that tries waits for the lock of the chunk.
+    if (c.state[b] == Open && !protect(c, b, 1, PROT_NONE)) return;
+    c.state[b] = Watched;
+    u8 *words = take_buffer(), *out = take_buffer();
+    // A block of zeros needs no cells.
+    bool zero = false;
+    Cell* keep = nullptr;
+    usize n = 0;
+    if (copy_block(c, b, words, true)) {
+        const u64* w = reinterpret_cast<const u64*>(words);
+        zero = std::all_of(w, w + block_size / 8, [](u64 v) { return v == 0; });
+        if (!zero) {
+            n = pack(w, c.base + b * block_size, out);
+            if (verify_memo_on) [[unlikely]] {
+                u8* back = take_buffer();
+                unpack(out, c.base + b * block_size, reinterpret_cast<u64*>(back));
+                if (std::memcmp(back, words, block_size) != 0) die("internal: the cold store packed a block wrong");
+                give_buffer(back);
+            }
+            keep = s.pool(c).put(out, n);
+        }
     }
+    give_buffer(words), give_buffer(out);
+    if (!keep && !zero) return;
     madvise(c.at(b), block_size, MADV_DONTNEED);
     c.packed[b] = keep, c.size[b] = u32(n), c.state[b] = Stored;
     s.open_bytes -= i64(block_size), s.stored += i64(block_size), s.packed += i64(n);
@@ -390,6 +514,13 @@ void store_block(Chunk& c, usize b) {
 // open, or the thread could wait forever for all of them.
 constexpr u64 recent_faults = 64;
 bool just_used(const Chunk& c) { return c.used && store().faults - c.used < recent_faults; }
+
+// The caller holds the chunk's lock.
+void count_cuts(Chunk& c) {
+    u32 n = 0;
+    for (usize b = 1; c.live && b < chunk_blocks; ++b) n += (c.state[b] == Open) != (c.state[b - 1] == Open);
+    store().cuts += i64(n) - i64(std::exchange(c.cuts, n));
+}
 
 void visit(Chunk& c) {
     if (just_used(c) || !c.lock.try_lock()) return;
@@ -403,7 +534,22 @@ void visit(Chunk& c) {
                 b = e - 1;
             }
     }
+    count_cuts(c);
     c.lock.unlock();
+}
+
+// Blocks that come back leave holes in a pool. This moves the cells together and gives the empty slabs back.
+void compact(Kind kind) {
+    Store& s = store();
+    Pool& p = s.pools[usize(kind)];
+    if (!p.close_slabs()) return;
+    for (usize k = 0; k < s.chunks.load(std::memory_order_acquire); ++k) {
+        Chunk& c = *s.ring[k];
+        SpinGuard g(c.lock);
+        for (usize b = 0; c.live && c.kind == kind && b < chunk_blocks; ++b)
+            if (c.state[b] == Stored) p.move(&c.packed[b]);
+    }
+    p.drop_slabs();
 }
 
 // The hand goes round the chunks. A block that no code used since the last visit goes to the store.
@@ -427,31 +573,31 @@ void evict(i64 goal, usize steps) {
             for (usize j; (j = next.fetch_add(1, std::memory_order_relaxed)) < k;) visit(*s.ring[(from + j) % n]);
         });
     }
+    for (usize k = 0; alone && k < kinds; ++k)
+        if (usize w = s.pools[k].waste(); w > 8 * Pool::slab && w > s.pools[k].mapped / 4) compact(Kind(k));
     s.evictors.fetch_sub(1);
 }
 
 // The caller holds the chunk's lock.
 void restore_stored(Chunk& c, usize b) {
     Store& s = store();
-    u8* words = take_buffer();
-    u8* form = take_buffer();
-    Pool::get(c.packed[b], c.size[b], form);
-    unpack(form, c.base + b * block_size, reinterpret_cast<u64*>(words));
-    give_buffer(form);
-    // The write goes round the page protection, so no other thread can see a part of the block.
-    for (usize done = 0; done < block_size;) {
-        long k = pwrite(s.mem, words + done, block_size - done, static_cast<off_t>(c.base + b * block_size + done));
-        if (k <= 0) fatal("internal: the cold store cannot restore a block: {}", std::strerror(errno));
-        done += usize(k);
+    if (c.packed[b]) {
+        u8 *words = take_buffer(), *form = take_buffer();
+        Pool::get(c.packed[b], c.size[b], form);
+        unpack(form, c.base + b * block_size, reinterpret_cast<u64*>(words));
+        give_buffer(form);
+        // No other thread sees a part of the block: the page is still protected.
+        if (!copy_block(c, b, words, false)) die("internal: the cold store cannot restore a block");
+        give_buffer(words);
+        s.pool(c).give(c.packed[b], c.size[b]);
     }
-    give_buffer(words);
-    s.pool(c).give(c.packed[b], c.size[b]);
     s.open_bytes += i64(block_size), s.stored -= i64(block_size), s.packed -= i64(c.size[b]);
     c.packed[b] = nullptr;
     c.state[b] = Watched;
     ++s.restores;
 }
 
+void scan();
 bool restore(uptr addr) {
     Store& s = store();
     Chunk* c = find_chunk(addr & ~uptr(arena_chunk_size - 1));
@@ -461,14 +607,36 @@ bool restore(uptr addr) {
     {
         SpinGuard g(c->lock);
         if (!c->live) return false;
-        if (c->state[b] == Stored) was_stored = true, restore_stored(*c, b);
-        if (c->state[b] == Watched) {
-            if (!protect(*c, b, 1, PROT_READ | PROT_WRITE)) fatal("out of memory: too many memory areas (vm.max_map_count)");
-            c->state[b] = Open;
+        if (c->state[b] != Open) {
+            // The kernel has a limit for memory areas. Near it a fault opens the neighbours too, which joins areas.
+            // Watched neighbours cost nothing. Stored ones come back only when the limit is very close.
+            i64 room = s.most_areas - i64(s.chunks.load(std::memory_order_relaxed)) - 4096;
+            usize wide = s.cuts > room / 8 * 7 ? chunk_blocks : s.cuts > room / 2 ? 8 : 1;
+            bool unpack = s.cuts > room / 4 * 3;
+            for (;; wide = chunk_blocks, unpack = true) {
+                usize from = b / wide * wide, to = from + wide;
+                if (c->state[b] == Stored) was_stored = true, restore_stored(*c, b);
+                if (unpack) {
+                    for (usize k = from; k < to; ++k)
+                        if (c->state[k] == Stored) was_stored = true, restore_stored(*c, k);
+                } else {
+                    const usize low = from, high = to;
+                    for (from = b; from > low && c->state[from - 1] != Stored;) --from;
+                    for (to = b + 1; to < high && c->state[to] != Stored;) ++to;
+                }
+                if (protect(*c, from, to - from, PROT_READ | PROT_WRITE)) {
+                    std::fill(c->state + from, c->state + to, u8(Open));
+                    break;
+                }
+                if (unpack && wide == chunk_blocks) die("out of memory: too many memory areas (vm.max_map_count)");
+            }
             c->used = ++s.faults;
+            count_cuts(*c);
         }
     }
     if (was_stored && s.restores % 16 == 0) measure();
+    // The heap can grow without a new arena.
+    if (was_stored && s.heap && s.restores % 4096 == 0 && s.adding.try_lock()) scan(), s.adding.unlock();
     if (was_stored && s.open_bytes > s.budget) evict(s.budget, 4);
     return true;
 }
@@ -484,8 +652,38 @@ void on_fault(int sig, siginfo_t* info, void* context) {
     sigaction(SIGSEGV, &store().before, nullptr);
 }
 
+// The program gave these pages back to the system. A block that the store holds becomes zero too.
+void clear(void* p, long n) {
+    Store& s = store();
+    uptr at = (reinterpret_cast<uptr>(p) + block_size - 1) & ~uptr(block_size - 1), end = reinterpret_cast<uptr>(p) + usize(n);
+    for (; at + block_size <= end; at += block_size) {
+        Chunk* c = find_chunk(at & ~uptr(arena_chunk_size - 1));
+        if (!c) continue;
+        SpinGuard g(c->lock);
+        usize b = (at - c->base) / block_size;
+        if (!c->live || c->state[b] != Stored || !c->packed[b]) continue;
+        s.pool(*c).give(c->packed[b], c->size[b]);
+        s.packed -= i64(c->size[b]);
+        c->packed[b] = nullptr, c->size[b] = 0;
+    }
+}
+// The heap has a new chunk. This runs inside malloc: it cannot allocate or ask other threads for help.
+void grew() {
+    Store& s = store();
+    if (!s.heap || s.paused) return;
+    if (s.adding.try_lock()) scan(), s.adding.unlock();
+    measure();
+    const i64 goal = s.budget - s.limit / 64;
+    for (usize n = s.chunks.load() / 32 + 1; n-- && s.open_bytes > goal;) evict(goal, 64);
+}
 bool start() {
     Store& s = store();
+    if (const char* e = std::getenv("FTLC_COLD_AREAS")) s.most_areas = std::atoll(e);
+    else if (int fd = ::open("/proc/sys/vm/max_map_count", O_RDONLY | O_CLOEXEC); fd >= 0) {
+        char text[32] = {};
+        if (pread(fd, text, sizeof text - 1, 0) > 0) s.most_areas = std::max(std::atoll(text), 8192ll);
+        ::close(fd);
+    }
     s.mem = ::open("/proc/self/mem", O_RDWR | O_CLOEXEC);
     if (s.mem < 0) return false;
     // A system can forbid a write to a protected page.
@@ -500,9 +698,10 @@ bool start() {
         ::close(s.mem);
         return false;
     }
-    // A huge page keeps its memory while any part of it is open.
-    prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    prepare();
 #if defined(__FTLC__)
+    if (&__ftl_pages_dropped) __ftl_pages_dropped = clear;
+    if (&__ftl_heap_grew) __ftl_heap_grew = grew;
     if (&__ftl_reserved_gone)
         __ftl_reserved_gone = [](void* p, long n) {
             for (uptr at = reinterpret_cast<uptr>(p), end = at + usize(n); at < end; at += arena_chunk_size) remove(reinterpret_cast<void*>(at));
@@ -515,7 +714,7 @@ bool start() {
 }
 
 // The caller holds 'adding'.
-bool enroll(uptr base, Phase phase, const u8* state) {
+bool enroll(uptr base, Kind kind, const u8* state) {
     Store& s = store();
     Chunk* c = find_chunk(base);
     if (!c) {
@@ -534,10 +733,11 @@ bool enroll(uptr base, Phase phase, const u8* state) {
         s.chunks.store(n + 1, std::memory_order_release);
     }
     SpinGuard g(c->lock);
-    c->phase = phase;
+    c->kind = kind;
     std::copy(state, state + chunk_blocks, c->state);
     s.open_bytes += i64(std::count(state, state + chunk_blocks, u8(Open)) * block_size);
     c->live = true;
+    count_cuts(*c);
     return true;
 }
 
@@ -566,19 +766,42 @@ void scan_vectors() {
             unsigned char in[arena_chunk_size / 4096];
             if (mincore(reinterpret_cast<void*>(at), arena_chunk_size, in) != 0 || none_of(in, [](unsigned char x) { return x & 1; })) break;
             u8 state[chunk_blocks] = {};
-            if (!enroll(at, Phase::Back, state)) return;
+            if (!enroll(at, Kind::Heap, state)) return;
         }
+#endif
+}
+void scan_big_blocks() {
+#if defined(__FTLC__)
+    if (!&__ftl_big_each) return;
+    __ftl_big_each([](char* h, long pieces) {
+        for (uptr at = reinterpret_cast<uptr>(h); pieces--; at += arena_chunk_size) {
+            if (const Chunk* c = find_chunk(at); c && c->live) continue;
+            u8 state[chunk_blocks] = {};
+            if (!enroll(at, Kind::Heap, state)) return 0;
+        }
+        return 1;
+    });
 #endif
 }
 void scan_heap() {
     each_heap_piece([](uptr base) {
         if (const Chunk* c = find_chunk(base); c && c->live) return true;
         u8 state[chunk_blocks] = {};
-        return enroll(base, Phase::Back, state);
+        return enroll(base, Kind::Heap, state);
     });
+}
+// The caller holds the lock 'adding'.
+void scan() {
+    store().since_scan = 0;
+    scan_heap(), scan_vectors(), scan_big_blocks();
 }
 }
 
+void retire_heap() {
+#if defined(__FTLC__)
+    if (&__ftl_heap_retire) __ftl_heap_retire();
+#endif
+}
 void trim_heap() {
 #if defined(__FTLC__)
     if (!&__ftl_heap_retire) return;
@@ -586,19 +809,24 @@ void trim_heap() {
 #endif
     each_heap_piece([](uptr base) {
         constexpr usize page = 4096;
+        Chunk* c = store().table ? find_chunk(base) : nullptr;
+        if (c) c->lock.lock();
+        auto zero = [&](usize k) {
+            // A packed block stays packed: the look at it restores it.
+            if (c && c->live && c->state[k / block_size] != Open) return false;
+            const u64* w = reinterpret_cast<const u64*>(base + k);
+            return std::all_of(w, w + page / 8, [](u64 v) { return v == 0; });
+        };
         for (usize at = 0, end; at < arena_chunk_size; at = end + page) {
-            auto zero = [&](usize k) {
-                const u64* w = reinterpret_cast<const u64*>(base + k);
-                return std::all_of(w, w + page / 8, [](u64 v) { return v == 0; });
-            };
             for (end = at; end < arena_chunk_size && zero(end);) end += page;
             if (end > at) madvise(reinterpret_cast<void*>(base + at), end - at, MADV_DONTNEED);
         }
+        if (c) c->lock.unlock();
         return true;
     });
 }
 
-void add(void* chunk, Phase phase) {
+void add(void* chunk, Kind kind) {
     Store& s = store();
     auto base = reinterpret_cast<uptr>(chunk);
     {
@@ -612,8 +840,8 @@ void add(void* chunk, Phase phase) {
         }
         if (const Chunk* c = find_chunk(base); c && c->live) return;
         u8 state[chunk_blocks] = {};
-        if (!enroll(base, phase, state)) return;
-        if (s.started && s.heap && ++s.since_scan >= 32) s.since_scan = 0, scan_heap(), scan_vectors();
+        if (!enroll(base, kind, state)) return;
+        if (s.started && s.heap && ++s.since_scan >= 32) scan();
         if (!measure()) return;
         if (!s.started) {
             s.started = true;
@@ -633,6 +861,7 @@ void remove(void* chunk) {
     SpinGuard g(c->lock);
     if (!c->live) return;
     c->live = false;
+    count_cuts(*c);
     for (usize b = 0; b < chunk_blocks; ++b) {
         if (c->state[b] != Stored) {
             s.open_bytes -= i64(block_size);
@@ -644,6 +873,12 @@ void remove(void* chunk) {
     }
 }
 
+void prepare() {
+    prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+#if defined(__FTLC__)
+    if (&__ftl_big_watch) __ftl_big_watch = 1;
+#endif
+}
 void watch_heap(bool on) {
     Store& s = store();
     s.heap = on, s.paused = !on;
@@ -657,10 +892,10 @@ void use(const void* p, usize bytes) {
     if (bytes) static_cast<void>(c[bytes - 1]);
 }
 
-void add_range(const void* p, usize bytes, Phase phase) {
+void add_range(const void* p, usize bytes, Kind kind) {
     uptr at = reinterpret_cast<uptr>(p), end = (at + bytes) & ~uptr(arena_chunk_size - 1);
     for (at = (at + arena_chunk_size - 1) & ~uptr(arena_chunk_size - 1); at < end; at += arena_chunk_size)
-        add(reinterpret_cast<void*>(at), phase);
+        add(reinterpret_cast<void*>(at), kind);
 }
 
 void pack_range(const void* p, usize bytes) {
@@ -685,6 +920,7 @@ void pack_range(const void* p, usize bytes) {
         SpinGuard g(c->lock);
         usize b = (at - c->base) / block_size;
         if (c->live && (c->state[b] == Open || c->state[b] == Watched)) store_block(*c, b);
+        count_cuts(*c);
     }
 }
 
@@ -703,6 +939,35 @@ void remove_range(const void* p, usize bytes, bool keep) {
 
 bool active() { return store().started && !store().off; }
 
+void report(const char* when) {
+    static const char* on = std::getenv("FTLC_MEM");
+    if (!on) return;
+    Store& s = store();
+    auto seconds = [](clockid_t c) {
+        timespec t{};
+        clock_gettime(c, &t);
+        return double(t.tv_sec) + double(t.tv_nsec) / 1e9;
+    };
+    static const double start = seconds(CLOCK_MONOTONIC);
+    char text[64] = {};
+    long total = 0, resident = 0;
+    if (int fd = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC); fd >= 0) {
+        if (pread(fd, text, sizeof text - 1, 0) > 0) std::sscanf(text, "%ld %ld", &total, &resident);
+        ::close(fd);
+    }
+    usize open[kinds] = {}, stored[kinds] = {}, packed[kinds] = {}, known = 0;
+    for (usize k = 0, n = s.chunks.load(); k < n; ++k)
+        if (const Chunk& c = *s.ring[k]; c.live)
+            for (usize b = 0; b < chunk_blocks; ++b)
+                if (c.state[b] == Stored) ++stored[usize(c.kind)], packed[usize(c.kind)] += Pool::cells(c.size[b]) * sizeof(Cell);
+                else ++open[usize(c.kind)];
+    static const char* names[] = {"nodes", "tree", "tokens", "text", "names", "heap", "ir", "body", "body2"};
+    for (usize k = 0; k < kinds; ++k) known += (open[k] >> 4) + (s.pools[k].mapped >> 20);
+    std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores, %zu cuts; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), usize(max<i64>(s.cuts, 0)), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
+    for (usize k = 0; k < kinds; ++k)
+        std::fprintf(stderr, " %s %zu/%zu/%zu/%zu", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20);
+    std::fputc(10, stderr);
+}
 Stats stats() {
     Store& s = store();
     return {u64(s.stored.load()), u64(s.packed.load()), s.restores.load()};
@@ -711,15 +976,18 @@ Stats stats() {
 }
 #else
 namespace Ftl::Cold {
-void add(void*, Phase) {}
+void add(void*, Kind) {}
 void watch_heap(bool) {}
+void prepare() {}
 void use(const void*, usize) {}
 void remove(void*) {}
-void add_range(const void*, usize, Phase) {}
+void add_range(const void*, usize, Kind) {}
 void pack_range(const void*, usize) {}
 void trim_heap() {}
+void retire_heap() {}
 void remove_range(const void*, usize, bool) {}
 bool active() { return false; }
+void report(const char*) {}
 Stats stats() { return {}; }
 }
 #endif

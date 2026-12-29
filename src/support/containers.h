@@ -229,6 +229,10 @@ class SmallVec {
         n_ = 0;
         cap_ = N;
     }
+    // After a copy of the bytes of o to here.
+    void moved_from(const SmallVec& o) {
+        if (p_ == reinterpret_cast<const T*>(o.buf_)) p_ = inline_buf();
+    }
     bool operator==(const SmallVec& o) const { return n_ == o.n_ && std::equal(begin(), end(), o.begin()); }
 
    private:

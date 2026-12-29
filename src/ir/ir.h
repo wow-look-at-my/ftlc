@@ -153,6 +153,9 @@ template <bool Succs> class EdgeListT {
         cut();
     }
     void reserve(usize k) { v_.reserve(k); }
+    void moved_from(const EdgeListT& o) { v_.moved_from(o.v_); }
+    // For a move of the whole body: the graph stays the same.
+    [[nodiscard]] BlockList& moving() { return v_; }
     void erase(Block* const* pos) {
         v_.erase(pos);
         cut();
@@ -364,7 +367,19 @@ struct alignas(64) BodyPage {
     u64 free = 0;
     u64 blocks = 0;
     u32 slots = 0;
+    bool temp = false;
     void* at(u32 slot) { return reinterpret_cast<char*>(this) + usize{slot} * slot_size; }
+    void* take_inst() {
+        u32 k = u32(std::countr_zero(free));
+        free &= free - 1;
+        return at(k);
+    }
+    // The page has three free slots in a row.
+    void* take_block() {
+        u32 k = u32(std::countr_zero(free & free >> 1 & free >> 2));
+        free &= ~(u64{7} << k), blocks |= u64{1} << k;
+        return at(k);
+    }
 };
 static_assert(sizeof(BodyPage) == BodyPage::slot_size && sizeof(Inst) == BodyPage::slot_size
               && sizeof(Block) <= BodyPage::block_slots * BodyPage::slot_size);
@@ -513,6 +528,7 @@ struct Function {
     bool constant_p = false;
     bool naked_asm = false;
     u8 lowered_scan = 0;
+    bool cleaned = false;
     bool cross_valid = false;
     bool float_selects = true;
     bool reg_ret = false;
@@ -805,6 +821,8 @@ struct Module {
     Function* main = nullptr;
     i64 exc_flag = -1;
     bool lazy_guards = false;
+    // The program has more functions than large_program.
+    bool large = false;
     bool global_uses_ready = false;
     bool avx2 = false;
     bool zmm = false;

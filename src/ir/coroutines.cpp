@@ -588,6 +588,8 @@ bool split_coroutines(Module& m, int level) {
             if (calls.empty()) break;
             if (round == 64) fatal("internal: {}: a recursive suspend point", f.name);
             for (const Inst* i : calls) f.calls_setjmp |= i->callee->calls_setjmp;
+            for (const Inst* i : calls)
+                if (i->callee->cleaned && suspends[i->callee]) fatal("internal: {}: {} lost its locals before the split", f.name, i->callee->name);
             inline_call_sites(f, calls);
         }
         forward_invariant_locals(f);

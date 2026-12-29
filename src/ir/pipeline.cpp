@@ -191,6 +191,24 @@ void cleanup_function(const Module& m, Function& f) {
     }
 }
 
+// The part of the cleanup that needs no other function. A large program takes it with the lowering: the lowered form of
+// all functions together is several times larger.
+void clean_lowered(Function& f, usize globals, bool coroutines) {
+    if (f.dispatch_arg >= 0 || f.constant_p || f.naked_asm || f.calls_setjmp) return;
+    // A coroutine keeps its locals in memory until it is split.
+    auto splits = [](const Function* g) { return g->name.starts_with("__ftl_co_"); };
+    if (coroutines && (splits(&f) || any_inst(f, [&](const Inst* i) { return i->op == Op::Call && i->callee && splits(i->callee); }))) return;
+    f.cleaned = true;
+    bool uses = !f.global_uses.loads.empty() || !f.global_uses.taken_in.empty() || !f.global_uses.escaped.empty();
+    f.global_uses = {};
+    simplify_cfg(f);
+    promote_allocas(f);
+    simplify_rounds(f, 8, true);
+    sweep_body(f);
+    move_body(f);
+    if (uses) f.global_uses = scan_global_uses(f, globals);
+}
+
 static bool all_small_locals_escape(const Function& f) {
     const Block* entry = f.blocks[0];
     Inst* cand[16];
@@ -1062,6 +1080,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
         if (combine_sincos(f, sincos)) eliminate_dead_code(f);
         sweep_body(f);
     });
+    Cold::report("cleaned");
     if (level >= 2) {
         Vec<Function*> candidates;
         compute_write_summaries(m, &candidates);
@@ -1073,17 +1092,23 @@ void optimize(Module& m, int level, FunctionSink* sink) {
             m.function_sizes = std::move(sizes);
         }
     }
+    Cold::report("summaries");
     bool new_noreturn = infer_noreturn(m);
+    Cold::report("noreturn");
     if (level >= 2 && inline_calls(m)) {
+        Cold::report("sections");
         mark_allocators();
         fold_unwritten_globals(m);
     }
+    Cold::report("inlined");
     if (level >= 2) propagate_constant_arguments(m);
+    Cold::report("arguments");
     pass_in_registers(m);
     if constexpr (target_has_two_word_return) return_in_registers(m);
     else
         for (Function* f : m.funcs) f->reg_ret = false;
     if (level >= 2) compute_no_capture(m);
+    Cold::report("capture");
     for (Function*& s : sincos)
         if (!contains(m.funcs, s)) s = nullptr;
     Function *memset_fn = nullptr, *memmove_fn = nullptr;
@@ -1096,6 +1121,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
     if (sink) sink->begin(m);
     memo_lookup(m, sink, level);
     Vec<i32> rep_of = sink && sink->copies && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
+    Cold::report("copies");
     bool verify = verify_memos();
     auto phase = [&](Function& f) {
         optimize_function(m, f, level, sincos, memset_fn, memmove_fn, new_noreturn);

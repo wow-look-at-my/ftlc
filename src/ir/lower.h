@@ -16,6 +16,11 @@ struct UndefinedUse {
     Function* irf;
 };
 
+// A program with more functions frees memory early, even where that costs time.
+#ifndef FTLC_LARGE_PROGRAM
+#define FTLC_LARGE_PROGRAM 100000
+#endif
+inline constexpr usize large_program = FTLC_LARGE_PROGRAM;
 struct LowerOptions {
     bool lifetime_marks = false;
     bool strict_aliasing = false;

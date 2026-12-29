@@ -25,6 +25,28 @@ void Parser::pack_bodies() {
 }
 
 
+// A trial parse can make the class of a static member. The class stays, but the uses that the initializer made do not.
+void Parser::use_static_inits() {
+    auto visit = [&](auto& self, const Expr* e) -> void {
+        if (!e) return;
+        if ((e->kind == ExprKind::Call || e->kind == ExprKind::FuncRef) && e->fn && e->fn->lazy && !e->fn->body && !e->fn->queued) use(e->fn);
+        self(self, e->a), self(self, e->b), self(self, e->third());
+        for (const Expr* x : e->args()) self(self, x);
+    };
+    Vec<u8> done;
+    for (bool more = true; more; drain_lazy()) {
+        more = false;
+        done.resize(lazy_statics_.size());
+        for (usize k = 0; k < done.size(); ++k) {
+            const LazyStatic s = lazy_statics_[k];
+            if (done[k] || !s.var->referenced) continue;
+            more = done[k] = true;
+            Override in_init(fn_, s.fn);
+            visit(visit, s.fn->body->list()[s.index]->expr);
+        }
+    }
+}
+
 Program Parser::run() {
     begin_bodies(tables_late_ && !view_on_);
     if (has_exc_) init_exceptions();
@@ -153,6 +175,7 @@ Program Parser::run() {
     if (stack_protector)
         for (const char* f : {"__ftl_ssp_init", "__stack_chk_fail"}) prog_.roots.push_back(rt(f));
     drain_lazy();
+    use_static_inits();
     f64 fv;
     for (auto [init, g, loc, name, instance] : constexpr_dyn_)
         if (i64 v; (!instance || g->referenced)
@@ -1815,7 +1838,18 @@ void Parser::end_translation_unit() {
     };
     drain_lazy();
     unit_weak_end();
-    for (usize i = unit_member_defs_ ? 0 : poly_unit_start_; i < poly_classes_.size(); ++i)
+    Vec<usize> look;
+    for (TemplateDef* td : unit_member_owners_)
+        for (const auto& [key, inst] : td->class_inst)
+            if (inst && inst->is_struct() && inst->sd->class_id > 0 && usize(inst->sd->class_id) <= poly_unit_start_)
+                look.push_back(usize(inst->sd->class_id) - 1);
+    sort(look), look.erase(std::unique(look.begin(), look.end()), look.end());
+    if (verify_memos()) [[unlikely]]
+        for (usize i = 0; i < poly_unit_start_; ++i)
+            if (const TemplateDef* td = poly_classes_[i]->sd->tmpl; td && contains(unit_member_owners_, td) && !contains(look, i))
+                fatal(SrcLoc{}, "internal: an instance is missing ({})", Types::display(poly_classes_[i]));
+    for (usize i = poly_unit_start_; i < poly_classes_.size(); ++i) look.push_back(i);
+    for (usize i : look)
         for (Func* m : poly_classes_[i]->sd->methods) {
             const TemplateDef* td = poly_classes_[i]->sd->tmpl;
             if (!m->is_virtual || m->body) continue;
@@ -1845,7 +1879,7 @@ void Parser::end_translation_unit() {
     }
     fid_unit_start_ = func_by_id_.size();
     poly_unit_start_ = poly_classes_.size();
-    unit_member_defs_ = false;
+    unit_member_owners_.clear();
     define_decl_only_instances();
     if (!contracts_.empty()) check_undefined_contracts();
     finish_noproto_calls(false);
@@ -2014,6 +2048,7 @@ void Parser::undo_unit_edits(Vec<UnitUndo>& log) {
                 Func* g = static_cast<Func*>(st[i].p);
                 while (g->next_overload && g->next_overload != u.p) g = g->next_overload;
                 if (g->next_overload) {
+                    cut_chain(static_cast<Func*>(st[i].p));
                     g->next_overload = nullptr;
                     break;
                 }
@@ -2031,6 +2066,7 @@ void Parser::undo_unit_edits(Vec<UnitUndo>& log) {
                 Func* prev = nullptr;
                 Func* f = head->plain;
                 while (f && f->ns != head->ns) prev = f, f = f->next_overload;
+                cut_chain(head->plain);
                 if (prev) prev->next_overload = nullptr;
                 head->plain = f;
             }
@@ -2067,6 +2103,7 @@ void Parser::unit_funcs_end() {
             for (Func* g = head; g; g = g->next_overload) found |= g == f, lib |= g->runtime;
             if (!found) continue;
             if (lib && !gone) break;
+            cut_chain(head);
             if (head == f) head = f->next_overload;
             else
                 for (Func* g = head; g; g = g->next_overload)
@@ -2212,14 +2249,17 @@ bool Parser::link_earlier_unit_instance(Func* f) {
             if (i == x) return String(k);
         return String("?");
     };
+    auto place = [](Func* x) { return u64{x->name} << 32 | sig_key(x); };
     for (u32 i = u32(earlier_named_.size()); i < prog_.funcs.size(); ++i) {
-        u32 n = prog_.funcs[i]->name;
-        if (n >= last_named_.size()) last_named_.resize(max<usize>(n + 1, last_named_.size() * 2), UINT32_MAX);
-        earlier_named_.push_back(exchange(last_named_[n], i));
+        auto [it, fresh] = last_named_.try_emplace(place(prog_.funcs[i]), i);
+        earlier_named_.push_back(fresh ? UINT32_MAX : exchange(it->second, i));
     }
     Vec<Func*> named;
-    for (u32 i = f->name < last_named_.size() ? last_named_[f->name] : UINT32_MAX; i != UINT32_MAX; i = earlier_named_[i])
-        named.push_back(prog_.funcs[i]);
+    if (auto it = last_named_.find(place(f)); it != last_named_.end())
+        for (u32 i = it->second; i != UINT32_MAX; i = earlier_named_[i]) named.push_back(prog_.funcs[i]);
+    if (verify_memos()) [[unlikely]]
+        for (Func* g : prog_.funcs)
+            if (g->name == f->name && same_type(g->ty, f->ty) && !contains(named, g)) fatal(f->loc, "internal: earlier_named_ ({})", Types::signature(g));
     if (named.empty()) return false;
     reverse(named);
     // The key of an instance takes a walk over all instances of its template.

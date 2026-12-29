@@ -50,6 +50,16 @@ int __ftl_page_size(void);
 #define __FTL_PAGE_MASK 4095UL
 #endif
 void __ftl_huge(char* p, long n) { __builtin_syscall(__FTL_NR_madvise, (long)p, n, 14); }
+// A program that moves unused memory away sets __ftl_big_watch and __ftl_pages_dropped. The second hears of the pages
+// that the allocator gives back.
+int __ftl_big_watch;
+void (*__ftl_pages_dropped)(void* p, long n);
+// It also sets __ftl_heap_grew, which hears of each new chunk and large block. No lock of the allocator is held then.
+void (*__ftl_heap_grew)(void);
+void __ftl_drop_pages(unsigned long a, unsigned long e) {
+  __builtin_syscall(__FTL_NR_madvise, (long)a, (long)(e - a), 4);
+  if (__ftl_big_watch && __ftl_pages_dropped) __ftl_pages_dropped((void*)a, (long)(e - a));
+}
 __thread char* __ftl_dirty_end;
 void __ftl_zero_dirty(char* p, long n) {
   if (p < __ftl_dirty_end) memset(p, 0, (unsigned long)(__ftl_dirty_end - p < n ? __ftl_dirty_end - p : n));
@@ -125,7 +135,7 @@ long __ftl_purge_list(char* p, int drop) {
     if (drop) {
 #if !defined(__wasm__)
       unsigned long a = ((unsigned long)p + 32 + __FTL_PAGE_MASK) & ~__FTL_PAGE_MASK, e = ((unsigned long)p + sz) & ~__FTL_PAGE_MASK;
-      if (e > a) __builtin_syscall(__FTL_NR_madvise, (long)a, (long)(e - a), 4);
+      if (e > a) __ftl_drop_pages(a, e);
 #endif
       *(long*)(p - 8) = 1;
     }
@@ -200,6 +210,40 @@ int __ftl_chunks_logged;
 // Where each reservation of a large vector starts, and what to call before one goes away.
 char* __ftl_reserved[256];
 void (*__ftl_reserved_gone)(void* p, long n);
+// With __ftl_big_watch each block of 2 MiB or more is in this list: the
+// address and, in its low bits, the number of whole pieces of 2 MiB. A reader of the list holds the lock.
+int __ftl_big_lock;
+int __ftl_big_used;
+long __ftl_big_log[2048];
+#define __FTL_BIG_LOCK() do { if (__FTL_CAS4(&__ftl_big_lock, 0, 1) != 0) __ftl_mutex_lock_slow(&__ftl_big_lock); } while (0)
+#define __FTL_BIG_UNLOCK() do { if (__FTL_XCHG4(&__ftl_big_lock, 0) == 2) __ftl_futex_wake(&__ftl_big_lock, 1); } while (0)
+void __ftl_big_note(char* h, long len) {
+  __FTL_BIG_LOCK();
+  int i = 0;
+  while (i < __ftl_big_used && __ftl_big_log[i]) i++;
+  if (i < 2048) {
+    __ftl_big_log[i] = (long)h + (len >> 21);
+    if (i == __ftl_big_used) __ftl_big_used = i + 1;
+  }
+  __FTL_BIG_UNLOCK();
+  if (__ftl_heap_grew) __ftl_heap_grew();
+}
+void __ftl_big_drop(char* h) {
+  __FTL_BIG_LOCK();
+  for (int i = 0; i < __ftl_big_used; i++)
+    if ((__ftl_big_log[i] & ~2097151L) == (long)h) {
+      if (__ftl_reserved_gone) __ftl_reserved_gone(h, (__ftl_big_log[i] & 2097151L) << 21);
+      __ftl_big_log[i] = 0;
+      break;
+    }
+  __FTL_BIG_UNLOCK();
+}
+void __ftl_big_each(int (*f)(char* h, long pieces)) {
+  __FTL_BIG_LOCK();
+  for (int i = 0; i < __ftl_big_used; i++)
+    if (__ftl_big_log[i] && !f((char*)(__ftl_big_log[i] & ~2097151L), __ftl_big_log[i] & 2097151L)) break;
+  __FTL_BIG_UNLOCK();
+}
 __thread struct __ftl_owner* __ftl_me;
 struct __ftl_owner* __ftl_dead_owners;
 struct __ftl_owner* __ftl_owner_block;
@@ -346,14 +390,19 @@ char* __ftl_new_chunk(long* size) {
     if (k < 4096) __ftl_chunk_log[k] = (long)a + (*size >> 22);
   }
   if (__builtin_ftl_threads_used() && a) __ftl_own(a, *size);
+  if (__ftl_big_watch && __ftl_heap_grew && a) __ftl_heap_grew();
   return a;
 }
 char* __ftl_chunk(long n) {
-  if (n > 262144) return __ftl_mmap_raw((n + 4095) & ~4095L);
+  if (n > 262144 && !__ftl_big_watch) return __ftl_mmap_raw((n + 4095) & ~4095L);
   if (n > __ftl_heap_left) {
     long size;
     char* c = __ftl_new_chunk(&size);
     if (!c) return 0;
+    if (n > 262144 && __ftl_heap_left > __ftl_gap_left) {
+      __ftl_gap = __ftl_heap;
+      __ftl_gap_left = __ftl_heap_left;
+    }
     __ftl_leave_chunk();
     __ftl_heap = c;
     __ftl_heap_left = size;
@@ -459,6 +508,7 @@ __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
     char* h = len >= 2097152 ? __ftl_mmap_aligned(len, 2097152, 34) : __ftl_mmap_raw(len);
     if (!h) { errno = 12; return 0; }
     if (len >= 2097152) __ftl_huge(h, len);
+    if (__ftl_big_watch && len >= 2097152) __ftl_big_note(h, len);
     *(long*)h = (len - 16) | (255L << 48);
     *(long*)(h + 8) = __FTL_TAG(h + 16);
     __ftl_mem_live += len - 16;
@@ -544,7 +594,14 @@ void __ftl_heap_retire(void) {
     while (p || (p = __ftl_spare_take_list(c))) {
       char* next = *(char**)p;
       // A purged block has data in its first pages only.
-      memset(p, 0, (unsigned long)(c > __FTL_HL_MAX && *(long*)(p - 8) == 1 && sz > 8192 ? 8192 : sz));
+      long n = c > __FTL_HL_MAX && *(long*)(p - 8) == 1 && sz > 8192 ? 8192 : sz;
+      if (n > 131072 && __ftl_big_watch) {
+        unsigned long a = ((unsigned long)p + 4096 + __FTL_PAGE_MASK) & ~__FTL_PAGE_MASK, e = ((unsigned long)p + sz) & ~__FTL_PAGE_MASK;
+        __ftl_drop_pages(a, e);
+        memset((char*)e, 0, (unsigned long)p + sz - e);
+        n = (long)(a - (unsigned long)p);
+      }
+      memset(p, 0, (unsigned long)n);
       p = next;
     }
     if (c >= __FTL_SHARED_CLASS) __ftl_hoard[c - __FTL_SHARED_CLASS] = 0;
@@ -573,7 +630,7 @@ __attribute__((noinline)) void __ftl_purge_lists(void) {
     for (char* p = __ftl_free_lists[k]; p && *(long*)(p - 8) != 1; p = *(char**)p) {
       long sz = __FTL_SIZE(*(long*)(p - 16));
       unsigned long a = ((unsigned long)p + 16 + __FTL_PAGE_MASK) & ~__FTL_PAGE_MASK, e = ((unsigned long)p + sz) & ~__FTL_PAGE_MASK;
-      if (e > a) __builtin_syscall(__FTL_NR_madvise, (long)a, (long)(e - a), 4);
+      if (e > a) __ftl_drop_pages(a, e);
       *(long*)(p - 8) = 1;
       if (__FTL_HARD) {
         __ftl_purge_next = __ftl_reveal(p);
@@ -597,7 +654,7 @@ void __ftl_free_slow(char* c, long w) {
   long sz = __FTL_SIZE(w);
   if (cls == 255) {
     __ftl_mem_live -= sz;
-    if (sz <= 67108864) {
+    if (sz <= 67108864 && (!__ftl_big_watch || sz <= __FTL_BIG_KEEP)) {
       int k = __ftl_big_size(__ftl_big_cache[0]) <= __ftl_big_size(__ftl_big_cache[1]) ? 0 : 1;
       char* e = __ftl_big_cache[k];
       if (__ftl_big_size(e) < sz &&
@@ -612,6 +669,7 @@ void __ftl_free_slow(char* c, long w) {
       for (int i = 0; i < 256; i++) if (__ftl_reserved[i] == c - 16) __ftl_reserved[i] = 0;
       if (__ftl_reserved_gone) __ftl_reserved_gone(c - 16, sz + 16);
     }
+    if (__ftl_big_watch && sz + 16 >= 2097152) __ftl_big_drop(c - 16);
     __builtin_syscall(__FTL_NR_munmap, (long)(c - 16), sz + 16);
   } else if (cls == 254) {
     void free(void* p);
@@ -821,7 +879,7 @@ void* realloc(void* p, unsigned long n) {
   long cls = w >> 48;
   if ((long)n <= old && (cls == 254 || (long)n >= old / (cls >= __FTL_PURGE_CLASS && cls != 255 ? 4 : 2))) return p;
   if ((long)n > old && cls < 105 && __ftl_grow_in_place(c, w, n)) return p;
-  if (cls == 255 && n > 1048576) {
+  if (cls == 255 && n > 1048576 && !__ftl_big_watch) {
     if ((long)n <= old && ((long)n >= old / 2 || old - (long)n <= 8388608)) return p;
     long len = ((long)n + 16 + 4095) & ~4095L, exact = len;
 #if !defined(__wasm__)

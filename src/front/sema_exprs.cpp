@@ -2991,7 +2991,7 @@ Expr* Parser::member(Expr* base, const Field& f, u32 off) {
             && ((o.ty->kind == TypeKind::Ptr && !o.ty->mem_of && !(o.ty->base && o.ty->base->kind == TypeKind::Func))
                 || (o.ty->is_integer() && o.ty->size == f.ty->size))) {
             String k = sig_key(f.ty->base);
-            fp_cast_from_[String()].insert(k);
+            fp_inputs_ += fp_cast_from_[String()].insert(k).second;
             fp_raw_.insert(std::move(k));
             return;
         }

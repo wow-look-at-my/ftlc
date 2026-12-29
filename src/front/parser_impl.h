@@ -90,6 +90,7 @@ struct TParamDef {
 // The member functions of a user class template that a class instance does not declare until something names them.
 // Every instance of one class body shares them.
 struct LazyMemberSet {
+    using ParserOnly = void;
     struct Decl {
         u32 name, pos, end;
         bool tmpl;
@@ -102,6 +103,7 @@ struct LazyMemberSet {
 };
 
 struct LazyMembers {
+    using ParserOnly = void;
     struct Decl {
         u32 name;
         bool tmpl;
@@ -119,6 +121,7 @@ struct LazyMembers {
 };
 
 struct PartialPattern {
+    using ParserOnly = void;
     const TemplateDef* primary = nullptr;
     u32 seq = 0;
     bool rt = false;
@@ -150,6 +153,7 @@ class LazyVec {
 };
 
 struct TemplateDecl {
+    using ParserOnly = void;
     u32 name;
     u32 ns = 0;
     u32 func_epoch = 0;
@@ -300,6 +304,7 @@ struct TemplateDef : TemplateDecl {
     Vec<ConvertsMemo> converts_memo;
 };
 struct ConceptDef {
+    using ParserOnly = void;
     TemplateDef* td;
     usize expr_pos, expr_end;
     u32 ns = 0;
@@ -324,6 +329,7 @@ i64 first_named(NameSlots& ix, const L& list, u32 sym, Name name) {
 }
 
 struct MethodIndex {
+    using ParserOnly = void;
     UnorderedMap<u32, Vec<Func*>> by_name;
     usize n = 0;
     Func* last = nullptr;
@@ -364,6 +370,7 @@ inline bool has_method_named(const StructDef* sd, u32 sym) {
 }
 
 struct LazyBody {
+    using ParserOnly = void;
     usize pos;
     Vec<Var*> params;
     Vec<Pair<u32, TArg>> bindings;
@@ -540,9 +547,11 @@ class Parser {
         token_room_ = 65536 + lx.lazy_bytes / 2 + lx.lib_demand_room + coro_room;
         // The room of a very large program costs address space only. A later growth would copy all tokens.
         usize large = toks_.size() >> 24 ? toks_.size() / 4 : 0;
-        toks_.reserve(toks_.size() + token_room_ + large + min<usize>(lx.plugin_attrs.size() * 16384, usize{1} << 22));
+        usize room = toks_.size() + token_room_ + large + min<usize>(lx.plugin_attrs.size() * 16384, usize{1} << 22);
+        if (room > toks_.capacity()) Cold::remove_range(toks_.data(), toks_.size() * sizeof(Token), true);
+        toks_.reserve(room);
         cold_tokens_ = toks_.size();
-        Cold::add_range(toks_.data(), cold_tokens_ * sizeof(Token), Cold::Phase::Front);
+        Cold::add_range(toks_.data(), cold_tokens_ * sizeof(Token), Cold::Kind::Tokens);
         prog_end_ = toks_.size();
         if (unit_langs_) {
             lib_cxx_ = cxx;
@@ -607,7 +616,9 @@ class Parser {
     bool extern_member(Func* f, const Type* inst, bool is_inline);
     void define_extern_members(const StructDef* inst);
     bool link_earlier_unit_instance(Func* f);
-    Vec<u32> last_named_, earlier_named_;
+    // By name and parameters: the last function, and the one before each function.
+    UnorderedMap<u64, u32> last_named_;
+    Vec<u32> earlier_named_;
     Vec<NsInfo> nss_{NsInfo{0, 0, false, false, {}}};
     u32 cur_ns_ = 0;
     int decl_ns_ = -1;
@@ -746,7 +757,8 @@ class Parser {
     UnorderedMap<Func*, Vec<Pair<u32, TArg>>> lambda_dflt_bindings_;
     Vec<Type*> poly_classes_;
     usize poly_unit_start_ = 0;
-    bool unit_member_defs_ = false;
+    // The templates that got a member definition in the main file of this unit.
+    Vec<TemplateDef*> unit_member_owners_;
     UnorderedSet<const Func*> unit_end_made_;
     struct SubId {
         Type* cls;
@@ -803,6 +815,30 @@ class Parser {
     static constexpr uptr FitAny = 1, FitEnum = 2, FitOpen = 4, FitTags = 7;
     uptr operand_fit(Func* f, usize i);
     bool operands_fit(Func* f, const OperandKeys* keys, usize n);
+    // The overloads of a chain that operands_fit takes for these types, in the order of the chain. A chain that grows at its
+    // end extends the list. Another change of a chain cuts it: its lists start again.
+    struct FitKey {
+        const Func* head;
+        const Type* t[2];
+        bool operator==(const FitKey&) const = default;
+    };
+    struct FitKeyHash {
+        usize operator()(const FitKey& k) const {
+            return usize(((reinterpret_cast<uptr>(k.head) * 31 + reinterpret_cast<uptr>(k.t[0])) * 31 + reinterpret_cast<uptr>(k.t[1])) * 0x9E3779B97F4A7C15ull >> 7);
+        }
+    };
+    struct FitList {
+        Func* last = nullptr;
+        u32 all = 0, cuts = 0, name = 0;
+        Vec<Func*> fits;
+    };
+    UnorderedMap<FitKey, FitList, FitKeyHash> fit_lists_;
+    // By plain name: a chain can have several heads.
+    UnorderedMap<u32, u32> chain_cuts_;
+    void cut_chain(const Func* head) {
+        if (head) ++chain_cuts_[plain_name(head->name)];
+    }
+    const FitList& fitting(Func* head, const OperandKeys* keys, usize n);
     bool narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& args, Vec<Func*>& out);
     UnorderedMap<String, Func*> pick_memo_;
     static constexpr char op_what[] = "operator";
@@ -835,8 +871,11 @@ class Parser {
     void add_used_lib_cands(u32 f, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
     bool using_overloads(const Entry* e, Func* head, Vec<Expr*>& args, Vec<Func*>& cands);
     void add_template_cands(TemplateDef* first, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
-    void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands);
+    // With keys, a chain of more than most_unfit functions gives only those that operands_fit takes.
+    void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands,
+                   const OperandKeys* keys = nullptr, usize n_keys = 0, usize most_unfit = 0);
     struct AdlSet {
+        using ParserOnly = void;
         Vec<Type*> tys;
         Vec<u32> nss;
         Vec<u32> own;
@@ -926,6 +965,7 @@ class Parser {
     static bool same_signature(Type* a, Type* b) { return same_signature_from(a, 0, b, 0); }
     // Equal for any two types that same_signature accepts.
     static u32 signature_key(const Type* fn);
+    static u32 sig_key(Func* f);
     static bool signature_differs(Func* f, u32 key);
     UnorderedMap<const StructDef*, bool> default_ctor_deleted_;
     bool default_ctor_deleted_now(Type* t);
@@ -1358,6 +1398,10 @@ class Parser {
     static u8 own_access_scan(const StructDef* sd, const AccessQuery& q);
     u8 member_access(const StructDef* sd, const AccessQuery& q);
     const StructDef* access_decl_class(const StructDef* n, const AccessQuery& q);
+    // Two units can see one class in two ways. For the linker both are one class.
+    static bool one_class(const StructDef* a, const StructDef* b) {
+        return a == b || (a->split && b->split && a->name == b->name && a->ns == b->ns);
+    }
     static bool derives_from(const StructDef* d, const StructDef* b);
     void access_classes(Func* ctx, AccessClasses& out);
     bool in_access_scope(const StructDef* x, const AccessClasses& cl);
@@ -1719,6 +1763,7 @@ class Parser {
     bool qualified_call_ = false;
     u8 conv_ref_ = 0;
     struct LambdaCtx {
+        using ParserOnly = void;
         struct Cap {
             Var* var;
             u32 field;
@@ -3314,6 +3359,8 @@ class Parser {
     void use_overriders();
     void begin_tables();
     UnorderedMap<Func*, u32> ids_built_;
+    // The class of each function in ids_built_, and the size of the family that the function knows.
+    UnorderedMap<Func*, Pair<StructDef*, u32>> family_seen_;
     void list_poly_bases();
     Vec<Type*> poly_family(Type* t);
     u8 main_line(u32 line) const;
@@ -3489,10 +3536,13 @@ class Parser {
     Vec<Pair<Func*, u32>> fn_pending_;
     void note_fn_place(u32 sym, SrcLoc loc);
     UnorderedMap<u32, u32> extern_c_vars_;
+    mutable UnorderedMap<Func*, Func*> same_first_;
+    mutable usize same_listed_ = 0;
     Func* same_entity(Func* f) const {
-        for (auto [g, first] : asm_same_func_)
-            if (g == f) return first;
-        return f;
+        for (; same_listed_ < asm_same_func_.size(); ++same_listed_)
+            same_first_.try_emplace(asm_same_func_[same_listed_].first, asm_same_func_[same_listed_].second);
+        auto it = same_first_.find(f);
+        return it == same_first_.end() ? f : it->second;
     }
     Stmt* asm_defined_body(Func* f, usize code);
     Stmt* naked_body(Func* f);
@@ -3510,6 +3560,7 @@ class Parser {
     Expr* throw_to_terminate(Expr* e, SrcLoc loc);
     void exc_current_body();
     struct GenericLambda {
+        using ParserOnly = void;
         struct Cap {
             u32 name, field;
             bool by_ref;
@@ -3659,6 +3710,8 @@ class Parser {
     Expr* heap_copy(Type* cls, Expr* src, SrcLoc loc);
     bool build_callable_manager();
     UnorderedMap<String, Vec<Type*>> wrapper_users_;
+    // The entries of fp_cast_from_, fp_cast_fns_, mfp_bases_ and wrapper_users_ together.
+    usize fp_inputs_ = 0;
     Type* visible_func_type(Func* f);
     Type* wide_func_type(const Func* f, Type* t) const;
     Type* decayed_type(const Expr* e);
@@ -3710,6 +3763,10 @@ class Parser {
     u64 fn_dispatcher_inputs() const;
     // The inputs of the last look at the dispatchers that changed nothing, or 0 to look again.
     u64 dispatchers_settled_ = 0;
+    // The lazy bodies parsed and the drains begun so far. Without a change of them and of fn_dispatcher_inputs() a scan of
+    // the functions finds what the last one found.
+    u64 lazy_parsed_ = 0, fp_wide_seen_ = 0, dispatchers_seen_ = 0;
+    u64 dispatcher_state() const { return fn_dispatcher_inputs() * 0x100000001b3 ^ lazy_parsed_; }
     Type* fp_shape(Type* t);
     struct LiveObj {
         Var* v;
@@ -3830,6 +3887,7 @@ class Parser {
         Var* var;
     };
     Vec<LazyStatic> lazy_statics_;
+    void use_static_inits();
     struct PrioCode {
         u32 prio;
         usize begin, end;

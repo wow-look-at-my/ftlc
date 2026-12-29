@@ -192,7 +192,7 @@ void Parser::use(Func* f) {
 bool Parser::is_base_of(Type* base, Type* derived, u32* offset) {
     if (!derived || !base || !derived->is_class() || !base->is_class()) return false;
     // The text of a shared header names the class of its first unit. For the linker both are one class.
-    if (base->sd->split && derived->sd->split && base->sd != derived->sd && base->sd->name == derived->sd->name && base->sd->ns == derived->sd->ns)
+    if (base->sd != derived->sd && one_class(base->sd, derived->sd))
         return !offset || (*offset = 0, true);
     if (derived->sd->complete && !(base_name_bits(derived->sd) & class_name_bit(base->sd))) return false;
     if (nv_base_offset(base, derived, offset)) return true;
@@ -532,9 +532,12 @@ u32 Parser::signature_key(const Type* fn) {
     }
     return u32(h);
 }
-bool Parser::signature_differs(Func* f, u32 key) {
+u32 Parser::sig_key(Func* f) {
     if (f->sig_of != f->ty) f->sig_of = f->ty, f->sig_key = signature_key(f->ty);
-    return f->sig_key != key;
+    return f->sig_key;
+}
+bool Parser::signature_differs(Func* f, u32 key) {
+    return sig_key(f) != key;
 }
 
 Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params) {
@@ -638,6 +641,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         Func* nf = make();
         nf->next_overload = f->next_overload;
         if (read_of_line(f->loc.line)) nf->next_overload = f, f->view_exact = nf->view_exact = true;
+        cut_chain(e->kind == EntryKind::Func ? static_cast<Func*>(e->p) : static_cast<TemplateDef*>(e->p)->plain);
         *at = nf, forget_lookup(name);
         return nf;
     };
@@ -751,6 +755,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                         else nf->link = c;
                         auto first = c_view_first_.find(f);
                         c_view_first_[nf] = first != c_view_first_.end() ? first->second : f;
+                        cut_chain(static_cast<Func*>(e->p));
                         nf->next_overload = f->next_overload;
                         if (at) *at = nf;
                         else const_cast<Entry*>(e)->p = nf, forget_lookup(name);
@@ -842,6 +847,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
             f->next_overload = static_cast<Func*>(e->p), const_cast<Entry*>(e)->p = f, forget_lookup(name);
         else if (used_chain) {
             while ((*chain)->ns == cur_ns_) chain = &(*chain)->next_overload;
+            cut_chain(static_cast<Func*>(e->p));
             f->next_overload = *chain, *chain = f;
         } else {
             bool fn_entry = e->kind == EntryKind::Func, any = fn_entry && !used_decl_funcs_.empty();
@@ -2539,14 +2545,26 @@ bool Parser::operands_fit(Func* f, const OperandKeys* keys, usize n) {
         if (want & FitEnum || (!t->is_class() && !(want & FitOpen))) return false;
         if (!t->is_class()) continue;
         auto* sd = reinterpret_cast<StructDef*>(to);
-        if (sd == t->sd) continue;
+        if (one_class(sd, t->sd)) continue;
         bool base = !t->sd->bases.empty()
             && (derives_from(t->sd, sd) || any_of(t->sd->vbases, [&](const VBase& v) {
-                   return v.ty->sd == sd || derives_from(v.ty->sd, sd);
+                   return one_class(v.ty->sd, sd) || derives_from(v.ty->sd, sd);
                }));
         if (!base && !(want & FitOpen && ctor_takes(sd, keys[i].t))) return false;
     }
     return true;
+}
+
+const Parser::FitList& Parser::fitting(Func* head, const OperandKeys* keys, usize n) {
+    FitList& l = fit_lists_[{head, {keys[0].any ? nullptr : keys[0].t, n < 2 || keys[1].any ? nullptr : keys[1].t}}];
+    if (!l.name) l.name = plain_name(head->name);
+    if (auto cut = chain_cuts_.find(l.name); cut != chain_cuts_.end() && cut->second != l.cuts) l = {.cuts = cut->second, .name = l.name};
+    for (Func* f = l.last ? l.last->next_overload : head; f; f = f->next_overload) {
+        if (operands_fit(f, keys, n)) l.fits.push_back(f);
+        ++l.all;
+        l.last = f;
+    }
+    return l;
 }
 
 // The type of an operand that converts to no other enumeration or class but its bases.
@@ -2591,7 +2609,7 @@ bool Parser::narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& ar
             const MethodIndex* bits = c && c->is_struct() ? conversion_bits(c->sd) : nullptr;
             f->first_class = bits && bits->closed && !is_rt_scalar(c) && !is_function_wrapper(c) ? c : any;
         }
-        if (f->first_class == any || f->first_class->sd == a->sd
+        if (f->first_class == any || one_class(f->first_class->sd, a->sd)
             || (!a->sd->bases.empty() && is_base_of(f->first_class, a, nullptr))
             || (f->is_static && f->cls && (a->sd == f->cls->sd || is_base_of(f->cls, a, nullptr))))
             out.push_back(f);
@@ -3802,6 +3820,15 @@ static void append_chain(Vec<Func*>& cands, Func* f, auto keep) {
         if (keep(f) && !listed.contains(f)) cands.push_back(f);
 }
 
+// The same for the functions of a list.
+static void append_listed(Vec<Func*>& cands, const Vec<Func*>& list, auto keep) {
+    usize before = cands.size();
+    UnorderedSet<Func*> listed;
+    if (before > 8 && list.size() > 4) listed.insert(cands.begin(), cands.end());
+    for (Func* f : list)
+        if (keep(f) && !(listed.empty() ? contains(cands.begin(), cands.begin() + before, f) : listed.contains(f))) cands.push_back(f);
+}
+
 static bool user_in(const Entry& o) {
     if (o.kind != EntryKind::Template) return false;
     for (const Func* f = static_cast<const TemplateDef*>(o.p)->plain; f; f = f->next_overload)
@@ -3809,7 +3836,16 @@ static bool user_in(const Entry& o) {
     return false;
 }
 
-void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands) {
+void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands,
+                       const OperandKeys* keys, usize n_keys, usize most_unfit) {
+    auto each = [&](Func* head, auto fn) {
+        if (n_keys && head)
+            if (const FitList& l = fitting(head, keys, n_keys); l.all > most_unfit) {
+                for (Func* f : l.fits) fn(f);
+                return;
+            }
+        for (Func* f = head; f; f = f->next_overload) fn(f);
+    };
     const void* seen_p = seen ? seen->p : nullptr;
     const AdlSet& as = adl_set(args);
     const Vec<u32>& nss = as.nss;
@@ -3831,6 +3867,10 @@ void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* 
             latest = false;
         }
     }
+    // The functions that hide one with the same parameters in an older entry.
+    UnorderedMap<u32, SmallVec<Func*, 2>> listed;
+    bool seen_listed = false;
+    usize cands_listed = 0;
     for (auto [i, latest] : found) {
         const Entry* e = &table_[sym][i];
         u32 ns = e->ns;
@@ -3840,31 +3880,40 @@ void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* 
                 : e->kind == EntryKind::Template ? static_cast<TemplateDef*>(e->p)->runtime
                                                  : false)) {
             Func* f = e->kind == EntryKind::Func ? static_cast<Func*>(e->p) : static_cast<TemplateDef*>(e->p)->plain;
-            append_chain(cands, f, [&](const Func* f) {
+            auto takes = [&](const Func* f) {
                 return (!f->runtime && own(f->ns))
                     || (hidden_class(f) && contains(work, hidden_class(f)->sd, &Type::sd));
-            });
+            };
+            if (n_keys && f)
+                if (const FitList& l = fitting(f, keys, n_keys); l.all > most_unfit) {
+                    append_listed(cands, l.fits, takes);
+                    continue;
+                }
+            append_chain(cands, f, takes);
             continue;
         }
         if (e->kind == EntryKind::Func && !explicit_args) {
-            auto same = [&](const Func* c, const Func* f) {
-                return c->own_entry && c->ns == f->ns && same_signature(c->ty, f->ty) && c->param_cv == f->param_cv;
-            };
-            auto hidden = [&](const Func* f) {
+            auto hidden = [&](Func* f) {
                 if (latest) return false;
-                if (any_of(cands, [&](const Func* c) { return same(c, f); })) return true;
-                if (seen && seen->kind == EntryKind::Func)
-                    for (const Func* c = static_cast<const Func*>(seen->p); c; c = c->next_overload)
-                        if (same(c, f)) return true;
-                return false;
+                auto list = [&](Func* c) {
+                    if (c->own_entry) listed[sig_key(c)].push_back(c);
+                };
+                if (!exchange(seen_listed, true) && seen && seen->kind == EntryKind::Func) each(static_cast<Func*>(seen->p), list);
+                for (; cands_listed < cands.size(); ++cands_listed) list(cands[cands_listed]);
+                auto it = listed.find(sig_key(f));
+                return it != listed.end() && any_of(it->second, [&](const Func* c) {
+                    return c->ns == f->ns && same_signature(c->ty, f->ty) && c->param_cv == f->param_cv;
+                });
             };
-            for (Func* f = static_cast<Func*>(e->p); f; f = f->next_overload)
+            each(static_cast<Func*>(e->p), [&](Func* f) {
                 if (!hidden(f) && (f->runtime || own(f->ns))) cands.push_back(f);
+            });
         } else if (e->kind == EntryKind::Template && !static_cast<TemplateDef*>(e->p)->is_class) {
             TemplateDef* first = static_cast<TemplateDef*>(e->p);
             if (!explicit_args)
-                for (Func* f = first->plain; f; f = f->next_overload)
+                each(first->plain, [&](Func* f) {
                     if (f->runtime || own(f->ns)) cands.push_back(f);
+                });
             for (TemplateDef* td = first; td; td = td->next) {
                 if ((!latest && td->fwd_decl && !td->def) || (!td->runtime && !own(td->ns)) || tmpl_unseen(td)) continue;
                 Vec<TArg> bound = explicit_args ? *explicit_args : Vec<TArg>{};
@@ -3992,10 +4041,29 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
     }
     if (adl && !e->rt && !in_runtime() && cxx()) adl_lib_soft = true;
     adl_ = false;
+    // A name can have thousands of overloads. Then only those that can take the first arguments are candidates.
+    constexpr usize long_chain = 64;
+    OperandKeys fit_keys[2];
+    usize n_fit = 0;
+    if (cxx() && !in_runtime() && !explicit_args && !verify_memos())
+        for (usize k = 0; k < 2 && k < args.size(); ++k)
+            if (fit_keys[k] = operand_keys(args[k]); !fit_keys[k].any) n_fit = k + 1;
+    auto add_chain = [&](Func* head, u32 at) {
+        usize before = cands.size();
+        auto add = [&](Func* f) {
+            if (!late_overload(f->seq, f->ns, at, args)) cands.push_back(f);
+        };
+        if (n_fit && head)
+            if (const FitList& l = fitting(head, fit_keys, n_fit); l.all > long_chain)
+                for (Func* f : l.fits) add(f);
+        // The report about a call without a match names the functions.
+        if (cands.size() == before)
+            for (Func* f = head; f; f = f->next_overload) add(f);
+    };
     if (adl) {
         {
             Override soft(adl_lib_soft_, adl_lib_soft);
-            adl_cands(adl_name(), args, e, explicit_args, cands);
+            adl_cands(adl_name(), args, e, explicit_args, cands, fit_keys, n_fit, long_chain);
         }
         if (cands.empty()) adl = false;
         auto lib_arg = [](const Expr* a) {
@@ -4086,8 +4154,7 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
             if (Func* f = pick_overload(cands, args, loc, nullptr, name)) return call_func(f, std::move(args), loc);
             return call_func(head, std::move(args), loc);
         }
-        for (Func* f = head; f; f = f->next_overload)
-            if (!late_overload(f->seq, f->ns, at, args)) cands.push_back(f);
+        add_chain(head, at);
         drop_unassociated_friends(cands, args);
     } else {
         TemplateDef* first = static_cast<TemplateDef*>(e->p);
@@ -4096,8 +4163,7 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
             add_used_lib_cands(name, args, explicit_args, cands);
         u32 at = two_phase_at(e, args, explicit_args ? nullptr : first->plain, first, cands.size(), callee.line ? callee : loc);
         if (!explicit_args) {
-            for (Func* f = first->plain; f; f = f->next_overload)
-                if (!late_overload(f->seq, f->ns, at, args)) cands.push_back(f);
+            add_chain(first->plain, at);
             if (e->ns != first->ns && first->name < table_.size())
                 for (const Entry& o : table_[first->name])
                     if (o.kind == EntryKind::Func && o.ns == e->ns && o.depth == e->depth)
@@ -4166,11 +4232,13 @@ bool Parser::using_overloads(const Entry* e, Func* head, Vec<Expr*>& args, Vec<F
     StringView q = interner().name(head->name);
     u32 n = interner().intern(q.substr(q.rfind(':') + 1));
     if (n >= table_.size()) return false;
+    UnorderedSet<const Func*> listed;
+    usize cands_listed = 0;
     auto known = [&](Func* f) {
-        Func* k = same_entity(f);
-        for (Func* g = head; g; g = g->next_overload)
-            if (same_entity(g) == k) return true;
-        return any_of(cands, [&](Func* c) { return same_entity(c) == k; });
+        if (listed.empty())
+            for (Func* g = head; g; g = g->next_overload) listed.insert(same_entity(g));
+        for (; cands_listed < cands.size(); ++cands_listed) listed.insert(same_entity(cands[cands_listed]));
+        return listed.contains(same_entity(f));
     };
     usize before = cands.size();
     Vec<TemplateDef*> tmpls;
@@ -4662,7 +4730,22 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
         return false;
     };
     auto add_chain = [&](Func* f) {
-        if (!lean) append_chain(cands, f, fits);
+        if (lean || !f) return;
+        if (n_keys && verify_memos()) [[unlikely]] {
+            Vec<Func*> now;
+            append_chain(now, f, [&](Func* g) { return operands_fit(g, keys, n_keys); });
+            // A function whose class was incomplete can be in the list although it does not fit now.
+            Vec<Func*> listed = fitting(f, keys, n_keys).fits;
+            erase_if(listed, [&](Func* g) { return !operands_fit(g, keys, n_keys); });
+            if (listed != now) {
+                Func* g = nullptr;
+                for (Func* x : now)
+                    if (!g && !contains(listed, x)) g = x;
+                fatal(loc, "internal: fitting ({}): {} and {}, no {}", interner().name(sym), listed.size(), now.size(), g ? Types::signature(g) : String());
+            }
+        }
+        if (!n_keys || verify_memos()) return append_chain(cands, f, fits);
+        append_listed(cands, fitting(f, keys, n_keys).fits, [](const Func*) { return true; });
     };
     auto add_entry = [&](const Entry* x) {
         if (x && x->kind == EntryKind::Func) {
@@ -4690,7 +4773,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
         return it != befrienders_.end() && contains(it->second, t->sd);
     };
     if (nss_.size() > 1 || !friend_tmpls_.empty() || in_runtime() || (e && !e->rt && any_of(operands, befriends)))
-        adl_cands(sym, operands, e, nullptr, cands);
+        adl_cands(sym, operands, e, nullptr, cands, keys, verify_memos() ? 0 : n_keys);
     if (n_keys) erase_if(cands, [&](Func* f) { return !fits(f); });
     if (std::all_of(operands.begin(), operands.end(), [&](Expr* o) { return library_type(o->ty); })) {
         if (sym < table_.size())

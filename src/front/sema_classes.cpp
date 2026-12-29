@@ -1479,7 +1479,7 @@ u8 Parser::member_access(const StructDef* sd, const AccessQuery& q) {
 
 bool Parser::derives_from(const StructDef* d, const StructDef* b) {
     for (const BaseSpec& s : d->bases)
-        if (s.ty->is_struct() && s.ty->sd && (s.ty->sd == b || derives_from(s.ty->sd, b))) return true;
+        if (s.ty->is_struct() && s.ty->sd && (one_class(s.ty->sd, b) || derives_from(s.ty->sd, b))) return true;
     return false;
 }
 
@@ -8063,6 +8063,16 @@ void Parser::build_dispatcher(Func* f, Func* d) {
         if (cls->sd != impl->cls->sd) is_base_of(impl->cls, cls, &off_i);
         return dispatch_call(f, d, impl, cls, off_f, off_i);
     };
+    // Most classes inherit the function: the classes that call one function in the same way share one arm.
+    using Arm = std::tuple<Func*, i64, usize>;
+    struct Target {
+        Func* impl;
+        Type* cls;
+        u32 at, io;
+        Vec<i32> ids;
+    };
+    std::map<Arm, usize> arm_of;
+    Vec<Target> arms;
     for (Type* c : poly_family(base)) {
         if (!c->sd->has_objects && !view_on_) continue;
         if (c->sd->poly_repeat) [[unlikely]] {
@@ -8082,11 +8092,28 @@ void Parser::build_dispatcher(Func* f, Func* d) {
         }
         Func* impl = final_overrider(c, f);
         if (impl->is_pure) continue;
-        Stmt* cs = mk_stmt(StmtKind::Case, loc);
-        cs->case_value = c->sd->class_id;
-        sw->list().push_back(cs);
-        body->list().push_back(cs);
-        body->list().push_back(call_to(impl, c));
+        u32 at = 0, io = 0;
+        if (c->sd != base->sd) is_base_of(base, c, &at);
+        if (c->sd != impl->cls->sd) is_base_of(impl->cls, c, &io);
+        // The default branch calls f itself. The path to a virtual base depends on the class.
+        if (impl == f && at == io) continue;
+        i64 delta = i64(io) - i64(at);
+        usize own = c->sd->vbases.empty() ? 0 : usize(c->sd->class_id);
+        auto [arm, fresh] = arm_of.try_emplace(Arm{impl, delta, own}, arms.size());
+        if (fresh) arms.push_back({impl, c, at, io, {}});
+        arms[arm->second].ids.push_back(c->sd->class_id);
+    }
+    for (Target& t : arms) {
+        sort(t.ids);
+        for (usize k = 0, e; k < t.ids.size(); k = e) {
+            for (e = k + 1; e < t.ids.size() && t.ids[e] == t.ids[e - 1] + 1;) ++e;
+            Stmt* cs = mk_stmt(StmtKind::Case, loc);
+            cs->case_value = t.ids[k];
+            if (e - k > 1) cs->expr = int_lit(t.ids[e - 1], int_type, loc);
+            sw->list().push_back(cs);
+            body->list().push_back(cs);
+        }
+        body->list().push_back(dispatch_call(f, d, t.impl, t.cls, t.at, t.io));
     }
     sw->body = body;
     Stmt* outer = block_of({sw}, loc);
@@ -8772,7 +8799,7 @@ void Parser::begin_tables() {
     ast_at = &ast_arena;
     ids_built_.clear();
     for (auto& [key, info] : fp_dispatchers_) info.built_fns = info.built_cls = SIZE_MAX;
-    built_callables_ = 0, dispatchers_settled_ = 0;
+    built_callables_ = 0, dispatchers_settled_ = fp_wide_seen_ = dispatchers_seen_ = 0;
     callable_mgr_ = nullptr;
 }
 
@@ -8792,6 +8819,11 @@ void Parser::finish_polymorphism() {
     ids_classes_ = poly_classes_.size(), ids_subs_ = sub_ids_.size();
     Vec<Type*> fam;
     auto family = [&](Func* f, Type* t) -> Vec<Type*>* {
+        // Most families do not change from one unit to the next. This look does not touch the class.
+        if (tables_late_ && !subs)
+            if (auto it = family_seen_.find(f); it != family_seen_.end())
+                if (auto b = poly_bases_.find(it->second.first); (b == poly_bases_.end() ? 0 : b->second.derived.size()) + 1 == it->second.second)
+                    return nullptr;
         if (f->body && same && !subs) return nullptr;
         const auto it = poly_bases_.find(t->sd);
         const i32 id = t->sd->class_id;
@@ -8802,6 +8834,7 @@ void Parser::finish_polymorphism() {
         fam = poly_family(t);
         if (tables_late_) fam.erase(fam.begin(), fam.begin() + n), n += u32(fam.size());
         else n = u32(fam.size());
+        if (tables_late_ && listed && n == size) family_seen_[f] = {t->sd, n};
         return &fam;
     };
     auto when_id = [&](Func* f, i64 k, Expr* then, Expr*& r) {
