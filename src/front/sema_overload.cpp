@@ -638,6 +638,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         Func* nf = make();
         nf->next_overload = f->next_overload;
         if (read_of_line(f->loc.line)) nf->next_overload = f, f->view_exact = nf->view_exact = true;
+        fit_lists_.clear();
         *at = nf, forget_lookup(name);
         return nf;
     };
@@ -751,6 +752,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                         else nf->link = c;
                         auto first = c_view_first_.find(f);
                         c_view_first_[nf] = first != c_view_first_.end() ? first->second : f;
+                        fit_lists_.clear();
                         nf->next_overload = f->next_overload;
                         if (at) *at = nf;
                         else const_cast<Entry*>(e)->p = nf, forget_lookup(name);
@@ -842,6 +844,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
             f->next_overload = static_cast<Func*>(e->p), const_cast<Entry*>(e)->p = f, forget_lookup(name);
         else if (used_chain) {
             while ((*chain)->ns == cur_ns_) chain = &(*chain)->next_overload;
+            fit_lists_.clear();
             f->next_overload = *chain, *chain = f;
         } else {
             bool fn_entry = e->kind == EntryKind::Func, any = fn_entry && !used_decl_funcs_.empty();
@@ -2549,6 +2552,15 @@ bool Parser::operands_fit(Func* f, const OperandKeys* keys, usize n) {
     return true;
 }
 
+const Vec<Func*>& Parser::fitting(Func* head, const OperandKeys* keys, usize n) {
+    FitList& l = fit_lists_[{head, {keys[0].any ? nullptr : keys[0].t, n < 2 || keys[1].any ? nullptr : keys[1].t}}];
+    for (Func* f = l.last ? l.last->next_overload : head; f; f = f->next_overload) {
+        if (operands_fit(f, keys, n)) l.fits.push_back(f);
+        l.last = f;
+    }
+    return l.fits;
+}
+
 // The type of an operand that converts to no other enumeration or class but its bases.
 Parser::OperandKeys Parser::operand_keys(const Expr* o) {
     if (o->kind == ExprKind::InitList || o->kind == ExprKind::FuncRef || o->kind == ExprKind::Desig || o->kind == ExprKind::Str) return {};
@@ -3809,7 +3821,14 @@ static bool user_in(const Entry& o) {
     return false;
 }
 
-void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands) {
+void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands,
+                       const OperandKeys* keys, usize n_keys) {
+    auto each = [&](Func* head, auto fn) {
+        if (n_keys && head)
+            for (Func* f : fitting(head, keys, n_keys)) fn(f);
+        else
+            for (Func* f = head; f; f = f->next_overload) fn(f);
+    };
     const void* seen_p = seen ? seen->p : nullptr;
     const AdlSet& as = adl_set(args);
     const Vec<u32>& nss = as.nss;
@@ -3858,13 +3877,15 @@ void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* 
                         if (same(c, f)) return true;
                 return false;
             };
-            for (Func* f = static_cast<Func*>(e->p); f; f = f->next_overload)
+            each(static_cast<Func*>(e->p), [&](Func* f) {
                 if (!hidden(f) && (f->runtime || own(f->ns))) cands.push_back(f);
+            });
         } else if (e->kind == EntryKind::Template && !static_cast<TemplateDef*>(e->p)->is_class) {
             TemplateDef* first = static_cast<TemplateDef*>(e->p);
             if (!explicit_args)
-                for (Func* f = first->plain; f; f = f->next_overload)
+                each(first->plain, [&](Func* f) {
                     if (f->runtime || own(f->ns)) cands.push_back(f);
+                });
             for (TemplateDef* td = first; td; td = td->next) {
                 if ((!latest && td->fwd_decl && !td->def) || (!td->runtime && !own(td->ns)) || tmpl_unseen(td)) continue;
                 Vec<TArg> bound = explicit_args ? *explicit_args : Vec<TArg>{};
@@ -4662,7 +4683,16 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
         return false;
     };
     auto add_chain = [&](Func* f) {
-        if (!lean) append_chain(cands, f, fits);
+        if (lean || !f) return;
+        if (n_keys && verify_memos()) [[unlikely]] {
+            Vec<Func*> now;
+            append_chain(now, f, [&](Func* g) { return operands_fit(g, keys, n_keys); });
+            if (fitting(f, keys, n_keys) != now) fatal(loc, "internal: fitting ({})", interner().name(sym));
+        }
+        if (!n_keys || verify_memos()) return append_chain(cands, f, fits);
+        usize before = cands.size();
+        for (Func* g : fitting(f, keys, n_keys))
+            if (!contains(cands.begin(), cands.begin() + before, g)) cands.push_back(g);
     };
     auto add_entry = [&](const Entry* x) {
         if (x && x->kind == EntryKind::Func) {
@@ -4690,7 +4720,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
         return it != befrienders_.end() && contains(it->second, t->sd);
     };
     if (nss_.size() > 1 || !friend_tmpls_.empty() || in_runtime() || (e && !e->rt && any_of(operands, befriends)))
-        adl_cands(sym, operands, e, nullptr, cands);
+        adl_cands(sym, operands, e, nullptr, cands, keys, verify_memos() ? 0 : n_keys);
     if (n_keys) erase_if(cands, [&](Func* f) { return !fits(f); });
     if (std::all_of(operands.begin(), operands.end(), [&](Expr* o) { return library_type(o->ty); })) {
         if (sym < table_.size())

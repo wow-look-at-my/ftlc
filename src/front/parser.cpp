@@ -1995,6 +1995,7 @@ void Parser::unit_usings_end() {
 }
 
 void Parser::undo_unit_edits(Vec<UnitUndo>& log) {
+    fit_lists_.clear();
     if (log.empty()) return;
     note_lookup_change();
     for (usize k = log.size(); k-- > 0;) {
@@ -2052,6 +2053,7 @@ void Parser::undo_unit_edits(Vec<UnitUndo>& log) {
 }
 
 void Parser::unit_funcs_end() {
+    fit_lists_.clear();
     if (!lx_.collect_uses.empty()) tu_main_funcs_.clear();
     for (auto& [sym, f] : tu_main_funcs_) {
         bool gone = (f->attrs & FnAttr::Internal) || (deleted_templates_ && deleted_specs_.contains(f));

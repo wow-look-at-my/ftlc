@@ -805,6 +805,24 @@ class Parser {
     static constexpr uptr FitAny = 1, FitEnum = 2, FitOpen = 4, FitTags = 7;
     uptr operand_fit(Func* f, usize i);
     bool operands_fit(Func* f, const OperandKeys* keys, usize n);
+    // The overloads of a chain that operands_fit takes for these types, in the order of the chain. A chain that grows at its
+    // end extends the list. Each other change of a chain clears the lists.
+    struct FitKey {
+        const Func* head;
+        const Type* t[2];
+        bool operator==(const FitKey&) const = default;
+    };
+    struct FitKeyHash {
+        usize operator()(const FitKey& k) const {
+            return usize(((reinterpret_cast<uptr>(k.head) * 31 + reinterpret_cast<uptr>(k.t[0])) * 31 + reinterpret_cast<uptr>(k.t[1])) * 0x9E3779B97F4A7C15ull >> 7);
+        }
+    };
+    struct FitList {
+        Func* last = nullptr;
+        Vec<Func*> fits;
+    };
+    UnorderedMap<FitKey, FitList, FitKeyHash> fit_lists_;
+    const Vec<Func*>& fitting(Func* head, const OperandKeys* keys, usize n);
     bool narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& args, Vec<Func*>& out);
     UnorderedMap<String, Func*> pick_memo_;
     static constexpr char op_what[] = "operator";
@@ -837,7 +855,9 @@ class Parser {
     void add_used_lib_cands(u32 f, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
     bool using_overloads(const Entry* e, Func* head, Vec<Expr*>& args, Vec<Func*>& cands);
     void add_template_cands(TemplateDef* first, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
-    void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands);
+    // With keys, the caller drops each function that operands_fit does not take.
+    void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands,
+                   const OperandKeys* keys = nullptr, usize n_keys = 0);
     struct AdlSet {
         Vec<Type*> tys;
         Vec<u32> nss;
