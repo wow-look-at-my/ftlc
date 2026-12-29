@@ -638,6 +638,7 @@ class Parser {
     UnorderedMap<StringView, Func*> runtime_;
     Func* fn_ = nullptr;
     bool static_init_ = false;
+    bool keep_storage_ = false;
     bool fold_wide() const { return !fn_ || static_init_ || c_constexpr_init_; }
     bool no_lean_ = false;
     i8 tgmath_ = -1;
@@ -919,7 +920,7 @@ class Parser {
     Expr* vbase_lvalue(Expr* obj, const VBase& v);
     Expr* fill_vbptrs(Type* sub, Expr* sub_obj, Expr* complete_obj, Type* complete);
     Var* vb_skip_flag_var();
-    Expr* zero_owning(Type* cls, Expr* obj, SrcLoc loc);
+    Expr* zero_owning(Type* cls, Expr* obj, SrcLoc loc, bool only_parts = false);
     Expr* ctor_into(Func* c, Vec<Expr*> full, SrcLoc loc);
     Expr* raw_storage(Expr*& obj, SrcLoc loc);
     Expr* as_subobject(Type* base, Expr* call);

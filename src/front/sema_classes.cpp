@@ -6256,11 +6256,11 @@ Expr* Parser::raw_storage(Expr*& obj, SrcLoc loc) {
     if (!cls->is_class() || !cls->needs_zero_init() || !obj->is_lvalue()) return nullptr;
     Expr* pre = nullptr;
     if (!is_simple_lvalue(obj)) pre = pin_address(obj, loc);
-    return comma(pre, zero_owning(cls, obj, loc));
+    return comma(pre, zero_owning(cls, obj, loc, keep_storage_));
 }
 
-Expr* Parser::zero_owning(Type* cls, Expr* obj, SrcLoc loc) {
-    if (cls->sd->vbases.empty() && !cls->zero_parts()) {
+Expr* Parser::zero_owning(Type* cls, Expr* obj, SrcLoc loc, bool only_parts) {
+    if (!only_parts && cls->sd->vbases.empty() && !cls->zero_parts()) {
         if (cls->size > 512)
             return rt_call("memset", {un(ExprKind::Cast, ptr(void_type), addr_of(obj)), int_lit(0, int_type, loc),
                                       int_lit(cls->size, ulong_type, loc)}, loc);
@@ -6269,13 +6269,13 @@ Expr* Parser::zero_owning(Type* cls, Expr* obj, SrcLoc loc) {
     Expr* seq = nullptr;
     for (const BaseSpec& b : cls->sd->bases)
         if (!b.is_virtual && b.ty->needs_zero_init())
-            seq = comma(seq, zero_owning(b.ty, member(obj, b.offset, b.ty), loc));
+            seq = comma(seq, zero_owning(b.ty, member(obj, b.offset, b.ty), loc, only_parts));
     for (const Field& f : cls->sd->fields) {
         if ((!cls->sd->vbases.empty() && f.variant) || !f.ty->needs_zero_init()) continue;
         Expr* m = member(obj, f.offset, f.ty);
         seq = comma(
             seq, f.ty->is_struct() && !f.variant && f.ty->sd->vbases.empty()
-                     ? zero_owning(f.ty, m, loc)
+                     ? zero_owning(f.ty, m, loc, only_parts)
                      : bin(ExprKind::Assign, f.ty, m, mk(ExprKind::InitList, f.ty, loc))
         );
     }
