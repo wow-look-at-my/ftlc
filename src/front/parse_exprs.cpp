@@ -4619,6 +4619,21 @@ Expr* Parser::primary_full() {
             builtin_std_ = none;
             lib_hides |= none;
         }
+        bool std_own = false;
+        // A program can add a template for its own class to std. Other arguments still find the library function.
+        if ((!qualified || qns == 0 || qns == qual_std) && e && e->kind == EntryKind::Template && !e->rt && e->depth == 0 && !in_runtime()
+            && !static_cast<TemplateDef*>(e->p)->ns && rt_plain(e) && is_cmath_name(name)) {
+            Vec<Expr*> args = trial();
+            bool scalar = !args.empty() && none_of(args, [](const Expr* x) { return unref(x->ty)->is_class() && !is_sf(x->ty); });
+            for (TemplateDef* t = static_cast<TemplateDef*>(e->p); t && scalar; t = t->next) {
+                Vec<TArg> out;
+                scalar = !softly([&] { return deduce(t, args, out); });
+            }
+            // A conversion to a class is worse than one between numbers.
+            for (const Func* f = static_cast<TemplateDef*>(e->p)->plain; f && scalar; f = f->next_overload)
+                scalar = f->runtime || any_of(f->ty->params, [](const Type* p) { return unref(const_cast<Type*>(p))->is_class(); });
+            builtin_std_ = scalar, std_own = !scalar;
+        }
         bool lib = lib_using(id.sym), c_abs = name == "abs" && e && e->kind == EntryKind::Func && !static_cast<Func*>(e->p)->ns;
         if ((!qualified || ns_lib) && e && e->kind == EntryKind::Func && !e->rt && (lib || c_abs || ns_lib)
             && peek(1).kind == Tok::LParen) {
@@ -4671,7 +4686,7 @@ Expr* Parser::primary_full() {
                 return false;
             });
         };
-        Expr* b = builtin_name(id.sym) && (!ns_lib || builtin_std_) && !(peek(1).kind == Tok::LParen && adl_own())
+        Expr* b = builtin_name(id.sym) && !std_own && (!ns_lib || builtin_std_) && !(peek(1).kind == Tok::LParen && adl_own())
             ? builtin_call(name, loc)
             : nullptr;
         builtin_std_ = false;
