@@ -32,10 +32,10 @@ NodeArena& node_arena() {
         a.start_round(now);
     return a;
 }
-NodeSpan* NodeArena::add_span(usize item, u32 last_size, void (*destroy)(NodeSpan&)) {
+NodeSpan* NodeArena::add_span(usize item, u32 last_size, bool parser, void (*destroy)(NodeSpan&)) {
     u32 n = last_size ? min(2 * last_size, 512u) : 4;
     auto* s = new (alloc(sizeof(NodeSpan) + n * item, 8)) NodeSpan;
-    s->destroy = destroy, s->size = n;
+    s->destroy = destroy, s->size = n, s->item = u32(item), s->parser = parser;
     Guard lock(node_chunks_mu);
     s->next = node_spans, node_spans = s;
     return s;
@@ -47,6 +47,18 @@ void release_page_chunks(u32 tag) {
         erase_if(page_chunks, [&](const Pair<void*, u32>& c) { return c.second == tag && (old.push_back(c.first), true); });
     }
     for (void* m : old) release_arena_chunk(m, arena_chunk_size);
+}
+void release_parser_nodes() {
+    Guard lock(node_chunks_mu);
+    usize n = 0;
+    for (NodeSpan* s = node_spans; s; s = s->next) {
+        if (!s->parser || !s->used) continue;
+        s->destroy(*s);
+        std::memset(s->items(), 0, usize{s->used} * s->item);
+        // The next node of the type starts a new span.
+        s->used = s->size = 0;
+        if (++n % 256 == 0) Cold::retire_heap();
+    }
 }
 void release_nodes(bool owned) {
     Guard lock(node_chunks_mu);

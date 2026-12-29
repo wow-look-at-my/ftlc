@@ -151,12 +151,17 @@ Arena& arena();
 // a system call can still write to it.
 void pack_plain_arenas();
 
+// Marks a node type that only the parser reads.
+template <class T>
+inline constexpr bool parser_node = requires { typename T::ParserOnly; };
 // The front end's types, variables, functions and templates. It keeps the nodes of one type together, so
 // release_nodes() can also free what they own.
 struct NodeSpan {
     NodeSpan* next = nullptr;
     void (*destroy)(NodeSpan&) = nullptr;
-    u32 used = 0, size = 0;
+    u32 used = 0, size = 0, item = 0;
+    // Lowering does not read these nodes.
+    bool parser = false;
     void* items() { return reinterpret_cast<char*>(this) + sizeof(NodeSpan); }
 };
 static_assert(sizeof(NodeSpan) % 8 == 0);
@@ -172,7 +177,7 @@ class NodeArena : public Arena {
             thread_local NodeSpan* at = nullptr;
             thread_local u32 round = 0;
             if (!at || at->used == at->size || round != round_) [[unlikely]] {
-                at = add_span(sizeof(T), at && round == round_ ? at->size : 0, [](NodeSpan& s) {
+                at = add_span(sizeof(T), at && round == round_ ? at->size : 0, parser_node<T>, [](NodeSpan& s) {
                     for (u32 k = 0; k < s.used; ++k) static_cast<T*>(s.items())[k].~T();
                 });
                 round = round_;
@@ -184,10 +189,12 @@ class NodeArena : public Arena {
     [[nodiscard]] u32 round() const { return round_; }
 
    private:
-    NodeSpan* add_span(usize item, u32 last_size, void (*destroy)(NodeSpan&));
+    NodeSpan* add_span(usize item, u32 last_size, bool parser, void (*destroy)(NodeSpan&));
     u32 round_ = 0;
 };
 NodeArena& node_arena();
+// Frees what the nodes of the parser own, and clears them.
+void release_parser_nodes();
 void release_nodes(bool owned);
 // Unmaps the chunks of the Pages arenas with this tag.
 void release_page_chunks(u32 tag);

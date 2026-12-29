@@ -90,6 +90,7 @@ struct TParamDef {
 // The member functions of a user class template that a class instance does not declare until something names them.
 // Every instance of one class body shares them.
 struct LazyMemberSet {
+    using ParserOnly = void;
     struct Decl {
         u32 name, pos, end;
         bool tmpl;
@@ -102,6 +103,7 @@ struct LazyMemberSet {
 };
 
 struct LazyMembers {
+    using ParserOnly = void;
     struct Decl {
         u32 name;
         bool tmpl;
@@ -119,6 +121,7 @@ struct LazyMembers {
 };
 
 struct PartialPattern {
+    using ParserOnly = void;
     const TemplateDef* primary = nullptr;
     u32 seq = 0;
     bool rt = false;
@@ -150,6 +153,7 @@ class LazyVec {
 };
 
 struct TemplateDecl {
+    using ParserOnly = void;
     u32 name;
     u32 ns = 0;
     u32 func_epoch = 0;
@@ -300,6 +304,7 @@ struct TemplateDef : TemplateDecl {
     Vec<ConvertsMemo> converts_memo;
 };
 struct ConceptDef {
+    using ParserOnly = void;
     TemplateDef* td;
     usize expr_pos, expr_end;
     u32 ns = 0;
@@ -324,6 +329,7 @@ i64 first_named(NameSlots& ix, const L& list, u32 sym, Name name) {
 }
 
 struct MethodIndex {
+    using ParserOnly = void;
     UnorderedMap<u32, Vec<Func*>> by_name;
     usize n = 0;
     Func* last = nullptr;
@@ -364,6 +370,7 @@ inline bool has_method_named(const StructDef* sd, u32 sym) {
 }
 
 struct LazyBody {
+    using ParserOnly = void;
     usize pos;
     Vec<Var*> params;
     Vec<Pair<u32, TArg>> bindings;
@@ -868,6 +875,7 @@ class Parser {
     void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands,
                    const OperandKeys* keys = nullptr, usize n_keys = 0, usize most_unfit = 0);
     struct AdlSet {
+        using ParserOnly = void;
         Vec<Type*> tys;
         Vec<u32> nss;
         Vec<u32> own;
@@ -1755,6 +1763,7 @@ class Parser {
     bool qualified_call_ = false;
     u8 conv_ref_ = 0;
     struct LambdaCtx {
+        using ParserOnly = void;
         struct Cap {
             Var* var;
             u32 field;
@@ -3551,6 +3560,7 @@ class Parser {
     Expr* throw_to_terminate(Expr* e, SrcLoc loc);
     void exc_current_body();
     struct GenericLambda {
+        using ParserOnly = void;
         struct Cap {
             u32 name, field;
             bool by_ref;

@@ -3283,7 +3283,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
 
     // The process exit is the fastest way to free memory, but a large program needs it for the later phases.
     bool large = prog.funcs.size() > IR::large_program;
-    if (large) release_parser(), Cold::trim_heap();
+    if (large) release_parser(), release_parser_nodes(), Cold::trim_heap();
+    Cold::report("front");
 
     IR::LowerOptions lo;
     lo.lifetime_marks = opt.opt_level > 0;
