@@ -609,7 +609,9 @@ class Parser {
     bool extern_member(Func* f, const Type* inst, bool is_inline);
     void define_extern_members(const StructDef* inst);
     bool link_earlier_unit_instance(Func* f);
-    Vec<u32> last_named_, earlier_named_;
+    // By name and parameters: the last function, and the one before each function.
+    UnorderedMap<u64, u32> last_named_;
+    Vec<u32> earlier_named_;
     Vec<NsInfo> nss_{NsInfo{0, 0, false, false, {}}};
     u32 cur_ns_ = 0;
     int decl_ns_ = -1;
@@ -954,6 +956,7 @@ class Parser {
     static bool same_signature(Type* a, Type* b) { return same_signature_from(a, 0, b, 0); }
     // Equal for any two types that same_signature accepts.
     static u32 signature_key(const Type* fn);
+    static u32 sig_key(Func* f);
     static bool signature_differs(Func* f, u32 key);
     UnorderedMap<const StructDef*, bool> default_ctor_deleted_;
     bool default_ctor_deleted_now(Type* t);

@@ -2215,14 +2215,17 @@ bool Parser::link_earlier_unit_instance(Func* f) {
             if (i == x) return String(k);
         return String("?");
     };
+    auto place = [](Func* x) { return u64{x->name} << 32 | sig_key(x); };
     for (u32 i = u32(earlier_named_.size()); i < prog_.funcs.size(); ++i) {
-        u32 n = prog_.funcs[i]->name;
-        if (n >= last_named_.size()) last_named_.resize(max<usize>(n + 1, last_named_.size() * 2), UINT32_MAX);
-        earlier_named_.push_back(exchange(last_named_[n], i));
+        auto [it, fresh] = last_named_.try_emplace(place(prog_.funcs[i]), i);
+        earlier_named_.push_back(fresh ? UINT32_MAX : exchange(it->second, i));
     }
     Vec<Func*> named;
-    for (u32 i = f->name < last_named_.size() ? last_named_[f->name] : UINT32_MAX; i != UINT32_MAX; i = earlier_named_[i])
-        named.push_back(prog_.funcs[i]);
+    if (auto it = last_named_.find(place(f)); it != last_named_.end())
+        for (u32 i = it->second; i != UINT32_MAX; i = earlier_named_[i]) named.push_back(prog_.funcs[i]);
+    if (verify_memos()) [[unlikely]]
+        for (Func* g : prog_.funcs)
+            if (g->name == f->name && same_type(g->ty, f->ty) && !contains(named, g)) fatal(f->loc, "internal: earlier_named_ ({})", Types::signature(g));
     if (named.empty()) return false;
     reverse(named);
     // The key of an instance takes a walk over all instances of its template.

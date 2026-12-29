@@ -532,9 +532,12 @@ u32 Parser::signature_key(const Type* fn) {
     }
     return u32(h);
 }
-bool Parser::signature_differs(Func* f, u32 key) {
+u32 Parser::sig_key(Func* f) {
     if (f->sig_of != f->ty) f->sig_of = f->ty, f->sig_key = signature_key(f->ty);
-    return f->sig_key != key;
+    return f->sig_key;
+}
+bool Parser::signature_differs(Func* f, u32 key) {
+    return sig_key(f) != key;
 }
 
 Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params) {
@@ -3855,6 +3858,10 @@ void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* 
             latest = false;
         }
     }
+    // The functions that hide one with the same parameters in an older entry.
+    UnorderedMap<u32, SmallVec<Func*, 2>> listed;
+    bool seen_listed = false;
+    usize cands_listed = 0;
     for (auto [i, latest] : found) {
         const Entry* e = &table_[sym][i];
         u32 ns = e->ns;
@@ -3871,16 +3878,17 @@ void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* 
             continue;
         }
         if (e->kind == EntryKind::Func && !explicit_args) {
-            auto same = [&](const Func* c, const Func* f) {
-                return c->own_entry && c->ns == f->ns && same_signature(c->ty, f->ty) && c->param_cv == f->param_cv;
-            };
-            auto hidden = [&](const Func* f) {
+            auto hidden = [&](Func* f) {
                 if (latest) return false;
-                if (any_of(cands, [&](const Func* c) { return same(c, f); })) return true;
-                if (seen && seen->kind == EntryKind::Func)
-                    for (const Func* c = static_cast<const Func*>(seen->p); c; c = c->next_overload)
-                        if (same(c, f)) return true;
-                return false;
+                auto list = [&](Func* c) {
+                    if (c->own_entry) listed[sig_key(c)].push_back(c);
+                };
+                if (!exchange(seen_listed, true) && seen && seen->kind == EntryKind::Func) each(static_cast<Func*>(seen->p), list);
+                for (; cands_listed < cands.size(); ++cands_listed) list(cands[cands_listed]);
+                auto it = listed.find(sig_key(f));
+                return it != listed.end() && any_of(it->second, [&](const Func* c) {
+                    return c->ns == f->ns && same_signature(c->ty, f->ty) && c->param_cv == f->param_cv;
+                });
             };
             each(static_cast<Func*>(e->p), [&](Func* f) {
                 if (!hidden(f) && (f->runtime || own(f->ns))) cands.push_back(f);
