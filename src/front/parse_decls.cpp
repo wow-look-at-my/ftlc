@@ -1802,22 +1802,39 @@ void Parser::skip_declaration() {
 }
 
 // Units can have different enumerations with one name. A declaration without a body means the one that its unit defines.
-// True when the unit defines the name after this place, and never as the text at `def`.
+// True when the unit defines the name in this namespace after this place, and never as the text at `def`.
 bool Parser::defines_other_enum(u32 name, usize def) {
     if (enum_defs_unit_ != tu_count_ + 1) {
         enum_defs_unit_ = tu_count_ + 1, enum_defs_.clear();
+        Vec<usize> outer;
+        String space;
         for (usize k = tu_start_; toks_[k].kind != Tok::Eof && !(toks_[k].kind == Tok::Ident && toks_[k].sym == sym_tu_end_); ++k) {
-            if (toks_[k].kind != Tok::KwEnum) continue;
-            usize j = k + 1;
-            while (toks_[j].kind == Tok::KwClass || toks_[j].kind == Tok::KwStruct) ++j;
-            if (toks_[j].kind != Tok::Ident) continue;
-            const u32 sym = toks_[j].sym;
-            if (toks_[++j].kind == Tok::Colon)
-                for (usize end = j + 12; j < end && toks_[j].kind != Tok::LBrace && toks_[j].kind != Tok::Semi && toks_[j].kind != Tok::Eof;) ++j;
-            if (toks_[j].kind == Tok::LBrace) enum_defs_[sym].push_back(k);
+            const Tok t = toks_[k].kind;
+            if (t == Tok::KwNamespace) {
+                usize j = k + 1, was = space.size();
+                for (; toks_[j].kind == Tok::Ident || toks_[j].kind == Tok::ColonColon || toks_[j].kind == Tok::KwInline; ++j)
+                    if (toks_[j].kind == Tok::Ident) space += String(interner().name(toks_[j].sym)) + "::";
+                if (j == k + 1) space += "(anonymous)::";
+                if (toks_[j].kind == Tok::LBrace) outer.push_back(was), k = j;
+                else space.resize(was);
+            } else if (t == Tok::LBrace) {
+                // The body of a class or a function. The declarations of extern "C" { } are in the namespace.
+                if (toks_[k - 1].kind == Tok::StrLit) outer.push_back(space.size());
+                else k = closer(k);
+            } else if (t == Tok::RBrace && !outer.empty()) {
+                space.resize(take_back(outer));
+            } else if (t == Tok::KwEnum) {
+                usize j = k + 1;
+                while (toks_[j].kind == Tok::KwClass || toks_[j].kind == Tok::KwStruct) ++j;
+                if (toks_[j].kind != Tok::Ident) continue;
+                const u32 sym = interner().intern(space + String(interner().name(toks_[j].sym)));
+                if (toks_[++j].kind == Tok::Colon)
+                    for (usize end = j + 12; j < end && toks_[j].kind != Tok::LBrace && toks_[j].kind != Tok::Semi && toks_[j].kind != Tok::Eof;) ++j;
+                if (toks_[j].kind == Tok::LBrace) enum_defs_[sym].push_back(k);
+            }
         }
     }
-    auto it = enum_defs_.find(name);
+    auto it = enum_defs_.find(interner().intern(ns_prefix(cur_ns_) + String(interner().name(name))));
     if (it == enum_defs_.end() || def == SIZE_MAX || it->second.back() < pos_) return false;
     return none_of(it->second, [&](usize k) { return tu_first_difference(def, k) == SIZE_MAX; });
 }
