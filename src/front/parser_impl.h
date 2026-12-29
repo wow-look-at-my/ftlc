@@ -3520,10 +3520,13 @@ class Parser {
     Vec<Pair<Func*, u32>> fn_pending_;
     void note_fn_place(u32 sym, SrcLoc loc);
     UnorderedMap<u32, u32> extern_c_vars_;
+    mutable UnorderedMap<Func*, Func*> same_first_;
+    mutable usize same_listed_ = 0;
     Func* same_entity(Func* f) const {
-        for (auto [g, first] : asm_same_func_)
-            if (g == f) return first;
-        return f;
+        for (; same_listed_ < asm_same_func_.size(); ++same_listed_)
+            same_first_.try_emplace(asm_same_func_[same_listed_].first, asm_same_func_[same_listed_].second);
+        auto it = same_first_.find(f);
+        return it == same_first_.end() ? f : it->second;
     }
     Stmt* asm_defined_body(Func* f, usize code);
     Stmt* naked_body(Func* f);
@@ -3690,6 +3693,8 @@ class Parser {
     Expr* heap_copy(Type* cls, Expr* src, SrcLoc loc);
     bool build_callable_manager();
     UnorderedMap<String, Vec<Type*>> wrapper_users_;
+    // The entries of fp_cast_from_, fp_cast_fns_, mfp_bases_ and wrapper_users_ together.
+    usize fp_inputs_ = 0;
     Type* visible_func_type(Func* f);
     Type* wide_func_type(const Func* f, Type* t) const;
     Type* decayed_type(const Expr* e);

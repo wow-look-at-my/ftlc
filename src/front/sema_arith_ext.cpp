@@ -1036,10 +1036,10 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
                 && !fp_served(ft, to->base)
                 && !(to->base->base == void_type && to->base->params.empty() && !to->base->variadic))
                 fp_cast_sites_.push_back({e->loc, fn, to->base, value ? 0 : e->ival, value ? ft : nullptr});
-            if (named) fp_cast_fns_[named].insert(std::move(t));
+            if (named) fp_inputs_ += fp_cast_fns_[named].insert(std::move(t)).second;
             else {
                 if (t.empty() && to->kind == TypeKind::Ptr) fp_vals_to_data_.insert(k);
-                fp_cast_from_[std::move(k)].insert(std::move(t));
+                fp_inputs_ += fp_cast_from_[std::move(k)].insert(std::move(t)).second;
             }
         }
     if (to->kind == TypeKind::Ptr && to->base && to->base->kind == TypeKind::Func && !to->mem_of && !in_runtime()
@@ -1050,14 +1050,14 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         const Expr* v = e;
         while (v->kind == ExprKind::Cast) v = v->a;
         if (v->kind != ExprKind::Int || v->var || (v->ival > 0 && v->ty->kind == TypeKind::Ptr))
-            fp_cast_from_[String()].insert(sig_key(to->base));
+            fp_inputs_ += fp_cast_from_[String()].insert(sig_key(to->base)).second;
     }
     if (to->kind == TypeKind::Ptr && e->ty->kind == TypeKind::Ptr && e->ty->base && e->ty->base->kind == TypeKind::Ptr
         && e->ty->base->base && e->ty->base->base->kind == TypeKind::Func && !e->ty->base->mem_of && !in_runtime()
         && to->base && to->base->kind == TypeKind::Ptr && to->base->base && to->base->base->kind != TypeKind::Func)
         [[unlikely]] {
         String s = sig_key(e->ty->base->base);
-        fp_cast_from_[String()].insert(s);
+        fp_inputs_ += fp_cast_from_[String()].insert(s).second;
     }
     if (to->kind == TypeKind::Ptr && to->base && to->base->is_struct() && to->base->sd && e->ty != to && !in_runtime()) {
         const Expr* v = e;

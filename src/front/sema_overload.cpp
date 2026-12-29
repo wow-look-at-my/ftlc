@@ -4217,11 +4217,13 @@ bool Parser::using_overloads(const Entry* e, Func* head, Vec<Expr*>& args, Vec<F
     StringView q = interner().name(head->name);
     u32 n = interner().intern(q.substr(q.rfind(':') + 1));
     if (n >= table_.size()) return false;
+    UnorderedSet<const Func*> listed;
+    usize cands_listed = 0;
     auto known = [&](Func* f) {
-        Func* k = same_entity(f);
-        for (Func* g = head; g; g = g->next_overload)
-            if (same_entity(g) == k) return true;
-        return any_of(cands, [&](Func* c) { return same_entity(c) == k; });
+        if (listed.empty())
+            for (Func* g = head; g; g = g->next_overload) listed.insert(same_entity(g));
+        for (; cands_listed < cands.size(); ++cands_listed) listed.insert(same_entity(cands[cands_listed]));
+        return listed.contains(same_entity(f));
     };
     usize before = cands.size();
     Vec<TemplateDef*> tmpls;

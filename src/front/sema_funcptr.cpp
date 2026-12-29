@@ -789,7 +789,7 @@ Expr* Parser::member_ptr_conversion(Expr* e, Type* to) {
         auto& v = mfp_bases_[sig_key(to->base)];
         String bs = sig_key(e->ty->base);
         if (none_of(v, [&](const MfpBase& b) { return b.base_sig == bs; }))
-            v.push_back({bs, to_cls, from_cls});
+            v.push_back({bs, to_cls, from_cls}), ++fp_inputs_;
     } else if (delta) {
         if (e->kind == ExprKind::Int) return int_lit(e->ival ? e->ival + delta : 0, to, e->loc);
         Expr* v = e;
@@ -1236,7 +1236,7 @@ Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
             ob = made ? comma(made, cast(addr_of(c), ptr(void_type))) : heap_copy(cls, c, loc);
         }
         auto& users = wrapper_users_[wrap_key(fty)];
-        if (!contains(users, cls)) users.push_back(cls);
+        if (!contains(users, cls)) users.push_back(cls), ++fp_inputs_;
     } else if ((c->kind == ExprKind::Int && c->ival == 0)
                || (c->ty->is_ptr() && c->ty->base->kind == TypeKind::Void)) {
         id = int_lit(0, long_type, loc);
@@ -1687,14 +1687,8 @@ u64 Parser::fn_dispatcher_inputs() const {
     u64 h = func_by_id_.size();
     auto mix = [&](u64 v) { h = (h ^ v) * 0x100000001b3 + 1; };
     for (usize n : {func_ids_.size(), fp_open_.size(), fp_raw_.size(), fp_dispatchers_.size(), fp_vals_to_data_.size(), callables_.size(),
-                    usize(fp_to_data_), usize(tables_late_), usize(class_twins_)})
+                    usize(fp_to_data_), usize(tables_late_), usize(class_twins_), fp_inputs_})
         mix(n);
-    auto total = [&](const auto& m) {
-        usize n = m.size();
-        for (const auto& e : m) n += e.second.size();
-        mix(n);
-    };
-    total(fp_cast_from_), total(fp_cast_fns_), total(mfp_bases_), total(wrapper_users_);
     return h;
 }
 bool Parser::build_fn_dispatchers() {
