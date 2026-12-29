@@ -1771,7 +1771,6 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (const Function* f : sccs[s]) {
                 part.push_back(u32(section_end.size()));
                 if (u32 p = calls.position(f); p != ~u32{0}) insts += body_size[p];
-                else if (f->pages.first) m.outside = true;
             }
             if (insts < section_insts && s + 1 < sccs.size()) continue;
             section_end.push_back(s + 1), insts = 0;
@@ -2651,8 +2650,11 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (Function* f : sccs[s])
                 if (calls.position(f) != ~u32{0}) ready.push_back(f);
         // The collection also reads callees: it starts when no body moves.
-        for_each_function(m, ready, [](Function& f) { move_body(f); });
-        for_each_function(m, ready, [&](Function& f) { collect(f, calls.position(&f)); });
+        for_each_function(m, ready, [](Function& f) { finish_body(f); });
+        for_each_function(m, ready, [&](Function& f) {
+            collect(f, calls.position(&f));
+            f.global_uses = scan_global_uses(f, m.globals.size());
+        });
         Vec<u32> gone;
         for (const Function* f : ready) {
             u32 k = calls.position(f);
@@ -2666,7 +2668,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             Function* f = m.funcs[k];
             // A later pass can add a call of a runtime function.
             if (refs[k] || !finished[k] || f->is_runtime) continue;
-            dead.push_back(f), guard_calls[k] = {}, f->late_size = 0;
+            dead.push_back(f), guard_calls[k] = {}, f->late_size = 0, f->global_uses = {};
             for (const Function* g : std::exchange(callees[k], {})) refer(g, f, -1, &gone);
         }
         sort(dead), dead.erase(std::unique(dead.begin(), dead.end()), dead.end());
@@ -2719,6 +2721,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     else changed_at.clear();
     }
     any |= by_section;
+    m.global_uses_ready = by_section;
     if (!by_section) for_each_function(m, m.funcs, [&](Function& f, usize k) {
         if (!changed_at.empty() && !changed_at[k] && calls.position(&f) == k) {
             callees[k] = std::move(calls.every_listed(k));
@@ -2764,6 +2767,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         for (Block* b : m.funcs[k]->blocks)
             for (Inst* i : b->insts)
                 if (i->op == Op::Call) callees[k].push_back(i->callee);
+        if (by_section) m.funcs[k]->global_uses = scan_global_uses(*m.funcs[k], m.globals.size());
     };
     for (usize k = 0; k < m.funcs.size(); ++k)
         if (changed_here.contains(m.funcs[k])) rescan(k);
@@ -2849,6 +2853,14 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     }
     if (!any) return false;
     drop_uncalled_functions(m, callees, &calls.positions());
+    if (by_section) {
+        // The passes that follow walk the functions in the order of their bodies.
+        usize was = m.funcs.size();
+        m.funcs.clear();
+        for (Function* f : all)
+            if (f->reachable && calls.position(f) != ~u32{0}) m.funcs.push_back(f);
+        if (m.funcs.size() != was) fatal("internal: the inliner lost a function");
+    }
     return !vector_only || vector_inlined;
 }
 

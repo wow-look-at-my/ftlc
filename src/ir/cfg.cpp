@@ -406,6 +406,7 @@ std::atomic<u32> page_round{0};
 struct ThreadPages {
     PageList spare[page_classes];
     Arena bodies{Arena::Pages};
+    Arena finished{Arena::Pages};
     Vec<Arena> parts;
     u32 round = 0;
 };
@@ -413,7 +414,7 @@ ThreadPages& thread_pages() {
     thread_local ThreadPages t;
     if (u32 now = page_round.load(std::memory_order_relaxed); t.round != now) [[unlikely]] {
         for (PageList& l : t.spare) l = {};
-        t.bodies.forget(), t.parts.clear(), t.round = now;
+        t.bodies.forget(), t.finished.forget(), t.parts.clear(), t.round = now;
     }
     return t;
 }
@@ -543,9 +544,9 @@ struct BodyMove {
 }
 #endif
 
-void move_body(Function& f, Arena* into) {
+void move_body(Function& f, Arena* into, bool recycle) {
 #if defined(FTL_CHECKED) || defined(FTLC_ASAN_ARENA)
-    static_cast<void>(f), static_cast<void>(into);
+    static_cast<void>(f), static_cast<void>(into), static_cast<void>(recycle);
 #else
     BodyPages old = std::exchange(f.pages, BodyPages{});
     BodyMove mv{f, into, 0, {}, {}};
@@ -577,10 +578,12 @@ void move_body(Function& f, Arena* into) {
     for (BodyPage *p = old.first, *next; p; p = next) {
         next = p->next;
         free_slots(p, [](auto* x) { return !x->mark; });
-        if (!into) give_page(p);
+        if (recycle) give_page(p);
     }
 #endif
 }
+
+void finish_body(Function& f) { move_body(f, &thread_pages().finished, true); }
 
 // Moves the bodies to new memory, in which those of one part are neighbours, and frees all other pages.
 void move_bodies(const Vec<Function*>& funcs, const Vec<u32>& part, u32 parts) {
@@ -596,7 +599,7 @@ void move_bodies(const Vec<Function*>& funcs, const Vec<u32>& part, u32 parts) {
     parallel_for(order, work * work_ns, [&](u32 k) {
         Vec<Arena>& to = thread_pages().parts;
         while (to.size() < parts) to.push_back(Arena(Arena::Pages));
-        move_body(*funcs[k], &to[part[k]]);
+        move_body(*funcs[k], &to[part[k]], false);
     });
     for (void* m : old) release_arena_chunk(m, arena_chunk_size);
 #endif
