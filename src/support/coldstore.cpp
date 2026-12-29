@@ -203,6 +203,7 @@ extern __attribute__((weak)) long __ftl_chunk_log[4096];
 extern __attribute__((weak)) char* __ftl_reserved[256];
 extern __attribute__((weak)) void (*__ftl_reserved_gone)(void*, long);
 extern __attribute__((weak)) void (*__ftl_pages_dropped)(void*, long);
+extern __attribute__((weak)) void (*__ftl_heap_grew)();
 extern __attribute__((weak)) int __ftl_big_watch;
 __attribute__((weak)) void __ftl_big_each(int (*f)(char*, long));
 __attribute__((weak)) void __ftl_heap_retire(void);
@@ -666,6 +667,15 @@ void clear(void* p, long n) {
         c->packed[b] = nullptr, c->size[b] = 0;
     }
 }
+// The heap has a new chunk. This runs inside malloc: it cannot allocate or ask other threads for help.
+void grew() {
+    Store& s = store();
+    if (!s.heap || s.paused) return;
+    if (s.adding.try_lock()) scan(), s.adding.unlock();
+    measure();
+    const i64 goal = s.budget - s.limit / 64;
+    for (usize n = s.chunks.load() / 32 + 1; n-- && s.open_bytes > goal;) evict(goal, 64);
+}
 bool start() {
     Store& s = store();
     if (const char* e = std::getenv("FTLC_COLD_AREAS")) s.most_areas = std::atoll(e);
@@ -691,6 +701,7 @@ bool start() {
     prepare();
 #if defined(__FTLC__)
     if (&__ftl_pages_dropped) __ftl_pages_dropped = clear;
+    if (&__ftl_heap_grew) __ftl_heap_grew = grew;
     if (&__ftl_reserved_gone)
         __ftl_reserved_gone = [](void* p, long n) {
             for (uptr at = reinterpret_cast<uptr>(p), end = at + usize(n); at < end; at += arena_chunk_size) remove(reinterpret_cast<void*>(at));
