@@ -1885,6 +1885,20 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (const Function* f : sccs[s]) size += code_of(id(f));
         return size;
     };
+    // For the log: the live functions of a section, their instructions and blocks, and the room of their pages.
+    struct Census {
+        usize funcs = 0, insts = 0, blocks = 0, room = 0, lists = 0;
+    };
+    auto census = [&](usize first, usize last) {
+        Census c;
+        for (usize s = first; s < last && Cold::reports(); ++s)
+            for (const Function* f : sccs[s]) {
+                c.funcs += !f->blocks.empty(), c.blocks += f->blocks.size();
+                for (const Block* b : f->blocks) c.insts += b->insts.size(), c.lists += b->insts.capacity() * sizeof(Inst*);
+                for (const BodyPage* p = f->pages.first; p; p = p->next) c.room += usize{p->slots} * BodyPage::slot_size;
+            }
+        return c;
+    };
     auto over_budget = [&](const Function* g, u32 size, i64 live) {
         return size > copy_limit && live != 1 && !g->always_inline;
     };
@@ -2724,6 +2738,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (by_section) start_section(u32(part));
         i64 size_before = 0;
         if (by_section) size_before = section_size(first, section_end[part]), set_copy_limit(first, section_end[part]);
+        const Census old = by_section ? census(first, section_end[part]) : Census{};
         Vec<Vec<u32>> waves(levels);
         for (usize s = first; s < section_end[part]; ++s) waves[level[s]].push_back(u32(s));
         for (Vec<u32>& wave : waves) {
@@ -2766,6 +2781,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     if ((!big || code_of(id(f)) > code_of(id(big))) && !f->blocks.empty()) big = f;
             std::fprintf(stderr, "SECTION %zu of %zu: copies up to %u, code %lld of %lld; largest function %u: %s\n", part + 1, section_end.size(),
                          copy_limit, (long long)code_now, (long long)code_max, big ? u32(code_of(id(big))) : 0, big ? String(big->name).c_str() : "");
+            const Census now = census(first, section_end[part]);
+            std::fprintf(stderr, "SECTION functions %zu to %zu, instructions %zu to %zu, blocks %zu to %zu, pages %zu to %zu MB, lists %zu to %zu MB\n", old.funcs, now.funcs,
+                         old.insts, now.insts, old.blocks, now.blocks, old.room >> 20, now.room >> 20, old.lists >> 20, now.lists >> 20);
             Cold::report("section");
         }
     }
