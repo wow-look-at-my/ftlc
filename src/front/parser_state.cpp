@@ -617,7 +617,14 @@ bool Parser::using_visible(usize at) const {
             const bool old = pos < tu_start_ && pos >= user_start_;
             if (!sees(tu_count_) && !(old && sees(usize(std::ranges::upper_bound(past_tu_starts_, pos) - past_tu_starts_.begin()) - 1))) return false;
         }
-    if (at <= view_pos() || in_instance()) return true;
+    if (in_instance()) {
+        // The text of a template sees the directives of its own unit, not those of the unit that asks for the instance.
+        auto it = using_views_.find(at);
+        const usize unit = it == using_views_.end() ? 0 : unit_at_pos();
+        return it == using_views_.end() || unit >= parse_setup.unit_reads->size() || it->second.first == unit
+            || (it->second.second && reads_have((*parse_setup.unit_reads)[unit], it->second.second));
+    }
+    if (at <= view_pos()) return true;
     for (Type* c = cur_class_; c; c = c->sd->outer)
         if (c->sd->tmpl) return true;
     return false;
