@@ -434,7 +434,8 @@ bool measure() {
     i64 pages = 0;
     for (++at; at < n && text[at] >= '0' && text[at] <= '9'; ++at) pages = pages * 10 + (text[at] - '0');
     i64 room = s.limit - pages * i64(sysconf(_SC_PAGESIZE));
-    s.budget = max(s.open_bytes + room, s.limit / 16);
+    // A large block counts as open before the program touches it. Its pages come later, so they are no room.
+    s.budget = std::clamp(s.open_bytes + room, s.limit / 16, s.limit + s.limit / 8);
     return n > 0 && room < 0;
 }
 

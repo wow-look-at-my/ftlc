@@ -11,35 +11,44 @@ using namespace IR;
 inline bool defines_value(const Inst* i) { return i->ty != Ty::None && i->op != Op::Store && !is_terminator(i->op); }
 
 // The values that live at one end of each block, by their number. A bit matrix is the fast form. A function with very
-// many blocks and values would need gigabytes for it: there each block has a sorted list.
+// many blocks and values would need gigabytes for it: there the blocks form groups of 64, and each group has a sorted list
+// of its values with one bit for each block.
 class LiveRows {
    public:
+    struct Entry {
+        u32 group, value;
+        u64 blocks;
+    };
     LiveRows() = default;
     LiveRows(Vec<u64> bits, usize words) : bits_(std::move(bits)), words_(words) {}
-    // The marks (block, value) come in the order of the values.
-    LiveRows(const Vec<Pair<u32, u32>>& marks, usize blocks, usize) : start_(blocks + 1, 0), list_(marks.size()) {
-        for (auto [b, v] : marks) ++start_[b + 1];
-        for (usize b = 0; b < blocks; ++b) start_[b + 1] += start_[b];
-        Vec<usize> at(start_.begin(), start_.end() - 1);
-        for (auto [b, v] : marks) list_[at[b]++] = v;
+    // The entries come in the order of the values.
+    LiveRows(const Vec<Entry>& entries, usize blocks) : start_(blocks / 64 + 2, 0), list_(entries.size()) {
+        for (const Entry& e : entries) ++start_[e.group + 1];
+        for (usize g = 1; g < start_.size(); ++g) start_[g] += start_[g - 1];
+        Vec<usize> at = start_;
+        for (const Entry& e : entries) list_[at[e.group]++] = e;
     }
     [[nodiscard]] bool has(usize block, usize v) const {
         if (words_) return bits_[block * words_ + v / 64] >> (v & 63) & 1;
-        return !start_.empty() && std::binary_search(list_.data() + start_[block], list_.data() + start_[block + 1], u32(v));
+        if (start_.empty()) return false;
+        const Entry *b = list_.data() + start_[block / 64], *e = list_.data() + start_[block / 64 + 1];
+        b = std::lower_bound(b, e, u32(v), [](const Entry& x, u32 value) { return x.value < value; });
+        return b != e && b->value == v && (b->blocks >> (block & 63) & 1);
     }
     template <class F>
     [[gnu::always_inline]] void each(usize block, F&& fn) const {
         for (usize w = 0; w < words_; ++w)
             for (u64 m = bits_[block * words_ + w]; m; m &= m - 1) fn(w * 64 + usize(__builtin_ctzll(m)));
         if (!start_.empty())
-            for (usize k = start_[block]; k < start_[block + 1]; ++k) fn(usize{list_[k]});
+            for (usize k = start_[block / 64]; k < start_[block / 64 + 1]; ++k)
+                if (list_[k].blocks >> (block & 63) & 1) fn(usize{list_[k].value});
     }
 
    private:
     Vec<u64> bits_;
     usize words_ = 0;
     Vec<usize> start_;
-    Vec<u32> list_;
+    Vec<Entry> list_;
 };
 
 struct LivenessSets {
@@ -74,33 +83,45 @@ template <class Skip, class ForEachUse>
     }
 }
 
-// Walks from the uses of one value to its definition, then does the next value. Returns false when the lists would take
-// more memory than the matrices. An event is a value with twice a block, plus one for a use at the end of the block.
-inline bool live_by_value(const Function& f, Vec<Pair<u32, u32>>& events, const Vec<u32>& def_block, usize most,
-                          LiveRows& live_in, LiveRows& live_out) {
+// Walks from the uses of one value to its definition, then does the next value. An event is a value with twice a block,
+// plus one for a use at the end of the block.
+inline void live_by_value(const Function& f, Vec<Pair<u32, u32>>& events, const Vec<u32>& def_block, LiveRows& live_in,
+                          LiveRows& live_out) {
     const usize nb = f.blocks.size();
     sort(events);
-    Vec<u32> in_seen(nb, 0), out_seen(nb, 0), work;
-    Vec<Pair<u32, u32>> ins, outs;
+    struct Side {
+        Vec<u64> blocks;
+        Vec<u32> groups;
+        Vec<LiveRows::Entry> entries;
+        bool add(u32 b) {
+            u64& m = blocks[b / 64];
+            if (m >> (b & 63) & 1) return false;
+            if (!m) groups.push_back(b / 64);
+            m |= u64{1} << (b & 63);
+            return true;
+        }
+        void flush(u32 v) {
+            for (u32 g : groups) entries.push_back({g, v, std::exchange(blocks[g], 0)});
+            groups.clear();
+        }
+    } in{Vec<u64>(nb / 64 + 1, 0), {}, {}}, out{Vec<u64>(nb / 64 + 1, 0), {}, {}};
+    Vec<u32> work;
     for (usize k = 0; k < events.size();) {
-        const u32 v = events[k].first, stamp = v + 1;
+        const u32 v = events[k].first;
         auto enter = [&](u32 b) {
-            if (std::exchange(in_seen[b], stamp) != stamp) ins.push_back({b, v}), work.push_back(b);
+            if (in.add(b)) work.push_back(b);
         };
         auto leave = [&](u32 b) {
-            if (std::exchange(out_seen[b], stamp) == stamp) return;
-            outs.push_back({b, v});
-            if (def_block[v] != b) enter(b);
+            if (out.add(b) && def_block[v] != b) enter(b);
         };
         for (; k < events.size() && events[k].first == v; ++k)
             if (events[k].second & 1) leave(events[k].second >> 1);
             else enter(events[k].second >> 1);
         while (!work.empty())
             for (const Block* p : f.blocks[take_back(work)]->preds) leave(u32(p->id));
-        if (ins.size() + outs.size() > most) return false;
+        in.flush(v), out.flush(v);
     }
-    live_in = LiveRows(ins, nb, 0), live_out = LiveRows(outs, nb, 0);
-    return true;
+    live_in = LiveRows(in.entries, nb), live_out = LiveRows(out.entries, nb);
 }
 
 template <class Defines>
@@ -138,11 +159,14 @@ template <class Defines>
         for (auto& [blk, v] : phi_uses) events.push_back({u32(s.idx[v]), 2 * blk + 1});
         Vec<u32> def_block(s.val.size(), ~u32{0});
         each_def([&](usize blk, i32 id) { def_block[usize(s.idx[id])] = u32(blk); });
-        return live_by_value(f, events, def_block, 2 * nb * words, in, out);
+        live_by_value(f, events, def_block, in, out);
     };
     constexpr usize many = usize{1} << 22;
-    if (nb * words > many)
-        if (LiveRows out; by_value(s.live_in, out)) return out;
+    if (nb * words > many) {
+        LiveRows out;
+        by_value(s.live_in, out);
+        return out;
+    }
     Vec<u64> live_in(nb * words, 0), live_out(nb * words, 0), use(nb * words, 0), def(nb * words, 0);
     auto bit = [&](Vec<u64>& v, usize blk, i32 id) {
         i32 g = s.idx[id];
@@ -180,12 +204,14 @@ template <class Defines>
                 }
     }
     LiveRows in(std::move(live_in), words), out(std::move(live_out), words);
-    if (verify_memo_on) [[unlikely]]
-        if (LiveRows a, b; by_value(a, b))
-            for (usize blk = 0; blk < nb; ++blk)
-                for (usize g = 0; g < s.val.size(); ++g)
-                    if (a.has(blk, g) != in.has(blk, g) || b.has(blk, g) != out.has(blk, g))
-                        fatal("internal: liveness: {}: the two forms differ", f.name);
+    if (verify_memo_on) [[unlikely]] {
+        LiveRows a, b;
+        by_value(a, b);
+        for (usize blk = 0; blk < nb; ++blk)
+            for (usize g = 0; g < s.val.size(); ++g)
+                if (a.has(blk, g) != in.has(blk, g) || b.has(blk, g) != out.has(blk, g))
+                    fatal("internal: liveness: {}: the two forms differ", f.name);
+    }
     s.live_in = std::move(in);
     return out;
 }
