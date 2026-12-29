@@ -806,7 +806,7 @@ class Parser {
     uptr operand_fit(Func* f, usize i);
     bool operands_fit(Func* f, const OperandKeys* keys, usize n);
     // The overloads of a chain that operands_fit takes for these types, in the order of the chain. A chain that grows at its
-    // end extends the list. Each other change of a chain clears the lists.
+    // end extends the list. Another change of a chain cuts it: its lists start again.
     struct FitKey {
         const Func* head;
         const Type* t[2];
@@ -819,10 +819,16 @@ class Parser {
     };
     struct FitList {
         Func* last = nullptr;
+        u32 all = 0, cuts = 0, name = 0;
         Vec<Func*> fits;
     };
     UnorderedMap<FitKey, FitList, FitKeyHash> fit_lists_;
-    const Vec<Func*>& fitting(Func* head, const OperandKeys* keys, usize n);
+    // By plain name: a chain can have several heads.
+    UnorderedMap<u32, u32> chain_cuts_;
+    void cut_chain(const Func* head) {
+        if (head) ++chain_cuts_[plain_name(head->name)];
+    }
+    const FitList& fitting(Func* head, const OperandKeys* keys, usize n);
     bool narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& args, Vec<Func*>& out);
     UnorderedMap<String, Func*> pick_memo_;
     static constexpr char op_what[] = "operator";
@@ -855,9 +861,9 @@ class Parser {
     void add_used_lib_cands(u32 f, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
     bool using_overloads(const Entry* e, Func* head, Vec<Expr*>& args, Vec<Func*>& cands);
     void add_template_cands(TemplateDef* first, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
-    // With keys, the caller drops each function that operands_fit does not take.
+    // With keys, a chain of more than most_unfit functions gives only those that operands_fit takes.
     void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands,
-                   const OperandKeys* keys = nullptr, usize n_keys = 0);
+                   const OperandKeys* keys = nullptr, usize n_keys = 0, usize most_unfit = 0);
     struct AdlSet {
         Vec<Type*> tys;
         Vec<u32> nss;

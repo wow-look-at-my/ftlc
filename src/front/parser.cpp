@@ -1995,7 +1995,6 @@ void Parser::unit_usings_end() {
 }
 
 void Parser::undo_unit_edits(Vec<UnitUndo>& log) {
-    fit_lists_.clear();
     if (log.empty()) return;
     note_lookup_change();
     for (usize k = log.size(); k-- > 0;) {
@@ -2015,6 +2014,7 @@ void Parser::undo_unit_edits(Vec<UnitUndo>& log) {
                 Func* g = static_cast<Func*>(st[i].p);
                 while (g->next_overload && g->next_overload != u.p) g = g->next_overload;
                 if (g->next_overload) {
+                    cut_chain(static_cast<Func*>(st[i].p));
                     g->next_overload = nullptr;
                     break;
                 }
@@ -2032,6 +2032,7 @@ void Parser::undo_unit_edits(Vec<UnitUndo>& log) {
                 Func* prev = nullptr;
                 Func* f = head->plain;
                 while (f && f->ns != head->ns) prev = f, f = f->next_overload;
+                cut_chain(head->plain);
                 if (prev) prev->next_overload = nullptr;
                 head->plain = f;
             }
@@ -2053,7 +2054,6 @@ void Parser::undo_unit_edits(Vec<UnitUndo>& log) {
 }
 
 void Parser::unit_funcs_end() {
-    fit_lists_.clear();
     if (!lx_.collect_uses.empty()) tu_main_funcs_.clear();
     for (auto& [sym, f] : tu_main_funcs_) {
         bool gone = (f->attrs & FnAttr::Internal) || (deleted_templates_ && deleted_specs_.contains(f));
@@ -2069,6 +2069,7 @@ void Parser::unit_funcs_end() {
             for (Func* g = head; g; g = g->next_overload) found |= g == f, lib |= g->runtime;
             if (!found) continue;
             if (lib && !gone) break;
+            cut_chain(head);
             if (head == f) head = f->next_overload;
             else
                 for (Func* g = head; g; g = g->next_overload)
