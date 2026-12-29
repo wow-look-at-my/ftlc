@@ -1144,6 +1144,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
     Vec<i32> rep_of = sink && sink->copies && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
     Cold::report("copies");
     bool verify = verify_memos();
+    if (Cold::active()) clear_released_bodies(true);
     auto phase = [&](Function& f) {
         optimize_function(m, f, level, sincos, memset_fn, memmove_fn, new_noreturn);
         note_undefined_calls(f);

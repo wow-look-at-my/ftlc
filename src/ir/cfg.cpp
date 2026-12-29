@@ -439,15 +439,18 @@ BodyPage* take_page(u32 cls, Arena* into = nullptr) {
     g->free = (n == 64 ? ~u64{0} : (u64{1} << n) - 1) & ~u64{1};
     return g;
 }
+static bool clear_pages = false;
 void give_page(BodyPage* p) {
 #ifdef FTLC_ASAN_ARENA
     std::free(p);
 #else
     // A hole between finished bodies stays one. A cleared page packs to nothing.
     if (page_tag && !p->temp) return void(std::memset(static_cast<void*>(p), 0, usize{p->slots} * BodyPage::slot_size));
+    PageList& l = thread_pages().spare[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
+    // The code generator needs few new pages, and each body that it is done with is dead.
+    if (clear_pages && l.n >= 64) return void(std::memset(static_cast<void*>(p), 0, usize{p->slots} * BodyPage::slot_size));
     // Another thread can need the pages that this one frees: a full list moves to the shared pool.
     constexpr u32 keep = 256;
-    PageList& l = thread_pages().spare[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
     Vec<BodyPage*>& shared = shared_pages[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
     p->next = l.first, l.first = p;
     if (++l.n < keep) return;
@@ -681,6 +684,7 @@ void sweep_body(Function& f) {
     if (kept != marked) fatal("internal: {} uses an instruction of another function", f.name);
 }
 
+void clear_released_bodies(bool on) { clear_pages = on; }
 void release_body(Function& f) {
     for (BodyPage *p = f.pages.first, *next; p; p = next) {
         next = p->next;

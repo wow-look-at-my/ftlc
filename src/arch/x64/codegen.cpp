@@ -8865,7 +8865,7 @@ void Executable::write(const char* path) {
     for (const Function* f : m.funcs)
         code += code_of(f).a.code.size() + 15, relocs += code_of(f).abs.size() + code_of(f).calls.size();
     img.a.code.reserve(code);
-    prefault(img.a.code.data() + img.a.code.size(), img.a.code.capacity() - img.a.code.size());
+    if (!Cold::active()) prefault(img.a.code.data() + img.a.code.size(), img.a.code.capacity() - img.a.code.size());
     img.link.relocs.reserve(relocs);
     emit_start(img, m, opts_.stack_protector != 0);
     img.link.debug = opts_.debug, img.link.input = opts_.input, img.link.cxx = opts_.cxx;
