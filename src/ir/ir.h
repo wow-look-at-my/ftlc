@@ -457,7 +457,7 @@ struct GlobalUses {
 struct Function {
     String name;
     GlobalUses global_uses;
-    Vec<Function*> lowered_callees;
+    RareVec<Function*> lowered_callees;
     Vec<u8> no_capture;
     void* code = nullptr;
     void* memo = nullptr;
@@ -470,19 +470,19 @@ struct Function {
     bool reachable = false;
     bool avx512_target = false;
     u32 decl_line = 0;
-    Vec<u8> restrict_params;
-    Vec<u32> deref_params;
+    RareVec<u8> restrict_params;
+    RareVec<u32> deref_params;
     u64 asm_impossible_at = 0;
     Vec<Ty> params;
     Vec<Block*> blocks;
     BodyPages pages;
-    Vec<SwitchTable> switches;
-    Vec<SwitchCase> switch_cases;
-    Vec<f32> switch_weights;
+    RareVec<SwitchTable> switches;
+    RareVec<SwitchCase> switch_cases;
+    RareVec<f32> switch_weights;
     u32 cfg_epoch = 0;
     void cfg_changed() { ++cfg_epoch; }
     u32 ir_epoch = 0;
-    Vec<u32> inst_stamps;
+    RareVec<u32> inst_stamps;
 #ifdef FTL_CHECKED
     Vec<u64> inst_hashes, op_hashes;
 #endif
@@ -555,12 +555,12 @@ struct Function {
         u8 align;
         RetPiece p;
     };
-    Vec<ArgPiece> arg_pieces;
-    Vec<Function*> fnptr_table;
-    Vec<Vec<u8>> local_consts;
-    Vec<i32> local_const_globals;
-    Vec<u32> lines;
-    Vec<DebugVar> debug_vars;
+    RareVec<ArgPiece> arg_pieces;
+    RareVec<Function*> fnptr_table;
+    RareVec<Vec<u8>> local_consts;
+    RareVec<i32> local_const_globals;
+    RareVec<u32> lines;
+    RareVec<DebugVar> debug_vars;
 
     Inst* new_inst(Op op, Ty ty) {
         Inst* i = new (pages.new_inst()) Inst;

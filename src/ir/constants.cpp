@@ -1555,41 +1555,52 @@ bool image_before(Addressed& ad, const Inst* x, const Inst* at, const Inst* cons
 }
 }
 
-static void propagate_constant_copies(Module& m, const Vec<Vec<Inst*>>& calls) {
-    struct Site {
-        Inst* call;
-        usize caller, at;
-    };
-    UnorderedMap<Function*, Vec<Site>> sites;
-    for (usize k = 0; k < calls.size(); ++k) {
-        const Block* b = nullptr;
-        usize at = 0;
-        for (Inst* c : calls[k]) {
-            if (c->block != b) b = c->block, at = 0;
-            while (b->insts[at] != c) ++at;
-            sites[c->callee].push_back({c, k, at});
-        }
+namespace {
+struct CopySite {
+    Inst* call;
+    u32 caller, at;
+};
+// The arguments of a call that are the address of a small local which gets a value shortly before the call.
+u64 fresh_images(const Inst* call, usize at) {
+    const Function* g = call->callee;
+    const Vec<Inst*>& in = call->block->insts;
+    u64 images = 0;
+    for (usize k = 0; k < g->params.size() && k < call->ops.size() && k < 64; ++k) {
+        const Inst* a = call->ops[k];
+        if (g->params[k] != ptr_ty || a->op != Op::Alloca || a->imm <= 0 || a->imm > 64
+            || std::count(call->ops.begin(), call->ops.end(), a) != 1)
+            continue;
+        for (usize q = at; q-- > 0 && at - q <= 16;)
+            if (const Inst* w = in[q]; (w->op == Op::Store || w->op == Op::MemCopy)
+                && (w->ops[0] == a || (w->ops[0]->op == Op::Add && w->ops[0]->ops[0] == a))) {
+                images |= u64{1} << k;
+                break;
+            }
     }
+    return images;
+}
+}
+
+// For each function that all callers give such locals: its calls, and the parameters.
+static void propagate_constant_copies(Module& m, const Vec<Pair<u32, u64>>& images, const Vec<Vec<CopySite>>& sites) {
     Vec<Unique<Addressed>> callers(m.funcs.size());
-    for (Function* g : m.funcs) {
-        auto st = sites.find(g);
-        if (g->blocks.empty() || g->is_runtime || st == sites.end()) continue;
-        u64 cand = 0;
-        for (usize k = 0; k < g->params.size() && k < 64; ++k)
-            if (g->params[k] == ptr_ty && std::ranges::all_of(st->second, [&](const Site& cs) {
-                    const Inst* a = k < cs.call->ops.size() ? cs.call->ops[k] : nullptr;
-                    if (!a || a->op != Op::Alloca || a->imm <= 0 || a->imm > 64
-                        || std::count(cs.call->ops.begin(), cs.call->ops.end(), a) != 1)
-                        return false;
-                    const Vec<Inst*>& in = cs.call->block->insts;
-                    for (usize q = cs.at; q-- > 0 && cs.at - q <= 16;)
-                        if (const Inst* w = in[q]; (w->op == Op::Store || w->op == Op::MemCopy)
-                            && (w->ops[0] == a || (w->ops[0]->op == Op::Add && w->ops[0]->ops[0] == a)))
-                            return true;
-                    return false;
-                }))
-                cand |= u64{1} << k;
-        if (!cand) continue;
+    // A table is about as large as its function, so it goes after the last call that reads it.
+    Vec<u32> left(m.funcs.size(), 0);
+    for (const Vec<CopySite>& calls : sites)
+        for (const CopySite& c : calls) ++left[c.caller];
+    for (usize gk = 0; gk < images.size(); ++gk) {
+        Function* g = m.funcs[images[gk].first];
+        const u64 cand = images[gk].second;
+        const Vec<CopySite>& calls = sites[gk];
+        struct Release {
+            Vec<Unique<Addressed>>& callers;
+            Vec<u32>& left;
+            const Vec<CopySite>& calls;
+            ~Release() {
+                for (const CopySite& c : calls)
+                    if (!--left[c.caller]) callers[c.caller].reset();
+            }
+        } release{callers, left, calls};
         Addressed arg(*g, [&](const Inst* i) { return i->op == Op::Arg && i->imm >= 0 && i->imm < 64 && (cand >> i->imm & 1); });
         u64 bad = 0;
         Unique<Addressed> locals;
@@ -1626,7 +1637,7 @@ static void propagate_constant_copies(Module& m, const Vec<Vec<Inst*>>& calls) {
             ConstImage all;
             for (usize q = 0; q < 64; ++q) all.known[q] = 1;
             bool ok = true, first = true;
-            for (auto [c, ck, at] : st->second) {
+            for (auto [c, ck, at] : calls) {
                 Unique<Addressed>& ad = callers[ck];
                 if (!ad) ad = std::make_unique<Addressed>(*m.funcs[ck], [](const Inst* i) { return i->op == Op::Alloca; });
                 ConstImage img;
@@ -1672,56 +1683,80 @@ void propagate_constant_arguments(Module& m) {
         for (const auto& [f, fixes] : *m.asm_fixes)
             for (const AsmFix& x : fixes)
                 if (x.fn) from_asm.insert(x.fn);
-    Vec<Vec<Inst*>> calls(m.funcs.size());
-    for_each_function(m, m.funcs, [&](Function& f, usize k) {
-        for (Inst* i : insts_of(f))
-            if (i->op == Op::Call && i->callee && !i->callee->is_runtime && i->callee != m.main
-                && !i->callee->params.empty() && !from_asm.contains(i->callee))
-                calls[k].push_back(i);
-    });
-    struct Param {
-        u8 s = 0;
-        i64 v = 0;
-    };
-    UnorderedMap<Function*, Vec<Param>> seen;
-    for (usize k = 0; k < m.funcs.size(); ++k)
-        for (Inst* c : calls[k]) {
-            Function* g = c->callee;
-            Vec<Param>& ps = seen[g];
-            if (ps.empty()) ps.resize(g->params.size());
-            for (usize a = 0; a < ps.size(); ++a) {
-                Param& p = ps[a];
-                if (p.s == 2) continue;
-                const Inst* o = a < c->ops.size() ? c->ops[a] : nullptr;
-                if (o && o->op == Op::Arg && o->imm == i64(a) && m.funcs[k] == g) continue;
-                if (!o || !o->is_const() || (o->ty != Ty::I32 && o->ty != Ty::I64) || o->ty != g->params[a]
-                    || (p.s == 1 && p.v != o->imm)) {
-                    p.s = 2;
-                    continue;
+    const usize n = m.funcs.size();
+    constexpr u32 none = ~u32{0};
+    Vec<u32> base(n + 1, 0);
+    for (usize k = 0; k < n; ++k) {
+        Function* f = m.funcs[k];
+        base[k + 1] = base[k] + u32(f->params.size());
+        f->inline_id = u32(k);
+    }
+    // What all calls give a parameter. The result does not depend on the order of the calls.
+    enum : u8 { Unseen, OneValue, Many };
+    Vec<std::atomic<u8>> state(base[n]), called(n), locks(1024);
+    Vec<i64> value(base[n], 0);
+    Vec<std::atomic<u64>> images(n);
+    for (auto& i : images) i = ~u64{0};
+    Vec<Vec<CopySite>> own_sites(n);
+    for_each_function(m, m.funcs, [&](Function& f, usize fk) {
+        for (const Block* b : f.blocks)
+            for (usize at = 0; at < b->insts.size(); ++at) {
+                Inst* c = b->insts[at];
+                if (c->op != Op::Call || !c->callee || c->callee->is_runtime || c->callee == m.main) continue;
+                const Function* g = c->callee;
+                const u32 gk = g->inline_id;
+                if (gk == none || g->params.empty() || (!from_asm.empty() && from_asm.contains(g))) continue;
+                for (usize a = 0; a < g->params.size(); ++a) {
+                    std::atomic<u8>& s = state[base[gk] + a];
+                    if (s.load(std::memory_order_relaxed) == Many) continue;
+                    const Inst* o = a < c->ops.size() ? c->ops[a] : nullptr;
+                    if (o && o->op == Op::Arg && o->imm == i64(a) && &f == g) continue;
+                    const bool constant = o && o->is_const() && (o->ty == Ty::I32 || o->ty == Ty::I64) && o->ty == g->params[a];
+                    std::atomic<u8>& lock = locks[gk % locks.size()];
+                    while (lock.exchange(1, std::memory_order_acquire)) std::this_thread::yield();
+                    i64& v = value[base[gk] + a];
+                    if (!constant || (s == OneValue && v != o->imm)) s = Many;
+                    else if (s == Unseen) v = o->imm, s = OneValue;
+                    lock.store(0, std::memory_order_release);
                 }
-                p.s = 1, p.v = o->imm;
+                const u64 fresh = fresh_images(c, at);
+                called[gk].store(1, std::memory_order_relaxed);
+                if (images[gk].load(std::memory_order_relaxed) & ~fresh) images[gk] &= fresh;
+                if (fresh) own_sites[fk].push_back({c, u32(fk), u32(at)});
             }
-        }
-    propagate_constant_copies(m, calls);
+    });
+    Vec<Pair<u32, u64>> copied;
+    Vec<u32> copied_at(n, none);
+    for (usize k = 0; k < n; ++k)
+        if (called[k] && images[k] && !m.funcs[k]->blocks.empty())
+            copied_at[k] = u32(copied.size()), copied.push_back({u32(k), images[k]});
+    Vec<Vec<CopySite>> sites(copied.size());
+    for (const Vec<CopySite>& list : own_sites)
+        for (const CopySite& c : list)
+            if (u32 at = copied_at[c.call->callee->inline_id]; at != none) sites[at].push_back(c);
+    for (Function* f : m.funcs) f->inline_id = none;
+    own_sites = {};
+    propagate_constant_copies(m, copied, sites);
+    sites = {};
     Vec<Function*> targets;
-    for (Function* g : m.funcs)
-        if (auto it = seen.find(g); it != seen.end() && !g->blocks.empty())
-            for (const Param& p : it->second)
-                if (p.s == 1) {
-                    targets.push_back(g);
-                    break;
-                }
+    Vec<u32> target_base;
+    for (usize k = 0; k < n; ++k)
+        for (u32 p = base[k]; p < base[k + 1]; ++p)
+            if (state[p] == OneValue && !m.funcs[k]->blocks.empty()) {
+                targets.push_back(m.funcs[k]), target_base.push_back(base[k]);
+                break;
+            }
     if (targets.empty()) return;
-    for_each_function(m, targets, [&](Function& g) {
-        const Vec<Param>& ps = seen.find(&g)->second;
-        Vec<Inst*> made(ps.size(), nullptr);
+    for_each_function(m, targets, [&](Function& g, usize k) {
+        const u32 first = target_base[k];
+        const usize np = g.params.size();
+        Vec<Inst*> made(np, nullptr);
         IRBuilder ib(g);
-        for (usize a = 0; a < ps.size(); ++a)
-            if (ps[a].s == 1) made[a] = ib.entry_const(g.params[a], ps[a].v);
+        for (usize a = 0; a < np; ++a)
+            if (state[first + a] == OneValue) made[a] = ib.entry_const(g.params[a], value[first + a]);
         for (Inst* i : insts_of(g))
             map_operands(i, [&](Inst* o) {
-                if (o->op == Op::Arg && o->imm >= 0 && usize(o->imm) < ps.size()
-                    && ps[o->imm].s == 1 && o->ty == g.params[o->imm])
+                if (o->op == Op::Arg && o->imm >= 0 && usize(o->imm) < np && made[o->imm] && o->ty == g.params[o->imm])
                     return made[o->imm];
                 return o;
             });

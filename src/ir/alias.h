@@ -5,6 +5,8 @@
 #include "ir/cfg.h"
 #include "ir/ir.h"
 
+#include <functional>
+
 namespace Ftl::IR {
 
 enum TbaaClass : u8 { TbaaAny, TbaaI16, TbaaI32, TbaaI64, TbaaF32, TbaaF64, TbaaPtr, TbaaHdr, TbaaClasses };
@@ -13,7 +15,10 @@ enum TbaaClass : u8 { TbaaAny, TbaaI16, TbaaI32, TbaaI64, TbaaF32, TbaaF64, Tbaa
 [[nodiscard]] inline bool tbaa_disjoint(const Inst* a, const Inst* b) { return tbaa_disjoint_classes(a->tbaa, b->tbaa); }
 
 void compute_no_capture(Module& m);
-void compute_write_summaries(Module& m, Vec<Function*>* hoist_candidates = nullptr);
+// Calls each for all functions: it can read the body and write only its own data.
+void compute_write_summaries(
+    Module& m, Vec<Function*>* hoist_candidates = nullptr, const std::function<void(Function&, usize)>& each = {}
+);
 
 class AliasInfo {
    public:

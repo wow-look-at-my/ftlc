@@ -736,6 +736,9 @@ static int open_file_number(StringView path) {
     return -1;
 }
 void write_output_file(const char* path, InitList<StringView> parts, bool executable) {
+    usize bytes = 0;
+    for (StringView p : parts) bytes += p.size();
+    Cold::end_packing(bytes);
     Cold::use(path, std::strlen(path));
     for (StringView p : parts) Cold::use(p.data(), p.size());
     if (output_copy)

@@ -203,7 +203,7 @@ extern __attribute__((weak)) long __ftl_chunk_log[4096];
 extern __attribute__((weak)) char* __ftl_reserved[256];
 extern __attribute__((weak)) void (*__ftl_reserved_gone)(void*, long);
 extern __attribute__((weak)) void (*__ftl_pages_dropped)(void*, long);
-extern __attribute__((weak)) void (*__ftl_heap_grew)();
+extern __attribute__((weak)) void (*__ftl_heap_grew)(long);
 extern __attribute__((weak)) int __ftl_big_watch;
 __attribute__((weak)) void __ftl_big_each(int (*f)(char*, long));
 __attribute__((weak)) void __ftl_heap_retire(void);
@@ -393,7 +393,7 @@ struct Store {
     Chunk** ring = nullptr;
     std::atomic<usize> chunks{0};
     std::atomic<i64> open_bytes{0}, stored{0}, packed{0};
-    std::atomic<u64> restores{0}, faults{0};
+    std::atomic<u64> restores{0}, faults{0}, restores_of[kinds]{};
     std::atomic<i64> cuts{0};
     i64 most_areas = 65530;
     // The store keeps the resident memory of the process below the limit. The budget is its share for open blocks.
@@ -434,7 +434,8 @@ bool measure() {
     i64 pages = 0;
     for (++at; at < n && text[at] >= '0' && text[at] <= '9'; ++at) pages = pages * 10 + (text[at] - '0');
     i64 room = s.limit - pages * i64(sysconf(_SC_PAGESIZE));
-    s.budget = max(s.open_bytes + room, s.limit / 16);
+    // A large block counts as open before the program touches it. Its pages come later, so they are no room.
+    s.budget = std::clamp(s.open_bytes + room, s.limit / 16, s.limit + s.limit / 8);
     return n > 0 && room < 0;
 }
 
@@ -522,20 +523,23 @@ void count_cuts(Chunk& c) {
     store().cuts += i64(n) - i64(std::exchange(c.cuts, n));
 }
 
-void visit(Chunk& c) {
-    if (just_used(c) || !c.lock.try_lock()) return;
+// Returns false for a chunk that has nothing to store.
+bool visit(Chunk& c) {
+    if (just_used(c) || !c.lock.try_lock()) return false;
+    bool any = false;
     if (c.live) {
         for (usize b = 0; b < chunk_blocks; ++b)
-            if (c.state[b] == Watched) store_block(c, b);
+            if (c.state[b] == Watched) store_block(c, b), any = true;
             else if (c.state[b] == Open) {
                 usize e = b;
                 while (e < chunk_blocks && c.state[e] == Open) ++e;
                 if (protect(c, b, e - b, PROT_NONE)) std::fill(c.state + b, c.state + e, u8(Watched));
-                b = e - 1;
+                b = e - 1, any = true;
             }
     }
     count_cuts(c);
     c.lock.unlock();
+    return any;
 }
 
 // Blocks that come back leave holes in a pool. This moves the cells together and gives the empty slabs back.
@@ -558,16 +562,18 @@ void evict(i64 goal, usize steps) {
     if (s.paused) return;
     // Several threads can restore blocks faster than one of them stores blocks. Far above the budget all of them help.
     bool alone = s.evictors.fetch_add(1) == 0;
-    if (s.paused || (!alone && s.open_bytes <= s.budget + s.budget / 8)) return void(s.evictors.fetch_sub(1));
+    if (s.paused || (!alone && s.open_bytes <= s.budget + min(s.budget / 8, s.limit / 32))) return void(s.evictors.fetch_sub(1));
     usize n = s.chunks.load(std::memory_order_acquire);
     bool threads = steps > 64 && !in_parallel_job() && jobs() > 1;
-    for (steps = min(steps, 2 * n); steps && s.open_bytes > goal;) {
+    // Most chunks of a large program are stored already. A visit to one of them makes no room, so it is no step.
+    usize visits = steps > n / 32 ? 2 * n : 32 * steps;
+    for (steps = min(steps, visits); steps && visits && s.open_bytes > goal;) {
         usize k = threads ? min<usize>(steps, 32) : 1, from = s.hand.fetch_add(k, std::memory_order_relaxed);
-        steps -= k;
         if (!threads) {
-            visit(*s.ring[from % n]);
+            steps -= visit(*s.ring[from % n]), --visits;
             continue;
         }
+        steps -= k;
         std::atomic<usize> next{0};
         run_on_workers(usize(min(jobs(), 8)) - 1, [&] {
             for (usize j; (j = next.fetch_add(1, std::memory_order_relaxed)) < k;) visit(*s.ring[(from + j) % n]);
@@ -594,7 +600,7 @@ void restore_stored(Chunk& c, usize b) {
     s.open_bytes += i64(block_size), s.stored -= i64(block_size), s.packed -= i64(c.size[b]);
     c.packed[b] = nullptr;
     c.state[b] = Watched;
-    ++s.restores;
+    ++s.restores, ++s.restores_of[usize(c.kind)];
 }
 
 void scan();
@@ -637,7 +643,8 @@ bool restore(uptr addr) {
     if (was_stored && s.restores % 16 == 0) measure();
     // The heap can grow without a new arena.
     if (was_stored && s.heap && s.restores % 4096 == 0 && s.adding.try_lock()) scan(), s.adding.unlock();
-    if (was_stored && s.open_bytes > s.budget) evict(s.budget, 4);
+    // The limit holds: far above the budget a thread makes room before it goes on.
+    if (i64 over = s.open_bytes - s.budget; was_stored && over > 0) evict(s.budget, over > s.limit / 32 ? 64 : 4);
     return true;
 }
 
@@ -667,13 +674,22 @@ void clear(void* p, long n) {
         c->packed[b] = nullptr, c->size[b] = 0;
     }
 }
-// The heap has a new chunk. This runs inside malloc: it cannot allocate or ask other threads for help.
-void grew() {
+// The heap has a new chunk or large block. This runs inside malloc: it cannot allocate or ask other threads for help.
+std::atomic<long> largest_block{0};
+void grew(long size) {
+    // The last one before the system stops the program is the one of interest.
+    if (size >= 128 << 20 && reports()) {
+        char line[64];
+        int n = std::snprintf(line, sizeof line, "BLOCK of %ld MB\n", size >> 20);
+        (void)!::write(2, line, usize(n));
+    }
+    for (long old = largest_block; size > old && !largest_block.compare_exchange_weak(old, size);) {}
     Store& s = store();
     if (!s.heap || s.paused) return;
     if (s.adding.try_lock()) scan(), s.adding.unlock();
     measure();
-    const i64 goal = s.budget - s.limit / 64;
+    // The program fills a large block soon after this. Its pages make no fault that the store sees.
+    const i64 goal = max(s.budget - s.limit / 64 - (size >= 16 << 20 ? i64(size) : 0), s.limit / 16);
     for (usize n = s.chunks.load() / 32 + 1; n-- && s.open_bytes > goal;) evict(goal, 64);
 }
 bool start() {
@@ -873,6 +889,17 @@ void remove(void* chunk) {
     }
 }
 
+// Makes room for buffers of so many bytes, and then ends the packing.
+void end_packing(usize bytes) {
+    Store& s = store();
+    if (s.started && !s.paused) {
+        measure();
+        const i64 goal = max(s.budget - i64(bytes), s.limit / 16);
+        for (int k = 0; k < 8 && s.open_bytes > goal; ++k) evict(goal, SIZE_MAX);
+    }
+    watch_heap(false);
+}
+
 void prepare() {
     prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
 #if defined(__FTLC__)
@@ -939,9 +966,13 @@ void remove_range(const void* p, usize bytes, bool keep) {
 
 bool active() { return store().started && !store().off; }
 
+bool reports() {
+    static const bool on = std::getenv("FTLC_MEM") != nullptr;
+    return on;
+}
 void report(const char* when) {
-    static const char* on = std::getenv("FTLC_MEM");
-    if (!on) return;
+
+    if (!reports()) return;
     Store& s = store();
     auto seconds = [](clockid_t c) {
         timespec t{};
@@ -963,10 +994,11 @@ void report(const char* when) {
                 else ++open[usize(c.kind)];
     static const char* names[] = {"nodes", "tree", "tokens", "text", "names", "heap", "ir", "body", "body2"};
     for (usize k = 0; k < kinds; ++k) known += (open[k] >> 4) + (s.pools[k].mapped >> 20);
-    std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores, %zu cuts; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), usize(max<i64>(s.cuts, 0)), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
+    std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores, %zu cuts; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool/restores:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), usize(max<i64>(s.cuts, 0)), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
     for (usize k = 0; k < kinds; ++k)
-        std::fprintf(stderr, " %s %zu/%zu/%zu/%zu", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20);
-    std::fputc(10, stderr);
+        if (open[k] || stored[k])
+            std::fprintf(stderr, " %s %zu/%zu/%zu/%zu/%zuk", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20, usize(s.restores_of[k]) / 1000);
+    std::fprintf(stderr, "; largest new block %ld MB\n", largest_block.exchange(0) >> 20);
 }
 Stats stats() {
     Store& s = store();
@@ -978,6 +1010,7 @@ Stats stats() {
 namespace Ftl::Cold {
 void add(void*, Kind) {}
 void watch_heap(bool) {}
+void end_packing(usize) {}
 void prepare() {}
 void use(const void*, usize) {}
 void remove(void*) {}
@@ -987,6 +1020,7 @@ void trim_heap() {}
 void retire_heap() {}
 void remove_range(const void*, usize, bool) {}
 bool active() { return false; }
+bool reports() { return false; }
 void report(const char*) {}
 Stats stats() { return {}; }
 }

@@ -54,8 +54,8 @@ void __ftl_huge(char* p, long n) { __builtin_syscall(__FTL_NR_madvise, (long)p, 
 // that the allocator gives back.
 int __ftl_big_watch;
 void (*__ftl_pages_dropped)(void* p, long n);
-// It also sets __ftl_heap_grew, which hears of each new chunk and large block. No lock of the allocator is held then.
-void (*__ftl_heap_grew)(void);
+// It also sets __ftl_heap_grew, which hears the size of each new chunk and large block. No lock of the allocator is held then.
+void (*__ftl_heap_grew)(long size);
 void __ftl_drop_pages(unsigned long a, unsigned long e) {
   __builtin_syscall(__FTL_NR_madvise, (long)a, (long)(e - a), 4);
   if (__ftl_big_watch && __ftl_pages_dropped) __ftl_pages_dropped((void*)a, (long)(e - a));
@@ -226,7 +226,7 @@ void __ftl_big_note(char* h, long len) {
     if (i == __ftl_big_used) __ftl_big_used = i + 1;
   }
   __FTL_BIG_UNLOCK();
-  if (__ftl_heap_grew) __ftl_heap_grew();
+  if (__ftl_heap_grew) __ftl_heap_grew(len);
 }
 void __ftl_big_drop(char* h) {
   __FTL_BIG_LOCK();
@@ -390,7 +390,7 @@ char* __ftl_new_chunk(long* size) {
     if (k < 4096) __ftl_chunk_log[k] = (long)a + (*size >> 22);
   }
   if (__builtin_ftl_threads_used() && a) __ftl_own(a, *size);
-  if (__ftl_big_watch && __ftl_heap_grew && a) __ftl_heap_grew();
+  if (__ftl_big_watch && __ftl_heap_grew && a) __ftl_heap_grew(*size);
   return a;
 }
 char* __ftl_chunk(long n) {

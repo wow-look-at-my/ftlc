@@ -8398,6 +8398,8 @@ Expr* Parser::aggregate_init(Expr* obj, Expr* list) {
     }
     if (simple) return bin(ExprKind::Assign, ty, obj, check_init(ty, list));
     SrcLoc loc = list->loc;
+    // The clear also sets the members that the list does not name.
+    Override whole(keep_storage_, false);
     Expr* seq = raw_storage(obj, loc);
     usize i = 0;
     usize elems_mark = live_.size();
@@ -9494,7 +9496,12 @@ Expr* Parser::new_expr(SrcLoc loc) {
         fatal(loc, "default initialization of an object of type '{}' is ill-formed", Types::display(t));
     Expr* obj = un(ExprKind::Deref, t, var_ref(p, loc));
     bool by_ctor = false;
-    Expr* init = new_init(t, obj, args, list, loc, &by_ctor);
+    Expr* init = nullptr;
+    {
+        // A program can keep values in the storage that it gives. Only the members that need it become zero.
+        Override keep(keep_storage_, placed);
+        init = new_init(t, obj, args, list, loc, &by_ctor);
+    }
     live_.resize(rel_mark);
     auto user_default = [&] {
         if (t->is_struct() && t->sd)
@@ -9505,6 +9512,8 @@ Expr* Parser::new_expr(SrcLoc loc) {
     bool zero = !by_ctor || list || t->needs_zero_init()
         || (args.empty() && (!paren || value_init_zeroes(t) || (!user_default() && !padding_free(t))));
     if (placed && !paren && !list && !t->needs_zero_init()) zero = false;
+    const bool parts = placed && by_ctor && !list && t->is_class() && t->needs_zero_init()
+        && !(args.empty() && paren && (value_init_zeroes(t) || (!user_default() && !padding_free(t))));
     if (placed && t->empty_class()) zero = false;
     if (placed && zero && !args.empty() && !t->needs_zero_init()
         && (args.size() == 1 && t->is_scalar() || writes_whole(t, 0, args)))
@@ -9528,6 +9537,8 @@ Expr* Parser::new_expr(SrcLoc loc) {
           )
         : !zero
         ? assign(var_ref(p, loc), cast(place, ptr(t)))
+        : parts
+        ? comma(assign(var_ref(p, loc), cast(place, ptr(t))), zero_owning(t, un(ExprKind::Deref, t, var_ref(p, loc)), loc, true))
         : comma(
               assign(var_ref(p, loc), cast(place, ptr(t))),
               rt_call(

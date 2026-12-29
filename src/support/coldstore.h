@@ -34,6 +34,8 @@ void trim_heap();
 // call then cannot use such a block, because the kernel does not wait for the fault handler. The end of it also ends
 // the packing. use() makes a buffer safe for a system call after that.
 void watch_heap(bool on);
+// The same, but first it makes room for the buffers that go to the system call.
+void end_packing(usize bytes);
 // A large link gives much memory back in parts. A huge page keeps its memory while any part of it is open.
 // The allocator lists its large blocks from here on, so that the store finds them.
 void prepare();
@@ -58,6 +60,7 @@ struct Stats {
 };
 Stats stats();
 // With FTLC_MEM set, prints the memory of each kind.
+bool reports();
 void report(const char* when);
 
 // One block of 64-bit words <-> its packed form. 'at' is the block's address: words can point near themselves.

@@ -30,6 +30,8 @@ Expr* Parser::method_call(Expr* obj, u32 name, Vec<Expr*>& args, SrcLoc loc, boo
 }
 
 Expr* Parser::construct_subobject(Type* t, Expr* obj, Vec<Expr*>& args, SrcLoc loc) {
+    // The storage of a base can hold values that the program gave to a placement new.
+    Override keep(keep_storage_, true);
     Override sv(vb_sub_cls_, t->is_struct() && !t->sd->vbases.empty() ? t : nullptr);
     return construct(t, obj, args, loc);
 }

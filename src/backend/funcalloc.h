@@ -66,7 +66,6 @@ class FuncAlloc {
     Vec<i32> pos_;
     Vec<i32> block_from_, block_to_;
     Vec<LiveInterval> intervals_;
-    usize words_ = 0;
     Vec<i32> live_idx_, live_val_;
     Vec<i32> call_positions_;
     Vec<Inst*> call_insts_;
@@ -162,14 +161,13 @@ class FuncAlloc {
         }
     }
 
-    Vec<u64> compute_live_out() {
+    LiveRows compute_live_out() {
         usize n = usize(f_.next_id);
         usize nb = f_.blocks.size();
         if (nb == 1 && f_.blocks[0]->succs.empty()) {
             live_idx_.assign(n, -1);
             live_val_.clear();
-            words_ = 0;
-            live_in_.clear();
+            live_in_ = {};
             return {};
         }
         Vec<Pair<u32, i32>> uses, phi_uses;
@@ -192,11 +190,11 @@ class FuncAlloc {
         }
         auto defines = [&](const Inst* i) { return i->op == Op::Phi || (!t().folded(i->id) && defines_value(i)); };
         return solve_liveness(f_, uses, phi_uses, listed ? &used : nullptr, defines,
-                              LivenessSets{live_idx_, live_val_, words_, live_in_});
+                              LivenessSets{live_idx_, live_val_, live_in_});
     }
 
-    void build_intervals(const Vec<u64>& live_out) {
-        usize n = usize(f_.next_id), words = words_;
+    void build_intervals(const LiveRows& live_out) {
+        usize n = usize(f_.next_id);
         if (intervals_.empty()) swap(intervals_, spare_intervals());
         if (intervals_.size() > n) intervals_.resize(n);
         for (LiveInterval& iv : intervals_) iv.reset();
@@ -208,9 +206,7 @@ class FuncAlloc {
             Block* b = f_.blocks[bi];
             i32 from = block_from_[b->id], to = block_to_[b->id];
             f32 w = depth_weight(b->loop_depth);
-            for (usize wd = 0; wd < words; ++wd)
-                for (u64 m = live_out[bi * words + wd]; m; m &= m - 1)
-                    intervals_[live_val_[wd * 64 + __builtin_ctzll(m)]].add_range(from, to);
+            live_out.each(bi, [&](usize g) { intervals_[live_val_[g]].add_range(from, to); });
             for (usize k = b->insts.size(); k-- > 0;) {
                 Inst* i = b->insts[k];
                 if (t().folded(i->id)) continue;
@@ -291,7 +287,7 @@ class FuncAlloc {
         return pool;
     }
 
-    Vec<u64> live_in_;
+    LiveRows live_in_;
     Vec<Vec<Pair<i32, i32>>> region_children_;
     Vec<Vec<i32>> block_regions_;
     Vec<i32> child_at_p_, child_at_s_;
@@ -334,9 +330,7 @@ class FuncAlloc {
     }
     template <class F>
     void for_each_live_in(const Block* b, F&& fn) {
-        for (usize wd = 0; wd < words_; ++wd)
-            for (u64 bits = live_in_[usize(b->id) * words_ + wd]; bits; bits &= bits - 1)
-                fn(usize(live_val_[wd * 64 + usize(__builtin_ctzll(bits))]));
+        live_in_.each(usize(b->id), [&](usize g) { fn(usize(live_val_[g])); });
     }
     void add_region(const Vec<Block*>& body, Vec<Pair<i32, i32>>& children) {
         if (children.empty()) return;
@@ -748,7 +742,7 @@ class FuncAlloc {
     }
     bool live_in_at(i32 v, Block* s) const {
         i32 g = live_idx_[v];
-        return g >= 0 && (live_in_[usize(s->id) * words_ + usize(g) / 64] >> (g & 63)) & 1;
+        return g >= 0 && live_in_.has(usize(s->id), usize(g));
     }
     void split_moves(Block* p, Block* s, Vec<PMove>& moves) {
         if (!any_split_ || block_regions_[p->id] == block_regions_[s->id]) return;

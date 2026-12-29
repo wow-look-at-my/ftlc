@@ -3363,6 +3363,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (facts) IR::Facts::on = true, IR::Facts::begin(mod);
     IR::optimize(mod, opt.opt_level, opt.emit_ir ? nullptr : &exe);
     Cold::report("optimized");
+    const bool packing = Cold::active();
     Cold::watch_heap(false);
     if (exe.memo_on && memo.verify)
         std::fprintf(stderr, "ftlc: runtime memo: %zu functions verified\n", memo.hits.load());
@@ -3414,6 +3415,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         int fd = mkstemp(tmpl);
         if (fd < 0) fatal("-S: cannot create a temporary file: {}", std::strerror(errno));
         close(fd);
+        if (packing) Cold::watch_heap(true);
         exe.write(tmpl);
         StringSet names;
         for (const IR::Function* f : mod.funcs)
@@ -3440,7 +3442,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (cache_session) cache_session->inputs_done();
     String exe_bytes;
     if (cache_session) Ftl::output_copy = &exe_bytes;
+    if (packing) Cold::watch_heap(true);
     exe.write(opt.output.c_str());
+    Cold::report("written");
     Ftl::output_copy = nullptr;
     if (cache_session) cache_session->wrote('x', opt.output, std::move(exe_bytes));
     {
