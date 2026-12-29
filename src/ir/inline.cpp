@@ -1857,7 +1857,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     // The copies in a large program share one budget, and the smallest callees come first. The limit changes only between
     // sections, from the sizes of all functions: it does not depend on the threads.
     u32 copy_limit = ~u32{0};
-    Vec<u32> sites_left(by_section ? call_sites : Vec<u32>());
+    Vec<u32> sites_left = by_section ? call_sites : Vec<u32>();
+    const bool budget = by_section && m.funcs.size() > copy_budget_program;
     i64 code_now = 0, code_max = 0;
     // A function that no caller can copy has this size.
     constexpr u32 no_size = 1 << 20;
@@ -1867,6 +1868,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         code_max = code_now + code_now * FTLC_COPY_BUDGET / 100;
     }
     auto set_copy_limit = [&](usize first, usize last) {
+        if (!budget) return;
         Vec<i64> cost(single_site_loop_limit + 1, 0);
         for (usize k = 0; k < n; ++k)
             if (u32 z = size_of[k]; sites_left[k] > 1 && z > always_inline_cost && z < cost.size() && !always[k])
@@ -1884,7 +1886,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         return size;
     };
     auto over_budget = [&](const Function* g, u32 size, i64 live) {
-        return by_section && size > copy_limit && live != 1 && !g->always_inline;
+        return size > copy_limit && live != 1 && !g->always_inline;
     };
     if (by_section)
         for (usize k = 0; k < m.funcs.size(); ++k)
@@ -2580,7 +2582,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 number_blocks(*f);
             }
             u32 self_size = vector_only || scc.size() != 1 || !recursive[id(f)] ? 0 : code_size(*f);
-            if (by_section && self_size > copy_limit) self_size = 0;
+            if (self_size > copy_limit) self_size = 0;
             for (int round = 0;
                  self_size && round < self_inline_rounds && !(f->attrs & FnAttr::NoInline) && !f->calls_setjmp
                  && (round ? code_size(*f) <= self_inline_grown_one : self_size <= self_inline_limit);

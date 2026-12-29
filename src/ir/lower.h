@@ -24,7 +24,8 @@ inline const usize large_program = [] {
     const char* v = std::getenv("FTLC_LARGE_PROGRAM");
     return v && *v ? usize(std::strtoull(v, nullptr, 10)) : usize{FTLC_LARGE_PROGRAM};
 }();
-// How much the copies of the inliner can add to the code of such a program, in percent.
+// With this many functions left for the inliner, its copies have a budget: how much they can add to the code, in percent.
+inline const usize copy_budget_program = 5 * large_program;
 #ifndef FTLC_COPY_BUDGET
 #define FTLC_COPY_BUDGET 10
 #endif
