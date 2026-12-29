@@ -508,8 +508,7 @@ bool start() {
         ::close(s.mem);
         return false;
     }
-    // A huge page keeps its memory while any part of it is open.
-    prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    no_huge_pages();
 #if defined(__FTLC__)
     if (&__ftl_reserved_gone)
         __ftl_reserved_gone = [](void* p, long n) {
@@ -662,6 +661,7 @@ void remove(void* chunk) {
     }
 }
 
+void no_huge_pages() { prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0); }
 void watch_heap(bool on) {
     Store& s = store();
     s.heap = on, s.paused = !on;
@@ -760,6 +760,7 @@ Stats stats() {
 namespace Ftl::Cold {
 void add(void*, Kind) {}
 void watch_heap(bool) {}
+void no_huge_pages() {}
 void use(const void*, usize) {}
 void remove(void*) {}
 void add_range(const void*, usize, Kind) {}
