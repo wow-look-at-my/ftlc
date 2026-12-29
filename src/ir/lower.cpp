@@ -1242,7 +1242,9 @@ class Lowerer {
         cur_ = last;
         if (names_addr_) f->global_uses = scan_global_uses(*f, prog_.globals.size());
         if (opts_.call_scan) {
-            u8 vec = 0, s = scan_calls(*f, f->lowered_callees, vec);
+            Vec<Function*> callees;
+            u8 vec = 0, s = scan_calls(*f, callees, vec);
+            f->lowered_callees = std::move(callees);
             f->lowered_scan = s & scan_mem_size_load ? 0 : s | (vec ? scan_vector_insts : 0) | scan_taken;
         }
         if (!ub_sites_.empty()) [[unlikely]]

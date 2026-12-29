@@ -987,7 +987,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
             if (changed || !(lower & scan_taken)) {
                 lower = scan_calls(f, scan.callees[k], scan.vector_insts[k]);
             } else {
-                scan.callees[k] = std::move(f.lowered_callees);
+                scan.callees[k] = f.lowered_callees.take();
                 scan.vector_insts[k] = (lower & scan_vector_insts) != 0;
 #ifdef FTL_CHECKED
                 Vec<Function*> now;

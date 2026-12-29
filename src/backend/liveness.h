@@ -10,14 +10,45 @@ using namespace IR;
 
 inline bool defines_value(const Inst* i) { return i->ty != Ty::None && i->op != Op::Store && !is_terminator(i->op); }
 
+// The values that live at one end of each block, by their number. A bit matrix is the fast form. A function with very
+// many blocks and values would need gigabytes for it: there each block has a sorted list.
+class LiveRows {
+   public:
+    LiveRows() = default;
+    LiveRows(Vec<u64> bits, usize words) : bits_(std::move(bits)), words_(words) {}
+    // The marks (block, value) come in the order of the values.
+    LiveRows(const Vec<Pair<u32, u32>>& marks, usize blocks, usize) : start_(blocks + 1, 0), list_(marks.size()) {
+        for (auto [b, v] : marks) ++start_[b + 1];
+        for (usize b = 0; b < blocks; ++b) start_[b + 1] += start_[b];
+        Vec<usize> at(start_.begin(), start_.end() - 1);
+        for (auto [b, v] : marks) list_[at[b]++] = v;
+    }
+    [[nodiscard]] bool has(usize block, usize v) const {
+        if (words_) return bits_[block * words_ + v / 64] >> (v & 63) & 1;
+        return !start_.empty() && std::binary_search(list_.data() + start_[block], list_.data() + start_[block + 1], u32(v));
+    }
+    template <class F>
+    [[gnu::always_inline]] void each(usize block, F&& fn) const {
+        for (usize w = 0; w < words_; ++w)
+            for (u64 m = bits_[block * words_ + w]; m; m &= m - 1) fn(w * 64 + usize(__builtin_ctzll(m)));
+        if (!start_.empty())
+            for (usize k = start_[block]; k < start_[block + 1]; ++k) fn(usize{list_[k]});
+    }
+
+   private:
+    Vec<u64> bits_;
+    usize words_ = 0;
+    Vec<usize> start_;
+    Vec<u32> list_;
+};
+
 struct LivenessSets {
     Vec<i32>& idx;
     Vec<i32>& val;
-    usize& words;
-    Vec<u64>& live_in;
+    LiveRows& live_in;
     [[nodiscard]] bool live_in_at(i32 v, const Block* b) const {
         i32 g = idx[v];
-        return g >= 0 && (live_in[usize(b->id) * words + usize(g) / 64] >> (g & 63)) & 1;
+        return g >= 0 && live_in.has(usize(b->id), usize(g));
     }
 };
 
@@ -43,8 +74,37 @@ template <class Skip, class ForEachUse>
     }
 }
 
+// Walks from the uses of one value to its definition, then does the next value. Returns false when the lists would take
+// more memory than the matrices. An event is a value with twice a block, plus one for a use at the end of the block.
+inline bool live_by_value(const Function& f, Vec<Pair<u32, u32>>& events, const Vec<u32>& def_block, usize most,
+                          LiveRows& live_in, LiveRows& live_out) {
+    const usize nb = f.blocks.size();
+    sort(events);
+    Vec<u32> in_seen(nb, 0), out_seen(nb, 0), work;
+    Vec<Pair<u32, u32>> ins, outs;
+    for (usize k = 0; k < events.size();) {
+        const u32 v = events[k].first, stamp = v + 1;
+        auto enter = [&](u32 b) {
+            if (std::exchange(in_seen[b], stamp) != stamp) ins.push_back({b, v}), work.push_back(b);
+        };
+        auto leave = [&](u32 b) {
+            if (std::exchange(out_seen[b], stamp) == stamp) return;
+            outs.push_back({b, v});
+            if (def_block[v] != b) enter(b);
+        };
+        for (; k < events.size() && events[k].first == v; ++k)
+            if (events[k].second & 1) leave(events[k].second >> 1);
+            else enter(events[k].second >> 1);
+        while (!work.empty())
+            for (const Block* p : f.blocks[take_back(work)]->preds) leave(u32(p->id));
+        if (ins.size() + outs.size() > most) return false;
+    }
+    live_in = LiveRows(ins, nb, 0), live_out = LiveRows(outs, nb, 0);
+    return true;
+}
+
 template <class Defines>
-[[gnu::always_inline]] inline Vec<u64> solve_liveness(const Function& f, const Vec<Pair<u32, i32>>& uses,
+[[gnu::always_inline]] inline LiveRows solve_liveness(const Function& f, const Vec<Pair<u32, i32>>& uses,
                                                      const Vec<Pair<u32, i32>>& phi_uses, const Vec<Inst*>* used,
                                                      Defines&& defines, LivenessSets s) {
     usize n = usize(f.next_id), nb = f.blocks.size();
@@ -57,12 +117,32 @@ template <class Defines>
     for (auto& [blk, v] : phi_uses) mark(v);
     sort(s.val);
     for (usize k = 0; k < s.val.size(); ++k) s.idx[s.val[k]] = i32(k);
-    s.words = (s.val.size() + 63) / 64;
-    usize words = s.words;
+    const usize words = (s.val.size() + 63) / 64;
     if (!words) {
-        s.live_in.clear();
+        s.live_in = {};
         return {};
     }
+    auto each_def = [&](auto&& fn) {
+        if (used) {
+            for (const Inst* i : *used)
+                if (defines(i)) fn(usize(i->block->id), i->id);
+        } else {
+            for (Block* b : f.blocks)
+                for (Inst* i : b->insts)
+                    if (s.idx[i->id] >= 0 && defines(i)) fn(usize(b->id), i->id);
+        }
+    };
+    auto by_value = [&](LiveRows& in, LiveRows& out) {
+        Vec<Pair<u32, u32>> events;
+        for (auto& [blk, v] : uses) events.push_back({u32(s.idx[v]), 2 * blk});
+        for (auto& [blk, v] : phi_uses) events.push_back({u32(s.idx[v]), 2 * blk + 1});
+        Vec<u32> def_block(s.val.size(), ~u32{0});
+        each_def([&](usize blk, i32 id) { def_block[usize(s.idx[id])] = u32(blk); });
+        return live_by_value(f, events, def_block, 2 * nb * words, in, out);
+    };
+    constexpr usize many = usize{1} << 22;
+    if (nb * words > many)
+        if (LiveRows out; by_value(s.live_in, out)) return out;
     Vec<u64> live_in(nb * words, 0), live_out(nb * words, 0), use(nb * words, 0), def(nb * words, 0);
     auto bit = [&](Vec<u64>& v, usize blk, i32 id) {
         i32 g = s.idx[id];
@@ -70,14 +150,7 @@ template <class Defines>
     };
     for (auto& [blk, v] : uses) bit(use, blk, v);
     for (auto& [blk, v] : phi_uses) bit(live_out, blk, v);
-    if (used) {
-        for (const Inst* i : *used)
-            if (defines(i)) bit(def, i->block->id, i->id);
-    } else {
-        for (Block* b : f.blocks)
-            for (Inst* i : b->insts)
-                if (s.idx[i->id] >= 0 && defines(i)) bit(def, b->id, i->id);
-    }
+    each_def([&](usize blk, i32 id) { bit(def, blk, id); });
     Vec<u32> work(nb);
     for (usize bi = 0; bi < nb; ++bi) work[bi] = u32(bi);
     Vec<u8> queued(nb, 1);
@@ -106,8 +179,15 @@ template <class Defines>
                     work.push_back(u32(p->id));
                 }
     }
-    s.live_in = std::move(live_in);
-    return live_out;
+    LiveRows in(std::move(live_in), words), out(std::move(live_out), words);
+    if (verify_memo_on) [[unlikely]]
+        if (LiveRows a, b; by_value(a, b))
+            for (usize blk = 0; blk < nb; ++blk)
+                for (usize g = 0; g < s.val.size(); ++g)
+                    if (a.has(blk, g) != in.has(blk, g) || b.has(blk, g) != out.has(blk, g))
+                        fatal("internal: liveness: {}: the two forms differ", f.name);
+    s.live_in = std::move(in);
+    return out;
 }
 
 }

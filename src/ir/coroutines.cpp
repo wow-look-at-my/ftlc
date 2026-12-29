@@ -567,7 +567,7 @@ bool split_coroutines(Module& m, int level) {
         if (!(f->lowered_scan & scan_taken))
             for (const Inst* i : insts_of(*f))
                 if (i->op == Op::Call && i->callee) callees[k].push_back(i->callee);
-        for (const Function* g : f->lowered_scan & scan_taken ? f->lowered_callees : callees[k])
+        for (const Function* g : f->lowered_scan & scan_taken ? f->lowered_callees.all() : callees[k])
             if (g) callers[g].push_back(f);
     }
     UnorderedMap<const Function*, bool> suspends;
