@@ -234,7 +234,7 @@
 			{
 				"sources": [
 					"RadAudio/radaudio_decoder.c", "RadAudio/radaudio_decoder_sse2.c", "RadAudio/radaudio_decoder_sse4.c",
-					"RadAudio/radaudio_decoder_avx2.c", "RadAudio/radaudio_decoder_neon.c"
+					"RadAudio/radaudio_decoder_avx2.c", "RadAudio/radaudio_decoder_neon.c", "{config}/radaudio/radaudio_interleave.c"
 				],
 				"flags": ["-std=gnu11"]
 			}

@@ -12,7 +12,7 @@ int main() {
 		short out[31];
 		for (short &x : out) x = 77;
 		RadAudioInterleave(out, in, channels, 10);
-		for (unsigned i = 0; i <= 10 * channels; ++i) std::printf("%d ", out[i]);
+		for (unsigned i = 0; i <= 10 * channels; ++i) std::printf(i ? " %d" : "%d", out[i]);
 		std::puts("");
 	}
 }

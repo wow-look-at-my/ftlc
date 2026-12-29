@@ -1,12 +1,12 @@
 // Epic's sources declare this function, but only the prebuilt library has its code.
 #include "radaudio_decoder.h"
 
-// A half rounds to the even value, as cvtps2dq does.
+// The code in the library drops the fraction.
 static S16 to_s16(float x) {
 	x *= 32768.0f;
 	if (!(x > -32768.0f)) return -32768;
 	if (x >= 32767.0f) return 32767;
-	return (S16)__builtin_lrintf(x);
+	return (S16)x;
 }
 
 void RadAudioInterleave(S16 *output, float const **inputs, U32 input_count, U32 samples) {

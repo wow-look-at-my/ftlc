@@ -105,9 +105,10 @@ function planLib(ftlc, lib, engineSource) {
 		.replace(/\{(\w+\.a)\}/, (_, other) => sourceRoot(other, recipes[other], engineSource));
 	const units = groups.flatMap((g, k) => {
 		const flags = [...(r.flags || []), ...(g.flags || [])].map(expand);
+		// A source in {config} replaces code that Epic ships only as a binary.
 		return sourcesOf(root, g.sources, g.exclude).map(s => ({
-			source: path.join(root, s),
-			object: path.join(dir, (k ? k + '_' : '') + s.replace(/[\\/]/g, '_') + '.o'),
+			source: s.startsWith('{config}') ? expand(s) : path.join(root, s),
+			object: path.join(dir, (k ? k + '_' : '') + s.replace(/^\{config\}\//, '').replace(/[\\/]/g, '_') + '.o'),
 			flags,
 		}));
 	});
@@ -139,4 +140,25 @@ async function buildLib(ftlc, lib, engineSource) {
 	return objects;
 }
 
+// Prints the objects of each library, one in a line. The cache can also hold objects of an older recipe: only this list is right.
+function list(engineSource, libs) {
+	for (const lib of libs) {
+		const plan = planLib(process.execPath, lib, engineSource);
+		if (!plan) throw new Error(`${lib}: libs.json has no recipe`);
+		for (const { object } of plan.units) {
+			if (!fs.existsSync(object)) throw new Error(`${plan.name}: ${object} is not built`);
+			console.log(object);
+		}
+	}
+}
+
 module.exports = { buildLib, kernelHeaders, planLib, compileArgs };
+
+if (require.main === module) {
+	const [command, engineSource, ...libs] = process.argv.slice(2);
+	if (command !== 'list' || !libs.length) {
+		console.error('usage: build_lib.js list <Engine/Source> <library>...');
+		process.exit(2);
+	}
+	list(engineSource, libs);
+}
