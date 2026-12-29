@@ -8886,6 +8886,7 @@ void Executable::write(const char* path) {
     append_host_thunks(img, m);
 #endif
     img.link.code = img.a.code.data(), img.link.code_size = img.a.code.size();
+    Cold::report("placed");
     write_executable(path, img.link, m);
 }
 

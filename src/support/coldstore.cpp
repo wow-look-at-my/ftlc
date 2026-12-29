@@ -682,7 +682,8 @@ void grew(long size) {
     if (!s.heap || s.paused) return;
     if (s.adding.try_lock()) scan(), s.adding.unlock();
     measure();
-    const i64 goal = s.budget - s.limit / 64;
+    // The program fills a large block soon after this. Its pages make no fault that the store sees.
+    const i64 goal = max(s.budget - s.limit / 64 - (size >= 16 << 20 ? i64(size) : 0), s.limit / 16);
     for (usize n = s.chunks.load() / 32 + 1; n-- && s.open_bytes > goal;) evict(goal, 64);
 }
 bool start() {
@@ -882,6 +883,17 @@ void remove(void* chunk) {
     }
 }
 
+// Makes room for buffers of so many bytes, and then ends the packing.
+void end_packing(usize bytes) {
+    Store& s = store();
+    if (s.started && !s.paused) {
+        measure();
+        const i64 goal = max(s.budget - i64(bytes), s.limit / 16);
+        for (int k = 0; k < 8 && s.open_bytes > goal; ++k) evict(goal, SIZE_MAX);
+    }
+    watch_heap(false);
+}
+
 void prepare() {
     prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
 #if defined(__FTLC__)
@@ -992,6 +1004,7 @@ Stats stats() {
 namespace Ftl::Cold {
 void add(void*, Kind) {}
 void watch_heap(bool) {}
+void end_packing(usize) {}
 void prepare() {}
 void use(const void*, usize) {}
 void remove(void*) {}
