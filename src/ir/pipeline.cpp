@@ -1096,15 +1096,16 @@ void optimize(Module& m, int level, FunctionSink* sink) {
     bool new_noreturn = infer_noreturn(m);
     Cold::report("noreturn");
     if (level >= 2 && inline_calls(m)) {
+        Cold::report("sections");
+        // Half of the pages are free after the inliner. The bodies keep their order.
+        if (m.large && !m.outside) {
+            Vec<u32> order = Cold::address_order(m.funcs.size(), [&](usize k) { return m.funcs[k]->pages.first; }), part(m.funcs.size());
+            const u32 parts = u32(m.funcs.size() / 32768 + 1);
+            for (usize k = 0; k < order.size(); ++k) part[order[k]] = u32(k * parts / order.size());
+            move_bodies(m.funcs, part, parts);
+        }
         mark_allocators();
         fold_unwritten_globals(m);
-    }
-    // Half of the pages are free after the inliner. The bodies keep their order.
-    if (m.large && level >= 2 && !m.outside) {
-        Vec<u32> order = Cold::address_order(m.funcs.size(), [&](usize k) { return m.funcs[k]->pages.first; }), part(m.funcs.size());
-        const u32 parts = u32(m.funcs.size() / 32768 + 1);
-        for (usize k = 0; k < order.size(); ++k) part[order[k]] = u32(k * parts / order.size());
-        move_bodies(m.funcs, part, parts);
     }
     Cold::report("inlined");
     if (level >= 2) propagate_constant_arguments(m);

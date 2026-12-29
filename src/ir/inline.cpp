@@ -1935,7 +1935,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         }
         return entry;
     };
-    // A copy of a cut dispatcher can hold a call of a function that a thread changes now, or later.
+    // Of a component that fell apart, and through the copy of a cut dispatcher, a call can lead to a function that changes
+    // now or later. It stays a call.
     Vec<u32> part_of(by_section ? sccs.size() : 0);
     for (usize s = 0, part = 0; s < part_of.size(); ++s) part += s == section_end[part], part_of[s] = u32(part);
     auto done_before = [&](const Function* g, usize s) {
@@ -2034,7 +2035,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     if (!vector_only && !cold_block
                         && (never_returns(i->callee) || (i->callee->attrs & FnAttr::Cold)))
                         cold_block = true;
-                    if (!inlining_edge(i, f)) continue;
+                    if (!inlining_edge(i, f) || !done_before(i->callee, s)) continue;
                     calls.push_back(i);
                     if (!vector_only
                         && (i->callee->declared_inline || i->callee->in_class || float_leaf[id(i->callee)]
@@ -2645,6 +2646,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         for (usize s = from; s < to; ++s)
             for (Function* f : sccs[s])
                 if (calls.position(f) != ~u32{0}) ready.push_back(f);
+        // The collection also reads callees: it starts when no body moves.
+        for_each_function(m, ready, [](Function& f) { move_body(f); });
         for_each_function(m, ready, [&](Function& f) { collect(f, calls.position(&f)); });
         Vec<u32> gone;
         for (const Function* f : ready) {
