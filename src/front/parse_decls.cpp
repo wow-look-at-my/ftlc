@@ -1801,6 +1801,27 @@ void Parser::skip_declaration() {
     else next();
 }
 
+// Units can have different enumerations with one name. A declaration without a body means the one that its unit defines.
+// True when the unit defines the name after this place, and never as the text at `def`.
+bool Parser::defines_other_enum(u32 name, usize def) {
+    if (enum_defs_unit_ != tu_count_ + 1) {
+        enum_defs_unit_ = tu_count_ + 1, enum_defs_.clear();
+        for (usize k = tu_start_; toks_[k].kind != Tok::Eof && !(toks_[k].kind == Tok::Ident && toks_[k].sym == sym_tu_end_); ++k) {
+            if (toks_[k].kind != Tok::KwEnum) continue;
+            usize j = k + 1;
+            while (toks_[j].kind == Tok::KwClass || toks_[j].kind == Tok::KwStruct) ++j;
+            if (toks_[j].kind != Tok::Ident) continue;
+            const u32 sym = toks_[j].sym;
+            if (toks_[++j].kind == Tok::Colon)
+                for (usize end = j + 12; j < end && toks_[j].kind != Tok::LBrace && toks_[j].kind != Tok::Semi && toks_[j].kind != Tok::Eof;) ++j;
+            if (toks_[j].kind == Tok::LBrace) enum_defs_[sym].push_back(k);
+        }
+    }
+    auto it = enum_defs_.find(name);
+    if (it == enum_defs_.end() || def == SIZE_MAX || it->second.back() < pos_) return false;
+    return none_of(it->second, [&](usize k) { return tu_first_difference(def, k) == SIZE_MAX; });
+}
+
 Type* Parser::enum_spec(StructDef* owner) {
     usize enum_at = pos_;
     next();
@@ -1912,8 +1933,8 @@ Type* Parser::enum_spec(StructDef* owner) {
                 if (Type* t = x.kind == EntryKind::Type && x.depth == 0 && x.view && x.ns == cur_ns_
                         ? static_cast<Type*>(x.p) : nullptr)
                     if (const EnumDef* d = enum_def(t);
-                        d && (!is(Tok::LBrace) || !d->defined
-                              || (d->at.first != SIZE_MAX && tu_first_difference(d->at.first, enum_at) == SIZE_MAX)))
+                        d && (!is(Tok::LBrace) ? !d->defined || !defines_other_enum(name, d->at.first) : !d->defined
+                                  || (d->at.first != SIZE_MAX && tu_first_difference(d->at.first, enum_at) == SIZE_MAX)))
                         prior = t;
         u32 tkey = 0;
         if (tu_main_lines_ && !owner && depth() == 0 && class_body_depth_ == 0 && in_tu_main(name_at)) {

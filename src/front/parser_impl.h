@@ -3239,6 +3239,10 @@ class Parser {
     UnorderedMap<Type*, usize> tu_tag_pos_;
     UnorderedMap<u32, TuTag> tu_prev_tags_;
     usize tu_first_difference(usize a, usize b, bool to_semi = false) const;
+    bool defines_other_enum(u32 name, usize def);
+    // The enumerations that the present unit defines: the places of each name.
+    UnorderedMap<u32, Vec<usize>> enum_defs_;
+    usize enum_defs_unit_ = 0;
     void note_split(usize a, usize b, u32 name) const;
     struct NameMeaning {
         usize at;
