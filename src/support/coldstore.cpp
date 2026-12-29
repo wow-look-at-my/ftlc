@@ -571,6 +571,7 @@ void restore_stored(Chunk& c, usize b) {
     ++s.restores;
 }
 
+void scan();
 bool restore(uptr addr) {
     Store& s = store();
     Chunk* c = find_chunk(addr & ~uptr(arena_chunk_size - 1));
@@ -608,6 +609,8 @@ bool restore(uptr addr) {
         }
     }
     if (was_stored && s.restores % 16 == 0) measure();
+    // The heap can grow without a new arena.
+    if (was_stored && s.heap && s.restores % 4096 == 0 && s.adding.try_lock()) scan(), s.adding.unlock();
     if (was_stored && s.open_bytes > s.budget) evict(s.budget, 4);
     return true;
 }
@@ -751,6 +754,11 @@ void scan_heap() {
         return enroll(base, Kind::Heap, state);
     });
 }
+// The caller holds the lock 'adding'.
+void scan() {
+    store().since_scan = 0;
+    scan_heap(), scan_vectors(), scan_big_blocks();
+}
 }
 
 void retire_heap() {
@@ -797,7 +805,7 @@ void add(void* chunk, Kind kind) {
         if (const Chunk* c = find_chunk(base); c && c->live) return;
         u8 state[chunk_blocks] = {};
         if (!enroll(base, kind, state)) return;
-        if (s.started && s.heap && ++s.since_scan >= 32) s.since_scan = 0, scan_heap(), scan_vectors(), scan_big_blocks();
+        if (s.started && s.heap && ++s.since_scan >= 32) scan();
         if (!measure()) return;
         if (!s.started) {
             s.started = true;
