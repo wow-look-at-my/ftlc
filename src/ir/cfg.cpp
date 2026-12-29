@@ -401,20 +401,19 @@ struct PageList {
     BodyPage* first = nullptr;
     u32 n = 0;
 };
-// A move of all bodies to new memory starts a new round: a thread then forgets the pages that it knows.
-std::atomic<u32> page_round{0};
+// The inliner works in sections. The bodies of a section have temporary memory: when the section ends, they move to
+// their last place, and its memory goes away. page_tag is the section, or 0. A thread then forgets the pages it knows.
+std::atomic<u32> page_round{0}, page_tag{0};
 struct ThreadPages {
     PageList spare[page_classes];
     Arena bodies{Arena::Pages};
-    Arena finished{Arena::Pages};
-    Vec<Arena> parts;
     u32 round = 0;
 };
 ThreadPages& thread_pages() {
     thread_local ThreadPages t;
     if (u32 now = page_round.load(std::memory_order_relaxed); t.round != now) [[unlikely]] {
         for (PageList& l : t.spare) l = {};
-        t.bodies.forget(), t.finished.forget(), t.parts.clear(), t.round = now;
+        t.bodies = Arena(Arena::Pages, page_tag), t.round = now;
     }
     return t;
 }
@@ -436,6 +435,7 @@ BodyPage* take_page(u32 cls, Arena* into = nullptr) {
     if (!p) p = (into ? *into : own.bodies).alloc(usize{n} * BodyPage::slot_size, alignof(BodyPage));
     auto* g = new (p) BodyPage;
     g->slots = n;
+    g->temp = (into ? *into : own.bodies).tag() != 0;
     g->free = (n == 64 ? ~u64{0} : (u64{1} << n) - 1) & ~u64{1};
     return g;
 }
@@ -443,6 +443,8 @@ void give_page(BodyPage* p) {
 #ifdef FTLC_ASAN_ARENA
     std::free(p);
 #else
+    // A hole between finished bodies stays one. A cleared page packs to nothing.
+    if (page_tag && !p->temp) return void(std::memset(static_cast<void*>(p), 0, usize{p->slots} * BodyPage::slot_size));
     // Another thread can need the pages that this one frees: a full list moves to the shared pool.
     constexpr u32 keep = 256;
     PageList& l = thread_pages().spare[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
@@ -583,27 +585,48 @@ void move_body(Function& f, Arena* into, bool recycle) {
 #endif
 }
 
-void finish_body(Function& f) { move_body(f, &thread_pages().finished, true); }
+void finish_body(Function& f) {
+    thread_local Arena finished(Arena::Pages);
+    move_body(f, &finished, true);
+}
 
-// Moves the bodies to new memory, in which those of one part are neighbours, and frees all other pages.
-void move_bodies(const Vec<Function*>& funcs, const Vec<u32>& part, u32 parts) {
+// Moves all bodies from their first memory to that of their sections.
+void move_to_sections(const Vec<Function*>& funcs, const Vec<u32>& section, u32 sections) {
 #if defined(FTL_CHECKED) || defined(FTLC_ASAN_ARENA)
-    static_cast<void>(funcs), static_cast<void>(part), static_cast<void>(parts);
+    static_cast<void>(funcs), static_cast<void>(section), static_cast<void>(sections);
 #else
-    Vec<void*> old = take_page_chunks();
-    for (Vec<BodyPage*>& l : shared_pages) l.clear();
-    ++page_round;
     u64 work = 0;
     for (const Function* f : funcs) work += u64{f->pages.count} * 64;
     Vec<u32> order = Cold::address_order(funcs.size(), [&](usize k) { return funcs[k]->pages.first; });
+    static std::atomic<u32> moves{0};
+    ++moves;
     parallel_for(order, work * work_ns, [&](u32 k) {
-        Vec<Arena>& to = thread_pages().parts;
-        while (to.size() < parts) to.push_back(Arena(Arena::Pages));
-        move_body(*funcs[k], &to[part[k]], false);
+        thread_local Vec<Arena> to;
+        thread_local u32 move = 0;
+        if (u32 now = moves; std::exchange(move, now) != now) to.clear();
+        while (to.size() < sections) to.push_back(Arena(Arena::Pages, u32(to.size() + 1)));
+        move_body(*funcs[k], &to[section[k]], false);
     });
-    for (void* m : old) release_arena_chunk(m, arena_chunk_size);
+    for (Vec<BodyPage*>& l : shared_pages) l.clear();
+    ++page_round;
+    release_page_chunks(0);
 #endif
 }
+static void forget_pages(u32 tag) {
+    for (Vec<BodyPage*>& l : shared_pages) l.clear();
+    page_tag = tag, ++page_round;
+}
+void start_section(u32 section) {
+#if !defined(FTL_CHECKED) && !defined(FTLC_ASAN_ARENA)
+    forget_pages(section + 1);
+#else
+    static_cast<void>(section);
+#endif
+}
+void end_section() {
+    if (u32 tag = page_tag) forget_pages(0), release_page_chunks(tag);
+}
+
 void sweep_body(Function& f) {
     Scratch<Vec<Inst*>> insts;
     Scratch<Vec<Block*>> blocks;

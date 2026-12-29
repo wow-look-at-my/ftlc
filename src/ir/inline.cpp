@@ -1775,7 +1775,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             if (insts < section_insts && s + 1 < sccs.size()) continue;
             section_end.push_back(s + 1), insts = 0;
         }
-        move_bodies(all, part, u32(section_end.size()));
+        move_to_sections(all, part, u32(section_end.size()));
     } else section_end.push_back(sccs.size());
     auto vector_code = [&](Function* g, bool loop) {
         usize k = id(g);
@@ -2650,7 +2650,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (Function* f : sccs[s])
                 if (calls.position(f) != ~u32{0}) ready.push_back(f);
         // The collection also reads callees: it starts when no body moves.
-        for_each_function(m, ready, [](Function& f) { finish_body(f); });
+        Vec<Function*> bodies;
+        for (usize s = from; s < to; ++s) bodies.insert(bodies.end(), sccs[s].begin(), sccs[s].end());
+        for_each_function(m, bodies, [](Function& f) { finish_body(f); });
         for_each_function(m, ready, [&](Function& f) {
             collect(f, calls.position(&f));
             f.global_uses = scan_global_uses(f, m.globals.size());
@@ -2675,6 +2677,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         for_each_function(m, dead, [](Function& f) { release_body(f); });
     };
     for (usize part = 0, first = 0; part < section_end.size(); first = section_end[part++]) {
+        if (by_section) start_section(u32(part));
         Vec<Vec<u32>> waves(levels);
         for (usize s = first; s < section_end[part]; ++s) waves[level[s]].push_back(u32(s));
         for (Vec<u32>& wave : waves) {
@@ -2707,7 +2710,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 dead_delta[s] = {};
             }
         }
-        if (by_section) release_dead(first, section_end[part]);
+        if (by_section) release_dead(first, section_end[part]), end_section();
     }
     bool any = any_of(scc_changed, [](u8 c) { return c != 0; });
     if (vector_only && !any) return false;

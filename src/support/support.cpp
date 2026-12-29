@@ -23,7 +23,8 @@ thread_local Arena thread_arena;
 Arena& arena() { return thread_arena; }
 static std::atomic<u32> node_round{0};
 static Mutex node_chunks_mu;
-static Vec<void*> node_chunks, page_chunks;
+static Vec<void*> node_chunks;
+static Vec<Pair<void*, u32>> page_chunks;
 static NodeSpan* node_spans = nullptr;
 NodeArena& node_arena() {
     thread_local NodeArena a;
@@ -39,12 +40,13 @@ NodeSpan* NodeArena::add_span(usize item, u32 last_size, void (*destroy)(NodeSpa
     s->next = node_spans, node_spans = s;
     return s;
 }
-// The bodies move from one kind to the other: then the store can give the whole pool of the old kind back.
-static std::atomic<Cold::Kind> page_kind{Cold::Kind::Bodies};
-Vec<void*> take_page_chunks() {
-    Guard lock(node_chunks_mu);
-    page_kind = page_kind == Cold::Kind::Bodies ? Cold::Kind::Bodies2 : Cold::Kind::Bodies;
-    return std::exchange(page_chunks, {});
+void release_page_chunks(u32 tag) {
+    Vec<void*> old;
+    {
+        Guard lock(node_chunks_mu);
+        erase_if(page_chunks, [&](const Pair<void*, u32>& c) { return c.second == tag && (old.push_back(c.first), true); });
+    }
+    for (void* m : old) release_arena_chunk(m, arena_chunk_size);
 }
 void release_nodes(bool owned) {
     Guard lock(node_chunks_mu);
@@ -79,11 +81,12 @@ void pack_plain_arenas() {
 void* Arena::new_chunk() {
     void* m = new_arena_chunk();
     if (use_ != Plain)
-        Cold::add(m, use_ == Nodes ? Cold::Kind::Nodes : use_ == Pages ? page_kind.load() : Cold::Kind::Ir);
+        Cold::add(m, use_ == Nodes ? Cold::Kind::Nodes : use_ == Pages ? (tag_ ? Cold::Kind::Bodies : Cold::Kind::Bodies2) : Cold::Kind::Ir);
     else plain_chunk(m);
     if (use_ == Nodes || use_ == Pages) {
         Guard lock(node_chunks_mu);
-        (use_ == Nodes ? node_chunks : page_chunks).push_back(m);
+        if (use_ == Nodes) node_chunks.push_back(m);
+        else page_chunks.push_back({m, tag_});
     }
     return m;
 }

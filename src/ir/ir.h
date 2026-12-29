@@ -367,6 +367,7 @@ struct alignas(64) BodyPage {
     u64 free = 0;
     u64 blocks = 0;
     u32 slots = 0;
+    bool temp = false;
     void* at(u32 slot) { return reinterpret_cast<char*>(this) + usize{slot} * slot_size; }
     void* take_inst() {
         u32 k = u32(std::countr_zero(free));

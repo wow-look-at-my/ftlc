@@ -219,7 +219,10 @@ void sweep_body(Function& f);
 void move_body(Function& f, Arena* into = nullptr, bool recycle = true);
 // The same, next to the bodies that this thread finished before.
 void finish_body(Function& f);
-void move_bodies(const Vec<Function*>& funcs, const Vec<u32>& part, u32 parts);
+void move_to_sections(const Vec<Function*>& funcs, const Vec<u32>& section, u32 sections);
+void start_section(u32 section);
+// Each body of the section is finished.
+void end_section();
 void compute_loop_depth(Function& f);
 
 void compute_block_freq(Function& f);
