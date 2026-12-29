@@ -797,6 +797,46 @@ void report(const char* when) {
     for (usize k = 0; k < kinds; ++k)
         std::fprintf(stderr, " %s %zu/%zu/%zu/%zu", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20);
     std::fputc(10, stderr);
+    if (std::getenv("FTLC_MEM_OUT")) {
+        std::FILE* m = std::fopen("/proc/self/maps", "r");
+        char line[512];
+        UnorderedSet<uptr> slabs;
+        for (Pool& p : s.pools)
+            for (char* q = p.slabs; q; std::memcpy(&q, q, sizeof q)) slabs.insert(uptr(q));
+        Vec<std::tuple<usize, uptr, uptr>> runs;
+        while (std::fgets(line, sizeof line, m)) {
+            unsigned long lo, hi; char pr[8];
+            if (std::sscanf(line, "%lx-%lx %7s", &lo, &hi, pr) != 3 || pr[0] != 'r' || std::strstr(line, "[v")) continue;
+            uptr from = 0; usize res = 0;
+            auto end = [&](uptr at) { if (res) runs.push_back({res * 4, from, at}); res = 0, from = 0; };
+            for (uptr at = lo; at < hi;) {
+                uptr next = std::min<uptr>(hi, (at / 65536 + 1) * 65536);
+                const Chunk* c = find_chunk(at & ~uptr(arena_chunk_size - 1));
+                bool in = c && c->live;
+                for (uptr q : slabs) in |= at >= q && at < q + Pool::slab;
+                if (in) { end(at), at = next; continue; }
+                if (hi - at > (uptr{1} << 30)) next = hi < at + (uptr{1} << 30) ? hi : at + 65536;
+                unsigned char v[64] = {};
+                if (next - at <= 262144 && mincore(reinterpret_cast<void*>(at), next - at, v) == 0)
+                    for (unsigned char x : v) res += x & 1;
+                if (!from) from = at;
+                at = next;
+            }
+            end(hi);
+        }
+        std::fclose(m);
+        sort(runs, std::greater<>());
+        usize all = 0;
+        for (auto [r, a, b] : runs) all += r;
+        std::fprintf(stderr, "OUT %zu runs %zu MB\n", runs.size(), all >> 10);
+        for (usize k = 0; k < runs.size() && k < 60; ++k) {
+            auto [r, a, b] = runs[k];
+            std::fprintf(stderr, "OUT %zu KB of %zu at %lx:", r, usize(b - a) >> 10, a);
+            for (int w = 0; w < 4; ++w) std::fprintf(stderr, " %lx", reinterpret_cast<unsigned long*>(a)[w]);
+            for (int w = 0; w < 4; ++w) std::fprintf(stderr, " %lx", reinterpret_cast<unsigned long*>(a + (b - a) / 4 / 64 * 64)[w]);
+            std::fputc(10, stderr);
+        }
+    }
 }
 Stats stats() {
     Store& s = store();
