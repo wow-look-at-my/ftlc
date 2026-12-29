@@ -25,6 +25,28 @@ void Parser::pack_bodies() {
 }
 
 
+// A trial parse can make the class of a static member. The class stays, but the uses that the initializer made do not.
+void Parser::use_static_inits() {
+    auto visit = [&](auto& self, const Expr* e) -> void {
+        if (!e) return;
+        if ((e->kind == ExprKind::Call || e->kind == ExprKind::FuncRef) && e->fn && e->fn->lazy && !e->fn->body && !e->fn->queued) use(e->fn);
+        self(self, e->a), self(self, e->b), self(self, e->third());
+        for (const Expr* x : e->args()) self(self, x);
+    };
+    Vec<u8> done;
+    for (bool more = true; more; drain_lazy()) {
+        more = false;
+        done.resize(lazy_statics_.size());
+        for (usize k = 0; k < done.size(); ++k) {
+            const LazyStatic s = lazy_statics_[k];
+            if (done[k] || !s.var->referenced) continue;
+            more = done[k] = true;
+            Override in_init(fn_, s.fn);
+            visit(visit, s.fn->body->list()[s.index]->expr);
+        }
+    }
+}
+
 Program Parser::run() {
     begin_bodies(tables_late_ && !view_on_);
     if (has_exc_) init_exceptions();
@@ -153,6 +175,7 @@ Program Parser::run() {
     if (stack_protector)
         for (const char* f : {"__ftl_ssp_init", "__stack_chk_fail"}) prog_.roots.push_back(rt(f));
     drain_lazy();
+    use_static_inits();
     f64 fv;
     for (auto [init, g, loc, name, instance] : constexpr_dyn_)
         if (i64 v; (!instance || g->referenced)

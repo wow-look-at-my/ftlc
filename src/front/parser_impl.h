@@ -3887,6 +3887,7 @@ class Parser {
         Var* var;
     };
     Vec<LazyStatic> lazy_statics_;
+    void use_static_inits();
     struct PrioCode {
         u32 prio;
         usize begin, end;
