@@ -105,7 +105,7 @@ usize pack_words(const u64* words, uptr at, u8* out) {
             else if (d.by_page[slot] == v) tag = Same, put(p, u8(slot));
             else if (v < 256) tag = Byte, put(p, u8(v));
             else {
-                if (hi && (step & 7) == 0 && i64(step) >= -1024 && i64(step) < 1024) tag = Step, put(p, i8(i64(step) >> 3));
+                if (i && hi && (step & 7) == 0 && i64(step) >= -1024 && i64(step) < 1024) tag = Step, put(p, i8(i64(step) >> 3));
                 else if ((self & 7) == 0 && self >= -(i64{1} << 18) && self < i64{1} << 18) tag = Self, put(p, i16(self >> 3));
                 else if (hi < 256 && line >= -128 && line < 128) tag = Loc8, put(p, i8(line)), put(p, u8(hi));
                 else if ((d.by_page[slot] ^ v) >> 16 == 0) tag = Near16, put(p, u8(slot)), put(p, u16(v));
@@ -491,7 +491,16 @@ void store_block(Chunk& c, usize b) {
     if (copy_block(c, b, words, true)) {
         const u64* w = reinterpret_cast<const u64*>(words);
         zero = std::all_of(w, w + block_size / 8, [](u64 v) { return v == 0; });
-        if (!zero) n = pack(w, c.base + b * block_size, out), keep = s.pool(c).put(out, n);
+        if (!zero) {
+            n = pack(w, c.base + b * block_size, out);
+            if (verify_memo_on) [[unlikely]] {
+                u8* back = take_buffer();
+                unpack(out, c.base + b * block_size, reinterpret_cast<u64*>(back));
+                if (std::memcmp(back, words, block_size) != 0) die("internal: the cold store packed a block wrong");
+                give_buffer(back);
+            }
+            keep = s.pool(c).put(out, n);
+        }
     }
     give_buffer(words), give_buffer(out);
     if (!keep && !zero) return;
