@@ -1389,6 +1389,10 @@ class Parser {
     static u8 own_access_scan(const StructDef* sd, const AccessQuery& q);
     u8 member_access(const StructDef* sd, const AccessQuery& q);
     const StructDef* access_decl_class(const StructDef* n, const AccessQuery& q);
+    // Two units can see one class in two ways. For the linker both are one class.
+    static bool one_class(const StructDef* a, const StructDef* b) {
+        return a == b || (a->split && b->split && a->name == b->name && a->ns == b->ns);
+    }
     static bool derives_from(const StructDef* d, const StructDef* b);
     void access_classes(Func* ctx, AccessClasses& out);
     bool in_access_scope(const StructDef* x, const AccessClasses& cl);

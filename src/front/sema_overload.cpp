@@ -192,7 +192,7 @@ void Parser::use(Func* f) {
 bool Parser::is_base_of(Type* base, Type* derived, u32* offset) {
     if (!derived || !base || !derived->is_class() || !base->is_class()) return false;
     // The text of a shared header names the class of its first unit. For the linker both are one class.
-    if (base->sd->split && derived->sd->split && base->sd != derived->sd && base->sd->name == derived->sd->name && base->sd->ns == derived->sd->ns)
+    if (base->sd != derived->sd && one_class(base->sd, derived->sd))
         return !offset || (*offset = 0, true);
     if (derived->sd->complete && !(base_name_bits(derived->sd) & class_name_bit(base->sd))) return false;
     if (nv_base_offset(base, derived, offset)) return true;
@@ -2545,10 +2545,10 @@ bool Parser::operands_fit(Func* f, const OperandKeys* keys, usize n) {
         if (want & FitEnum || (!t->is_class() && !(want & FitOpen))) return false;
         if (!t->is_class()) continue;
         auto* sd = reinterpret_cast<StructDef*>(to);
-        if (sd == t->sd) continue;
+        if (one_class(sd, t->sd)) continue;
         bool base = !t->sd->bases.empty()
             && (derives_from(t->sd, sd) || any_of(t->sd->vbases, [&](const VBase& v) {
-                   return v.ty->sd == sd || derives_from(v.ty->sd, sd);
+                   return one_class(v.ty->sd, sd) || derives_from(v.ty->sd, sd);
                }));
         if (!base && !(want & FitOpen && ctor_takes(sd, keys[i].t))) return false;
     }
@@ -2609,7 +2609,7 @@ bool Parser::narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& ar
             const MethodIndex* bits = c && c->is_struct() ? conversion_bits(c->sd) : nullptr;
             f->first_class = bits && bits->closed && !is_rt_scalar(c) && !is_function_wrapper(c) ? c : any;
         }
-        if (f->first_class == any || f->first_class->sd == a->sd
+        if (f->first_class == any || one_class(f->first_class->sd, a->sd)
             || (!a->sd->bases.empty() && is_base_of(f->first_class, a, nullptr))
             || (f->is_static && f->cls && (a->sd == f->cls->sd || is_base_of(f->cls, a, nullptr))))
             out.push_back(f);

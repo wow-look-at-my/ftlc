@@ -1479,7 +1479,7 @@ u8 Parser::member_access(const StructDef* sd, const AccessQuery& q) {
 
 bool Parser::derives_from(const StructDef* d, const StructDef* b) {
     for (const BaseSpec& s : d->bases)
-        if (s.ty->is_struct() && s.ty->sd && (s.ty->sd == b || derives_from(s.ty->sd, b))) return true;
+        if (s.ty->is_struct() && s.ty->sd && (one_class(s.ty->sd, b) || derives_from(s.ty->sd, b))) return true;
     return false;
 }
 
