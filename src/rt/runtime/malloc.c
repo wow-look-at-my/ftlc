@@ -50,6 +50,14 @@ int __ftl_page_size(void);
 #define __FTL_PAGE_MASK 4095UL
 #endif
 void __ftl_huge(char* p, long n) { __builtin_syscall(__FTL_NR_madvise, (long)p, n, 14); }
+// A program that moves unused memory away sets __ftl_big_watch and __ftl_pages_dropped. The second hears of the pages
+// that the allocator gives back.
+int __ftl_big_watch;
+void (*__ftl_pages_dropped)(void* p, long n);
+void __ftl_drop_pages(unsigned long a, unsigned long e) {
+  __builtin_syscall(__FTL_NR_madvise, (long)a, (long)(e - a), 4);
+  if (__ftl_big_watch && __ftl_pages_dropped) __ftl_pages_dropped((void*)a, (long)(e - a));
+}
 __thread char* __ftl_dirty_end;
 void __ftl_zero_dirty(char* p, long n) {
   if (p < __ftl_dirty_end) memset(p, 0, (unsigned long)(__ftl_dirty_end - p < n ? __ftl_dirty_end - p : n));
@@ -125,7 +133,7 @@ long __ftl_purge_list(char* p, int drop) {
     if (drop) {
 #if !defined(__wasm__)
       unsigned long a = ((unsigned long)p + 32 + __FTL_PAGE_MASK) & ~__FTL_PAGE_MASK, e = ((unsigned long)p + sz) & ~__FTL_PAGE_MASK;
-      if (e > a) __builtin_syscall(__FTL_NR_madvise, (long)a, (long)(e - a), 4);
+      if (e > a) __ftl_drop_pages(a, e);
 #endif
       *(long*)(p - 8) = 1;
     }
@@ -200,9 +208,8 @@ int __ftl_chunks_logged;
 // Where each reservation of a large vector starts, and what to call before one goes away.
 char* __ftl_reserved[256];
 void (*__ftl_reserved_gone)(void* p, long n);
-// A program that moves unused memory away sets __ftl_big_watch. Then each block of 2 MiB or more is in this list: the
+// With __ftl_big_watch each block of 2 MiB or more is in this list: the
 // address and, in its low bits, the number of whole pieces of 2 MiB. A reader of the list holds the lock.
-int __ftl_big_watch;
 int __ftl_big_lock;
 int __ftl_big_used;
 long __ftl_big_log[2048];
@@ -583,7 +590,14 @@ void __ftl_heap_retire(void) {
     while (p || (p = __ftl_spare_take_list(c))) {
       char* next = *(char**)p;
       // A purged block has data in its first pages only.
-      memset(p, 0, (unsigned long)(c > __FTL_HL_MAX && *(long*)(p - 8) == 1 && sz > 8192 ? 8192 : sz));
+      long n = c > __FTL_HL_MAX && *(long*)(p - 8) == 1 && sz > 8192 ? 8192 : sz;
+      if (n > 131072 && __ftl_big_watch) {
+        unsigned long a = ((unsigned long)p + 4096 + __FTL_PAGE_MASK) & ~__FTL_PAGE_MASK, e = ((unsigned long)p + sz) & ~__FTL_PAGE_MASK;
+        __ftl_drop_pages(a, e);
+        memset((char*)e, 0, (unsigned long)p + sz - e);
+        n = (long)(a - (unsigned long)p);
+      }
+      memset(p, 0, (unsigned long)n);
       p = next;
     }
     if (c >= __FTL_SHARED_CLASS) __ftl_hoard[c - __FTL_SHARED_CLASS] = 0;
@@ -612,7 +626,7 @@ __attribute__((noinline)) void __ftl_purge_lists(void) {
     for (char* p = __ftl_free_lists[k]; p && *(long*)(p - 8) != 1; p = *(char**)p) {
       long sz = __FTL_SIZE(*(long*)(p - 16));
       unsigned long a = ((unsigned long)p + 16 + __FTL_PAGE_MASK) & ~__FTL_PAGE_MASK, e = ((unsigned long)p + sz) & ~__FTL_PAGE_MASK;
-      if (e > a) __builtin_syscall(__FTL_NR_madvise, (long)a, (long)(e - a), 4);
+      if (e > a) __ftl_drop_pages(a, e);
       *(long*)(p - 8) = 1;
       if (__FTL_HARD) {
         __ftl_purge_next = __ftl_reveal(p);
@@ -636,7 +650,7 @@ void __ftl_free_slow(char* c, long w) {
   long sz = __FTL_SIZE(w);
   if (cls == 255) {
     __ftl_mem_live -= sz;
-    if (sz <= 67108864) {
+    if (sz <= 67108864 && (!__ftl_big_watch || sz <= __FTL_BIG_KEEP)) {
       int k = __ftl_big_size(__ftl_big_cache[0]) <= __ftl_big_size(__ftl_big_cache[1]) ? 0 : 1;
       char* e = __ftl_big_cache[k];
       if (__ftl_big_size(e) < sz &&

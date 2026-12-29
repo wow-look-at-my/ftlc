@@ -180,6 +180,7 @@ extern "C" {
 extern __attribute__((weak)) long __ftl_chunk_log[4096];
 extern __attribute__((weak)) char* __ftl_reserved[256];
 extern __attribute__((weak)) void (*__ftl_reserved_gone)(void*, long);
+extern __attribute__((weak)) void (*__ftl_pages_dropped)(void*, long);
 extern __attribute__((weak)) int __ftl_big_watch;
 __attribute__((weak)) void __ftl_big_each(int (*f)(char*, long));
 __attribute__((weak)) void __ftl_heap_retire(void);
@@ -461,14 +462,17 @@ void store_block(Chunk& c, usize b) {
     if (c.state[b] == Open && !protect(c, b, 1, PROT_NONE)) return;
     c.state[b] = Watched;
     u8 *words = take_buffer(), *out = take_buffer();
+    // A block of zeros needs no cells.
+    bool zero = false;
     Cell* keep = nullptr;
     usize n = 0;
     if (copy_block(c, b, words, true)) {
-        n = pack(reinterpret_cast<const u64*>(words), c.base + b * block_size, out);
-        keep = s.pool(c).put(out, n);
+        const u64* w = reinterpret_cast<const u64*>(words);
+        zero = std::all_of(w, w + block_size / 8, [](u64 v) { return v == 0; });
+        if (!zero) n = pack(w, c.base + b * block_size, out), keep = s.pool(c).put(out, n);
     }
     give_buffer(words), give_buffer(out);
-    if (!keep) return;
+    if (!keep && !zero) return;
     madvise(c.at(b), block_size, MADV_DONTNEED);
     c.packed[b] = keep, c.size[b] = u32(n), c.state[b] = Stored;
     s.open_bytes -= i64(block_size), s.stored += i64(block_size), s.packed += i64(n);
@@ -545,15 +549,16 @@ void evict(i64 goal, usize steps) {
 // The caller holds the chunk's lock.
 void restore_stored(Chunk& c, usize b) {
     Store& s = store();
-    u8* words = take_buffer();
-    u8* form = take_buffer();
-    Pool::get(c.packed[b], c.size[b], form);
-    unpack(form, c.base + b * block_size, reinterpret_cast<u64*>(words));
-    give_buffer(form);
-    // No other thread sees a part of the block: the page is still protected.
-    if (!copy_block(c, b, words, false)) die("internal: the cold store cannot restore a block");
-    give_buffer(words);
-    s.pool(c).give(c.packed[b], c.size[b]);
+    if (c.packed[b]) {
+        u8 *words = take_buffer(), *form = take_buffer();
+        Pool::get(c.packed[b], c.size[b], form);
+        unpack(form, c.base + b * block_size, reinterpret_cast<u64*>(words));
+        give_buffer(form);
+        // No other thread sees a part of the block: the page is still protected.
+        if (!copy_block(c, b, words, false)) die("internal: the cold store cannot restore a block");
+        give_buffer(words);
+        s.pool(c).give(c.packed[b], c.size[b]);
+    }
     s.open_bytes += i64(block_size), s.stored -= i64(block_size), s.packed -= i64(c.size[b]);
     c.packed[b] = nullptr;
     c.state[b] = Watched;
@@ -612,6 +617,21 @@ void on_fault(int sig, siginfo_t* info, void* context) {
     sigaction(SIGSEGV, &store().before, nullptr);
 }
 
+// The program gave these pages back to the system. A block that the store holds becomes zero too.
+void clear(void* p, long n) {
+    Store& s = store();
+    uptr at = (reinterpret_cast<uptr>(p) + block_size - 1) & ~uptr(block_size - 1), end = reinterpret_cast<uptr>(p) + usize(n);
+    for (; at + block_size <= end; at += block_size) {
+        Chunk* c = find_chunk(at & ~uptr(arena_chunk_size - 1));
+        if (!c) continue;
+        SpinGuard g(c->lock);
+        usize b = (at - c->base) / block_size;
+        if (!c->live || c->state[b] != Stored || !c->packed[b]) continue;
+        s.pool(*c).give(c->packed[b], c->size[b]);
+        s.packed -= i64(c->size[b]);
+        c->packed[b] = nullptr, c->size[b] = 0;
+    }
+}
 bool start() {
     Store& s = store();
     if (const char* e = std::getenv("FTLC_COLD_AREAS")) s.most_areas = std::atoll(e);
@@ -636,6 +656,7 @@ bool start() {
     }
     prepare();
 #if defined(__FTLC__)
+    if (&__ftl_pages_dropped) __ftl_pages_dropped = clear;
     if (&__ftl_reserved_gone)
         __ftl_reserved_gone = [](void* p, long n) {
             for (uptr at = reinterpret_cast<uptr>(p), end = at + usize(n); at < end; at += arena_chunk_size) remove(reinterpret_cast<void*>(at));
