@@ -651,7 +651,7 @@ void __ftl_free_slow(char* c, long w) {
       for (int i = 0; i < 256; i++) if (__ftl_reserved[i] == c - 16) __ftl_reserved[i] = 0;
       if (__ftl_reserved_gone) __ftl_reserved_gone(c - 16, sz + 16);
     }
-    if (__ftl_big_used && sz + 16 >= 2097152) __ftl_big_drop(c - 16);
+    if (__ftl_big_watch && sz + 16 >= 2097152) __ftl_big_drop(c - 16);
     __builtin_syscall(__FTL_NR_munmap, (long)(c - 16), sz + 16);
   } else if (cls == 254) {
     void free(void* p);
