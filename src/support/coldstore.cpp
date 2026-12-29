@@ -490,17 +490,26 @@ bool restore(uptr addr) {
         if (!c->live) return false;
         if (c->state[b] != Open) {
             // The kernel has a limit for memory areas. Near it a fault opens the neighbours too, which joins areas.
+            // Watched neighbours cost nothing. Stored ones come back only when the limit is very close.
             i64 room = s.most_areas - i64(s.chunks.load(std::memory_order_relaxed)) - 4096;
-            usize wide = s.cuts > room / 4 * 3 ? chunk_blocks : s.cuts > room / 2 ? 8 : 1;
-            for (;; wide = chunk_blocks) {
-                usize from = b / wide * wide;
-                for (usize k = from; k < from + wide; ++k)
-                    if (c->state[k] == Stored) was_stored = true, restore_stored(*c, k);
-                if (protect(*c, from, wide, PROT_READ | PROT_WRITE)) {
-                    std::fill(c->state + from, c->state + from + wide, u8(Open));
+            usize wide = s.cuts > room / 8 * 7 ? chunk_blocks : s.cuts > room / 2 ? 8 : 1;
+            bool unpack = s.cuts > room / 4 * 3;
+            for (;; wide = chunk_blocks, unpack = true) {
+                usize from = b / wide * wide, to = from + wide;
+                if (c->state[b] == Stored) was_stored = true, restore_stored(*c, b);
+                if (unpack) {
+                    for (usize k = from; k < to; ++k)
+                        if (c->state[k] == Stored) was_stored = true, restore_stored(*c, k);
+                } else {
+                    const usize low = from, high = to;
+                    for (from = b; from > low && c->state[from - 1] != Stored;) --from;
+                    for (to = b + 1; to < high && c->state[to] != Stored;) ++to;
+                }
+                if (protect(*c, from, to - from, PROT_READ | PROT_WRITE)) {
+                    std::fill(c->state + from, c->state + to, u8(Open));
                     break;
                 }
-                if (wide == chunk_blocks) die("out of memory: too many memory areas (vm.max_map_count)");
+                if (unpack && wide == chunk_blocks) die("out of memory: too many memory areas (vm.max_map_count)");
             }
             c->used = ++s.faults;
             count_cuts(*c);
