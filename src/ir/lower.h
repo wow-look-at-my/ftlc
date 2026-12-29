@@ -20,7 +20,14 @@ struct UndefinedUse {
 #ifndef FTLC_LARGE_PROGRAM
 #define FTLC_LARGE_PROGRAM 100000
 #endif
-inline constexpr usize large_program = FTLC_LARGE_PROGRAM;
+inline const usize large_program = [] {
+    const char* v = std::getenv("FTLC_LARGE_PROGRAM");
+    return v && *v ? usize(std::strtoull(v, nullptr, 10)) : usize{FTLC_LARGE_PROGRAM};
+}();
+// How much the copies of the inliner can add to the code of such a program, in percent.
+#ifndef FTLC_COPY_BUDGET
+#define FTLC_COPY_BUDGET 10
+#endif
 struct LowerOptions {
     bool lifetime_marks = false;
     bool strict_aliasing = false;

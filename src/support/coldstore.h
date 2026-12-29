@@ -58,6 +58,7 @@ struct Stats {
 };
 Stats stats();
 // With FTLC_MEM set, prints the memory of each kind.
+bool reports();
 void report(const char* when);
 
 // One block of 64-bit words <-> its packed form. 'at' is the block's address: words can point near themselves.

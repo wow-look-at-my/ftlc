@@ -203,7 +203,7 @@ extern __attribute__((weak)) long __ftl_chunk_log[4096];
 extern __attribute__((weak)) char* __ftl_reserved[256];
 extern __attribute__((weak)) void (*__ftl_reserved_gone)(void*, long);
 extern __attribute__((weak)) void (*__ftl_pages_dropped)(void*, long);
-extern __attribute__((weak)) void (*__ftl_heap_grew)();
+extern __attribute__((weak)) void (*__ftl_heap_grew)(long);
 extern __attribute__((weak)) int __ftl_big_watch;
 __attribute__((weak)) void __ftl_big_each(int (*f)(char*, long));
 __attribute__((weak)) void __ftl_heap_retire(void);
@@ -667,8 +667,16 @@ void clear(void* p, long n) {
         c->packed[b] = nullptr, c->size[b] = 0;
     }
 }
-// The heap has a new chunk. This runs inside malloc: it cannot allocate or ask other threads for help.
-void grew() {
+// The heap has a new chunk or large block. This runs inside malloc: it cannot allocate or ask other threads for help.
+std::atomic<long> largest_block{0};
+void grew(long size) {
+    // The last one before the system stops the program is the one of interest.
+    if (size >= 128 << 20 && reports()) {
+        char line[64];
+        int n = std::snprintf(line, sizeof line, "BLOCK of %ld MB\n", size >> 20);
+        (void)!::write(2, line, usize(n));
+    }
+    for (long old = largest_block; size > old && !largest_block.compare_exchange_weak(old, size);) {}
     Store& s = store();
     if (!s.heap || s.paused) return;
     if (s.adding.try_lock()) scan(), s.adding.unlock();
@@ -939,9 +947,13 @@ void remove_range(const void* p, usize bytes, bool keep) {
 
 bool active() { return store().started && !store().off; }
 
+bool reports() {
+    static const bool on = std::getenv("FTLC_MEM") != nullptr;
+    return on;
+}
 void report(const char* when) {
-    static const char* on = std::getenv("FTLC_MEM");
-    if (!on) return;
+
+    if (!reports()) return;
     Store& s = store();
     auto seconds = [](clockid_t c) {
         timespec t{};
@@ -966,7 +978,7 @@ void report(const char* when) {
     std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores, %zu cuts; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), usize(max<i64>(s.cuts, 0)), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
     for (usize k = 0; k < kinds; ++k)
         std::fprintf(stderr, " %s %zu/%zu/%zu/%zu", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20);
-    std::fputc(10, stderr);
+    std::fprintf(stderr, "; largest new block %ld MB\n", largest_block.exchange(0) >> 20);
 }
 Stats stats() {
     Store& s = store();
@@ -987,6 +999,7 @@ void trim_heap() {}
 void retire_heap() {}
 void remove_range(const void*, usize, bool) {}
 bool active() { return false; }
+bool reports() { return false; }
 void report(const char*) {}
 Stats stats() { return {}; }
 }
