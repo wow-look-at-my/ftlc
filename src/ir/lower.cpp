@@ -685,7 +685,7 @@ class Lowerer {
         if (line != dbg_line_) dbg_line_ = line, dbg_marks_.push_back({f_->next_id, line});
     }
     void finish_lines() {
-        Vec<u32>& lines = f_->lines;
+        Vec<u32>& lines = f_->lines.own();
         lines.assign(usize(max(f_->next_id, 1)), 0);
         for (usize k = 0; k < dbg_marks_.size(); ++k) {
             usize from = usize(dbg_marks_[k].first),
@@ -1682,7 +1682,7 @@ class Lowerer {
     void switch_term(Inst* v, const Vec<SwitchCase>& cases, Block* dflt) {
         Inst* t = emit(Op::Switch, Ty::None, {v});
         t->imm = i64(f_->switches.size());
-        Vec<IR::SwitchCase>& table = f_->switch_cases;
+        Vec<IR::SwitchCase>& table = f_->switch_cases.own();
         auto begin = u32(table.size());
         link(cur_, dflt);
         for (const SwitchCase& c : cases) {

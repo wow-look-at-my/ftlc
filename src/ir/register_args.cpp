@@ -391,8 +391,8 @@ void return_in_registers(Module& m) {
                 set_operands(r, w, w + n);
             }
             f.params.erase(f.params.begin());
-            if (!f.restrict_params.empty()) f.restrict_params.erase(f.restrict_params.begin());
-            if (!f.deref_params.empty()) f.deref_params.erase(f.deref_params.begin());
+            if (!f.restrict_params.empty()) f.restrict_params.own().erase(f.restrict_params.own().begin());
+            if (!f.deref_params.empty()) f.deref_params.own().erase(f.deref_params.own().begin());
             if (!f.no_capture.empty()) f.no_capture.erase(f.no_capture.begin());
             if (f.dispatch_arg > 0) --f.dispatch_arg;
             f.ret_ty = n ? wty[0] : Ty::None;

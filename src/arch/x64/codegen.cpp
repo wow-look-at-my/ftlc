@@ -8303,7 +8303,7 @@ void key_signature(KeyWords& h, const Function& f) {
     key_bytes(h, f.no_capture);
     key_u64(h, f.written_params);
     key_u64(h, key_flags(f) | u64(f.reachable) << 12);
-    key_bytes(h, f.restrict_params);
+    key_bytes(h, f.restrict_params.all());
     key_bytes(h, f.params);
     key_pieces(h, f);
     key_u64(h, u64(f.byval_plan));
@@ -8421,7 +8421,7 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
         key_u64(h, u64(t.begin) | u64(t.end) << 32), key_u64(h, u64(t.weights) | u64(t.in_range) << 32);
     h.add_u64(f.switch_cases.size());
     for (const SwitchCase& c : f.switch_cases) key_u64(h, c.lo), key_u64(h, c.hi), key_u64(h, c.succ);
-    key_bytes(h, f.switch_weights);
+    key_bytes(h, f.switch_weights.all());
     return Hasher().add(StringView(reinterpret_cast<const char*>(h.w.data()), h.w.size() * 8)).finish();
 }
 Hash128 code_key(const Function& f, const Module& m, const CodegenOptions& o, StringView salt, CodeRefs& refs,
@@ -8583,8 +8583,8 @@ static void key_callee_facts(KeyWords& h, const Function& c) {
                    | u64(c.undefined) << 4 | u64(c.tmpl_inst) << 5 | u64(c.naked_asm) << 6 | u64(c.fnptr_thunk) << 7
                    | u64(c.fnptr_unchecked) << 8 | u64(c.may_div) << 9 | u64(c.stack_vectors) << 10
                    | u64(c.calls_setjmp) << 11 | u64(c.dispatch_targets) << 16 | u64(c.sret_size) << 32);
-    key_bytes(h, c.restrict_params);
-    key_bytes(h, c.deref_params);
+    key_bytes(h, c.restrict_params.all());
+    key_bytes(h, c.deref_params.all());
     key_bytes(h, c.params);
     key_pieces(h, c);
     h.add_u64(c.fnptr_table.size());
