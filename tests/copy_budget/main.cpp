@@ -8,12 +8,12 @@ int state = 1;
 	seen.insert(__builtin_return_address(0));
 	return x + state;
 }
-int small(int x) { return here(x); }
+int small(int x) { return here(x) ^ 1; }
 #define MIDDLE                          \
 	state ^= state >> 3;                \
 	state += x * 7;                     \
 	state ^= state << 2;                \
-	return here(x ^ state);
+	return here(x ^ state) ^ 1;
 int middle(int x) { MIDDLE }
 [[gnu::always_inline]] inline int always(int x) { MIDDLE }
 
