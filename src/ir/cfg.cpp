@@ -581,6 +581,8 @@ void move_body(Function& f, Arena* into, bool recycle) {
         next = p->next;
         free_slots(p, [](auto* x) { return !x->mark; });
         if (recycle) give_page(p);
+        // The chunk goes away when all bodies have moved. Until then a cleared page packs to nothing.
+        else if (Cold::active()) std::memset(static_cast<void*>(p), 0, usize{p->slots} * BodyPage::slot_size);
     }
 #endif
 }
