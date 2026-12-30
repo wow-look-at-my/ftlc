@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "front/parser_impl.h"
+#include "support/parallel.h"
 
 namespace Ftl {
 namespace {
@@ -650,27 +651,42 @@ void Parser::finish_exceptions() {
     }
     Vec<Pair<Func*, Vec<Func*>>> graph;
     Vec<Pair<u32, Vec<TryCalls>>> tries;
-    auto collect = [&](u32 i, const ThrowFilter& filter) {
-        Vec<TryCalls> t;
-        FuncBody& b = graph[i].first->body;
-        usize changed = rewritten.size();
-        {
-            BodyView view(b);
-            collect_calls(view.get(), graph[i].second, filter, has_coro_ ? nullptr : &t);
+    // Each thread reads a body through its own view. The results are in the order of the functions.
+    auto collect_all = [&](const ThrowFilter& filter) {
+        struct Found {
+            Vec<TryCalls> tries;
+            Vec<Expr*> rewritten;
+            bool again = false;
+        };
+        constexpr usize batch = usize{1} << 16;
+        for (usize first = 0; first < graph.size(); first += batch) {
+            const usize n = min(batch, graph.size() - first);
+            Vec<Found> found(n);
+            auto one = [&](usize i, Stmt* body) {
+                ThrowFilter own = filter;
+                own.rewritten = &found[i].rewritten;
+                collect_calls(body, graph[first + i].second, own, has_coro_ ? nullptr : &found[i].tries);
+            };
+            parallel_for(iota_order(n), n * 256 * work_ns, [&](u32 i) {
+                const FuncBody& b = graph[first + i].first->body;
+                BodyView view(b);
+                one(i, view.get());
+                // The filter changes nodes, and a view does not keep them.
+                found[i].again = b.packed() && !found[i].rewritten.empty();
+            });
+            for (usize i = 0; i < n; ++i) {
+                if (found[i].again) {
+                    found[i] = {}, graph[first + i].second.clear();
+                    one(i, graph[first + i].first->body);
+                }
+                rewritten.insert(rewritten.end(), found[i].rewritten.begin(), found[i].rewritten.end());
+                if (!found[i].tries.empty()) tries.push_back({u32(first + i), std::move(found[i].tries)});
+            }
         }
-        // The filter changes nodes, and a view does not keep them.
-        if (rewritten.size() > changed && b.packed()) {
-            rewritten.resize(changed);
-            graph[i].second.clear(), t.clear();
-            collect_calls(b, graph[i].second, filter, has_coro_ ? nullptr : &t);
-        }
-        if (!t.empty()) tries.push_back({i, std::move(t)});
     };
     for (Func* f : prog_.funcs)
-        if (f->body && !f->may_throw) {
-            graph.push_back({f, {}});
-            collect(u32(graph.size() - 1), tf);
-        }
+        if (f->body && !f->may_throw) graph.push_back({f, {}});
+    collect_all(tf);
     UnorderedMap<Func*, Vec<u32>> callers;
     auto add_callers = [&](u32 i) {
         for (Func* c : graph[i].second)
@@ -696,11 +712,9 @@ void Parser::finish_exceptions() {
             prog_.has_handlers = true;
             callers.clear();
             tries.clear();
-            for (u32 i = 0; i < graph.size(); ++i) {
-                graph[i].second.clear();
-                collect(i, ThrowFilter{});
-                add_callers(i);
-            }
+            for (auto& [f, calls] : graph) calls.clear();
+            collect_all(ThrowFilter{});
+            for (u32 i = 0; i < graph.size(); ++i) add_callers(i);
         }
     }
     auto spread = [&](bool Func::*flag, auto seed, auto stop) {
