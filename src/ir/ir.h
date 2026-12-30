@@ -236,7 +236,7 @@ class InstList {
     InstList() = default;
     InstList(const InstList& o) { assign(o.begin(), o.end()); }
     InstList(InstList&& o) noexcept { swap(o); }
-    InstList(const Vec<Inst*>& v) { assign(v.data(), v.data() + v.size()); }
+    explicit InstList(const Vec<Inst*>& v) { assign(v.data(), v.data() + v.size()); }
     InstList& operator=(InstList o) noexcept { return swap(o), *this; }
     ~InstList() { free_own(); }
     explicit operator Vec<Inst*>() const { return Vec<Inst*>(begin(), end()); }
@@ -418,7 +418,7 @@ struct alignas(64) Block {
         edited();
     }
     void set_insts(Vec<Inst*> v) {
-        insts = std::move(v);
+        insts.assign(v.data(), v.data() + v.size());
         edited();
     }
     template <class Edit>

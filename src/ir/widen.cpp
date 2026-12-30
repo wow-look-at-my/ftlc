@@ -114,8 +114,7 @@ class Widener {
             place(v, t);
             truncs.push_back({v, t});
         }
-        InstList out;
-        Vec<Inst*> after_phis;
+        InstList out, after_phis;
         auto anchor = [&](const Inst* i) { return usize(i->id) < after_.size() && !after_[i->id].empty(); };
         for (Block* b : f_.blocks) {
             if (b != f_.blocks[0] && none_of(b->insts, anchor)) continue;

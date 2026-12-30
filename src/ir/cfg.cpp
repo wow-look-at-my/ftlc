@@ -601,7 +601,7 @@ void move_body(Function& f, Arena* into, bool recycle) {
         b->idom = mv.at(b->idom);
         patch_insts();
     }
-    if (Cold::active()) move_lists(f, *into);
+    if (Cold::active()) move_lists(f, into ? *into : thread_pages().bodies);
     for (BodyPage *p = old.first, *next; p; p = next) {
         next = p->next;
         free_slots(p, [](auto* x) { return !x->mark; });

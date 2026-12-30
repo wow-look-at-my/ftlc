@@ -2816,38 +2816,57 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         }
         collect(f, k), plan_guards(k);
     });
-    UnorderedSet<const Function*> changed_here;
-    UnorderedMap<const Function*, usize> last_read;
-    for (usize k = 0; k < guard_calls.size(); ++k)
-        if (guarded(k))
-            for (Inst* c : guard_calls[k]) last_read[c->callee] = k;
-    Vec<Function*> later;
-    Vec<u8> no_plan(n + 1, 0);
+    // A guard copies the start of its callee, so the order of a function and its callees counts. Functions with no such
+    // tie are in one level, and the threads take a level in the order of its bodies.
+    constexpr u32 idle = ~u32{0};
+    Vec<u8> changed_here(m.funcs.size(), 0);
+    Vec<u32> guard_level(guard_calls.size(), idle), read_level(guard_calls.size(), 0), last_read(guard_calls.size(), 0);
+    Vec<Vec<u32>> guard_levels;
     for (usize k = 0; k < guard_calls.size(); ++k) {
-        Function* f = m.funcs[k];
         if (!guarded(k)) continue;
-        if (!may_guard[k] && none_of(guard_calls[k], [&](const Inst* c) {
-                return changed_here.contains(c->callee);
-            }))
-            continue;
-        Inliner guard_inl(*f);
-        bool did = false;
-        for (Inst* c : guard_calls[k]) {
-            u8& failed = no_plan[id(c->callee)];
-            if (failed && c->callee != f) continue;
-            failed = !guard_inl.guard_inline(c, guard_clone);
-            did |= !failed;
-        }
-        if (did) {
-            guard_inl.finish();
-            changed_here.insert(f);
-            no_plan[id(f)] = 0;
-            auto it = last_read.find(f);
-            if (it != last_read.end() && it->second > k) cleanup_function(m, *f);
-            else later.push_back(f);
-            any = true;
-        }
+        bool may = may_guard[k];
+        for (const Inst* c : guard_calls[k])
+            if (u32 p = calls.position(c->callee); p != idle) last_read[p] = u32(k), may |= p < k && guard_level[p] != idle;
+        if (!may) continue;
+        u32 level = read_level[k];
+        for (const Function* g : callees[k])
+            if (u32 p = calls.position(g); p < k && guard_level[p] != idle) level = max(level, guard_level[p] + 1);
+        guard_level[k] = level;
+        for (const Function* g : callees[k])
+            if (u32 p = calls.position(g); p != idle && p > k) read_level[p] = max(read_level[p], level + 1);
+        if (guard_levels.size() <= level) guard_levels.resize(level + 1);
+        guard_levels[level].push_back(u32(k));
     }
+    Vec<std::atomic<u8>> no_plan(n + 1);
+    for (const Vec<u32>& now : guard_levels) {
+        Vec<Function*> funcs;
+        for (u32 k : now) funcs.push_back(m.funcs[k]);
+        for_each_function(m, funcs, [&](Function& f, usize at) {
+            const u32 k = now[at];
+            if (!may_guard[k] && none_of(guard_calls[k], [&](const Inst* c) {
+                    u32 p = calls.position(c->callee);
+                    return p != idle && changed_here[p];
+                }))
+                return;
+            Inliner guard_inl(f);
+            bool did = false;
+            for (Inst* c : guard_calls[k]) {
+                std::atomic<u8>& failed = no_plan[id(c->callee)];
+                if (failed.load(std::memory_order_relaxed) && c->callee != &f) continue;
+                const bool made = guard_inl.guard_inline(c, guard_clone);
+                failed.store(!made, std::memory_order_relaxed);
+                did |= made;
+            }
+            if (!did) return;
+            guard_inl.finish();
+            changed_here[k] = 1;
+            no_plan[id(&f)].store(0, std::memory_order_relaxed);
+            if (last_read[k] > k) cleanup_function(m, f);
+        });
+    }
+    Vec<Function*> later;
+    for (usize k = 0; k < guard_calls.size(); ++k)
+        if (changed_here[k] && (any = true, last_read[k] <= k)) later.push_back(m.funcs[k]);
     for_each_function(m, later, [&](Function& f) { cleanup_function(m, f); });
     auto rescan = [&](usize k) {
         callees[k].clear();
@@ -2857,7 +2876,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (by_section) m.funcs[k]->global_uses = scan_global_uses(*m.funcs[k], m.globals.size());
     };
     for (usize k = 0; k < m.funcs.size(); ++k)
-        if (changed_here.contains(m.funcs[k])) rescan(k);
+        if (changed_here[k]) rescan(k);
     if (!vector_only) {
         auto deferred = [&](const Inst* c) {
             const Function* g = c->op == Op::Call ? c->callee : nullptr;
