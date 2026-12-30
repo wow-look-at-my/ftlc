@@ -1,0 +1,22 @@
+circle 7.0686 1
+shape 7.0000 0
+1234 1
+49 2.25 0.667    right 0xff 0003.142 +42 true
+******mid******|12    |1.234568e+05|c
+int 1;dbl 2.5000;str s;2
+819 0:fig 1:pear 2:kiwi 3:apple 4:banana f10p11k12a13b14
+even=10,324 odd=10,361 570
+75 55 9
+live after scope 0
+123|bad '12x'|bad ''|-45|
+~Thrower 0
+~Thrower 1
+~Thrower 2
+~Thrower 3
+caught bottom St12out_of_range
+at threw
+5 bad_any_cast
+6765 z 20 00000000000000000000 0xbeef 0x4d....true
+4 7 19 two 77 12 6
+20814 0 182 2026-12-27
+14575528814630447928 29 15404404404411373896 1024
