@@ -924,6 +924,46 @@ static bool one_value_case(const Function& f, const Inst* t, const Block* x, boo
     return only && only->lo == only->hi && !(nonzero && only->lo == 0);
 }
 
+// What one_value_case says about a block with one predecessor, without a walk over all cases for each call. A table of cases
+// does not change while the inliner is in a function. An edge can, so each answer looks at its edge again.
+class CaseCache {
+   public:
+    bool one_value(const Function& f, const Inst* t, const Block* x) {
+        const SwitchTable& table = f.switches[t->imm];
+        constexpr u32 few = 32;
+        if (table.end - table.begin <= few) return one_value_case(f, t, x, true);
+        Table& known = tables_[table.begin];
+        const auto& succs = t->block->succs;
+        if (known.only.empty()) {
+            known.only.resize(succs.size());
+            for (auto [c, end] = switch_cases(f, t); c != end; ++c) {
+                Only& o = known.only[c->succ];
+                o = {c->lo == c->hi && c->lo != 0, ++o.cases};
+            }
+        }
+        if (known.edge.empty())
+            for (usize e = 0; e < succs.size(); ++e) known.edge[succs[e]] = u32(e);
+        u32& k = known.edge[x];
+        if (k >= succs.size() || succs[k] != x) k = u32(find(succs, x) - succs.begin());
+        const bool one = k < known.only.size() && known.only[k].cases == 1 && known.only[k].value;
+#ifdef FTL_CHECKED
+        if (one != one_value_case(f, t, x, true)) fatal("internal: {}: the case cache is wrong", f.name);
+#endif
+        return one;
+    }
+
+   private:
+    struct Only {
+        bool value = false;
+        u32 cases = 0;
+    };
+    struct Table {
+        Vec<Only> only;
+        UnorderedMap<const Block*, u32> edge;
+    };
+    UnorderedMap<u32, Table> tables_;
+};
+
 static bool decided_entry(const Inst* call, const Inliner& inl) {
     const Block* b = call->block;
     if (b->preds.size() != 1) return false;
@@ -936,13 +976,13 @@ static bool decided_entry(const Inst* call, const Inliner& inl) {
 }
 
 static bool is_cold_call(
-    const Inst* call, const Inliner& inl, bool in_loop, bool& by_opcode, bool& case_arm) {
+    const Inst* call, const Inliner& inl, CaseCache& cases, bool in_loop, bool& by_opcode, bool& case_arm) {
     const Block* b = call->block;
     if (b->preds.size() != 1) return false;
     const Block* p = b->preds[0];
     const Inst* t = p->terminator();
     if (t && t->op == Op::Switch) {
-        return case_arm = one_value_case(inl.f(), t, b, true);
+        return case_arm = cases.one_value(inl.f(), t, b);
     }
     if (!t || t->op != Op::CondBr || p->succs[0] == p->succs[1]) return false;
     const Block* other = p->succs[0] == b ? p->succs[1] : p->succs[0];
@@ -2130,11 +2170,12 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 return !g->tmpl_inst && (g->in_class || g->declared_inline) && !g->is_runtime
                     && size_of[id(g)] <= inline_limit;
             };
+            CaseCache cases;
             auto cold = [&](Inst* c) {
                 return (cold_caller && !in_loop.contains(c)) || noreturn_blocks.contains(c->block) || cold_clones.contains(c)
                     || [&] {
                            bool guessed = false, arm = false;
-                           return is_cold_call(c, inl, in_loop.contains(c), guessed, arm)
+                           return is_cold_call(c, inl, cases, in_loop.contains(c), guessed, arm)
                                && !(guessed && guess_ignored(c)) && !(arm && arm_ignored(c));
                        }();
             };
