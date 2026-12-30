@@ -4,6 +4,7 @@
 # `expect` holds the output of every program, and then its exit code.
 # `flags` is optional: it holds more compile flags. `<unit>.flags` holds the flags of one unit.
 # `env` is optional: it holds variables for the link.
+# A case with an `errors` file has no program: a line names a unit that must not compile, and the text its error must hold.
 set -u
 [ $# -ge 1 ] || { echo "usage: $0 <ftlc> [case]..." >&2; exit 2; }
 ftlc=$(realpath -e "$1") || exit 2
@@ -16,6 +17,13 @@ bad=0 links=0
 fail() { echo "FAIL $1"; head -5 "$work/log"; bad=$((bad + 1)); }
 for t in "$@"; do
 	t=${t%/}
+	if [ -s "$t/errors" ]; then
+		while read -r u text; do
+			"$ftlc" -std=c++20 -w -c "$t/$u" -o "$work/none.o" > "$work/log" 2>&1 && fail "$t: $u compiles"
+			grep -qF -- "$text" "$work/log" || fail "$t: $u has another error"
+		done < "$t/errors"
+		continue
+	fi
 	[ -s "$t/orders" ] && [ -f "$t/expect" ] || { echo "FAIL $t: no orders or no expect file"; bad=$((bad + 1)); continue; }
 	out=$work/$t
 	mkdir "$out"

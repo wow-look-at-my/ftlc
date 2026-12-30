@@ -3906,6 +3906,11 @@ Expr* Parser::swap_expand(Vec<Expr*>& a, bool own_only, bool std_named, SrcLoc l
             }
         }
     }
+    if (cxx() && !in_runtime())
+        for (const Expr* e : {x, y})
+            if (comma_last(e)->bit_width)
+                fatal(e->loc, "cannot bind non-const lvalue reference of type '{}&' to a bit-field of type '{}'",
+                      Types::display(e->ty), Types::display(e->ty));
     if (own_only) fatal(loc, "no swap function of the arguments' namespaces takes these types");
     if (Type* et = unref(ty)->elem(); cxx() && a.size() == 2) {
         bool user = et->is_struct() && et->sd && et->sd->user_class;

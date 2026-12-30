@@ -137,18 +137,22 @@ static bool only_addressed(const Function& f, usize k) {
     return true;
 }
 
-void pass_in_registers(Module& m) {
-    using Pieces = SmallVec<Function::RetPiece, 2>;
-    struct Plan {
-        Vec<Pieces> pieces;
-        Vec<u8> align;
-    };
-    Vec<Plan> plans(m.funcs.size());
-    bool any = false;
+RegisterPlan::RegisterPlan(Module& m, bool with_args) : args(with_args ? m.funcs.size() : 0) {
+    for (Function* f : m.funcs) {
+        if (!target_has_two_word_return || (f->attrs & (FnAttr::Pure | FnAttr::Const))) f->reg_ret = false;
+        any |= f->reg_ret;
+    }
+    if (!with_args) return;
+    Vec<Function*> funcs;
+    Vec<u32> at;
     for (usize fi = 0; fi < m.funcs.size(); ++fi) {
-        Function& f = *m.funcs[fi];
+        const Function& f = *m.funcs[fi];
         if (f.arg_pieces.empty() || f.blocks.empty() || f.dispatch_arg >= 0) continue;
-        Plan& pl = plans[fi];
+        funcs.push_back(m.funcs[fi]), at.push_back(u32(fi));
+    }
+    for_each_function(m, funcs, [&](Function& f, usize k) {
+        const usize fi = at[k];
+        Args& pl = args[fi];
         pl.pieces.resize(f.params.size());
         pl.align.resize(f.params.size(), 8);
         for (const Function::ArgPiece& a : f.arg_pieces)
@@ -175,245 +179,257 @@ void pass_in_registers(Module& m) {
             if (k == 0) break;
             pl.pieces[k - 1].clear();
         }
-        if (std::ranges::all_of(pl.pieces, [](const Pieces& ps) { return ps.empty(); })) continue;
-        f.byval_plan = i32(fi);
-        any = true;
-    }
-    if (!any) return;
-    for_each_function(m, m.funcs, [&](Function& f) {
-        if (f.byval_plan >= 0) {
-            const Plan& pl = plans[f.byval_plan];
-            usize np = f.params.size();
-            Vec<i64> start(np, 0);
-            Vec<Ty> params;
-            Vec<u8> restrict_params, no_capture;
-            Vec<u32> deref_params;
-            for (usize k = 0; k < np; ++k) {
-                start[k] = i64(params.size());
-                Ty wt[4];
-                bool pr[4];
-                int n = pl.pieces[k].empty() ? 0 : reg_words(pl.pieces[k], wt, pr);
-                auto push = [&](Ty t, bool keep) {
-                    params.push_back(t);
-                    if (k < f.restrict_params.size()) restrict_params.push_back(keep ? f.restrict_params[k] : u8{0});
-                    if (k < f.no_capture.size()) no_capture.push_back(keep ? f.no_capture[k] : u8{0});
-                    if (k < f.deref_params.size()) deref_params.push_back(keep ? f.deref_params[k] : 0u);
-                };
-                if (!n) push(f.params[k], true);
-                for (int j = 0; j < n; ++j) push(wt[j], false);
-            }
-            Block* entry = f.blocks[0];
-            Vec<Inst*> slot(np, nullptr);
-            for (usize k = 0; k < np; ++k) {
-                if (pl.pieces[k].empty()) continue;
-                Inst* s = f.new_inst(Op::Alloca, ptr_ty);
-                s->imm = 32;
-                s->set_align(min<u32>(pl.align[k], 16));
-                s->block = entry;
-                slot[k] = s;
-            }
-            for (Inst* i : insts_of(f)) {
-                if (usize k = usize(i->imm); i->op == Op::Arg && k < np)
-                    slot[k] ? kill(i) : set_imm(i, start[k]);
-                for (Inst* const& o : i->ops)
-                    if (o->op == Op::Arg && o->dead)
-                        set_operand(i, usize(&o - i->ops.data()), slot[o->imm]);
-            }
-            entry->erase_if([](const Inst* i) { return i->op == Op::Arg && i->dead; });
-            usize at = entry->count_leading(Op::Arg);
-            struct Words {
-                usize k;
-                Inst* w[4];
-                Ty wt[4];
-                bool pr[4];
-            };
-            Vec<Words> words_of;
-            for (usize k = 0; k < np; ++k) {
-                if (!slot[k]) continue;
-                Words& ws = words_of.emplace_back(Words{.k = k});
-                int n = reg_words(pl.pieces[k], ws.wt, ws.pr);
-                for (int j = 0; j < n; ++j) {
-                    ws.w[j] = IRBuilder(f).at(entry, at).make(Op::Arg, ws.wt[j]);
-                    set_imm(ws.w[j], start[k] + j);
-                }
-            }
-            for (Words& ws : words_of) {
-                entry->insert_at(at++, slot[ws.k]);
-                unpack_words(IRBuilder(f).at(entry, at), pl.pieces[ws.k], ws.w, ws.wt, ws.pr, slot[ws.k]);
-            }
-            f.params = std::move(params);
-            if (!f.restrict_params.empty()) f.restrict_params = std::move(restrict_params);
-            if (!f.deref_params.empty()) f.deref_params = std::move(deref_params);
-            if (!f.no_capture.empty()) f.no_capture = std::move(no_capture);
-        }
-        Vec<u32> uses;
-        auto private_temp = [&](const Inst* t, const Inst* c) {
-            return t->op == Op::Alloca && uses[t->id] == 2 && contains(c->ops, t);
-        };
-        auto copied_from = [&](Block* b, usize k, Inst* c, Inst* t, const Pieces& ps) -> Inst* {
-            if (!private_temp(t, c)) return nullptr;
-            for (usize q = k; q-- > 0;) {
-                Inst* i = b->insts[q];
-                if (i->op == Op::MemCopy && i->ops[0] == t) {
-                    for (const Function::RetPiece& p : ps)
-                        if (p.offset + ty_size(p.mem) > u64(i->imm)) return nullptr;
-                    return i;
-                }
-                if (i->op == Op::MemCopy ? !private_temp(i->ops[0], c) : has_side_effects(i->op)) return nullptr;
-            }
-            return nullptr;
-        };
-        auto stored_values = [&](Block* b, usize k, Inst* c, Inst* t, const Pieces& ps, Inst** vals) {
-            if (t->op != Op::Alloca || std::ranges::count(c->ops, t) != 1) return false;
-            u32 need = uses[t->id] - 1, seen = 0;
-            SmallVec<Inst*, 4> stores, adds;
-            for (usize pi = 0; pi < ps.size(); ++pi) vals[pi] = nullptr;
-            for (usize q = k; q-- > 0 && seen < need;) {
-                Inst* i = b->insts[q];
-                if (i->op == Op::Add && i->ops[0] == t) {
-                    if (!contains(adds, i)) return false;
-                    ++seen;
-                    continue;
-                }
-                if (i->op != Op::Store) continue;
-                Inst* a = i->ops[0];
-                u64 off = 0;
-                if (a != t) {
-                    if (a->op != Op::Add || a->ops[0] != t || !a->ops[1]->is_const()
-                        || uses[a->id] != 1)
-                        continue;
-                    off = u64(a->ops[1]->imm);
-                }
-                if (i->ops[1] == t || i->lifetime) return false;
-                if (a == t) ++seen;
-                else adds.push_back(a);
-                stores.push_back(i);
-                u64 end = off + ty_size(i->mem);
-                for (usize pi = 0; pi < ps.size(); ++pi) {
-                    const Function::RetPiece& p = ps[pi];
-                    if (p.offset + ty_size(p.mem) <= off || end <= p.offset) continue;
-                    if (p.offset != off || p.mem != i->mem) return false;
-                    if (!vals[pi]) vals[pi] = i->ops[1];
-                }
-            }
-            if (seen != need) return false;
-            for (usize pi = 0; pi < ps.size(); ++pi) {
-                Inst* v = vals[pi];
-                Ty mem = ps[pi].mem;
-                Ty want = mem == Ty::I64 || mem == Ty::V128                   ? mem
-                          : mem == Ty::F64 || mem == Ty::F32                    ? Ty::F64
-                          : mem == Ty::I32 || mem == Ty::I8 || mem == Ty::I16 ? Ty::I32
-                                                                              : Ty::None;
-                if (!v || want == Ty::None || v->ty != want) return false;
-            }
-            for (Inst* i : stores) kill(i);
-            for (Inst* i : adds) kill(i);
-            return true;
-        };
-        for (Block* b : f.blocks) {
-            bool erase = false;
-            for (usize k = 0; k < b->insts.size(); ++k) {
-                Inst* c = b->insts[k];
-                if (c->op != Op::Call || !c->callee || c->callee->byval_plan < 0) continue;
-                const Plan& pl = plans[c->callee->byval_plan];
-                if (c->ops.size() != pl.pieces.size()) fatal("internal: pass_in_registers: call arity");
-                if (uses.empty()) {
-                    uses.resize(usize(f.next_id), 0);
-                    for (Inst* i : insts_of(f))
-                        for (Inst* o : i->ops)
-                            if (o->op == Op::Alloca || o->op == Op::Add) ++uses[o->id];
-                }
-                OpList ops;
-                usize at = k;
-                for (usize j = 0; j < c->ops.size(); ++j) {
-                    if (pl.pieces[j].empty()) {
-                        ops.push_back(c->ops[j]);
-                        continue;
-                    }
-                    Ty wt[4];
-                    bool pr[4];
-                    int n = reg_words(pl.pieces[j], wt, pr);
-                    Inst* w[4];
-                    Inst* from = c->ops[j];
-                    Inst* vals[16];
-                    bool stored = false;
-                    if (Inst* mc = copied_from(b, k, c, from, pl.pieces[j])) {
-                        from = mc->ops[1];
-                        kill(mc), erase = true;
-                    } else if (pl.pieces[j].size() <= 16 && stored_values(b, k, c, from, pl.pieces[j], vals)) {
-                        stored = erase = true;
-                    }
-                    pack_words(IRBuilder(f).at(b, at), pl.pieces[j], w, wt, pr, from, stored ? vals : nullptr);
-                    for (int q = 0; q < n; ++q) ops.push_back(w[q]);
-                }
-                edit_ops(c, [&](OpList& o) { o = std::move(ops); });
-                k = at;
-            }
-            if (erase)
-                b->erase_if([](const Inst* i) {
-                    return i->dead && (i->op == Op::MemCopy || i->op == Op::Store || i->op == Op::Add);
-                });
-        }
+        if (!std::ranges::all_of(pl.pieces, [](const Pieces& ps) { return ps.empty(); })) f.byval_plan = i32(fi);
     });
+    for (const Function* f : funcs) any |= f->byval_plan >= 0;
+}
+
+usize RegisterPlan::params_after(const Function& f) const {
+    usize count = f.params.size();
+    if (f.byval_plan >= 0)
+        for (const Pieces& ps : args[f.byval_plan].pieces) {
+            Ty wt[4];
+            bool pr[4];
+            if (!ps.empty())
+                if (int n = reg_words(ps, wt, pr)) count += usize(n) - 1;
+        }
+    return count - (f.reg_ret && !f.blocks.empty() ? 1 : 0);
+}
+
+void RegisterPlan::finish(Module& m) {
     for (Function* f : m.funcs) f->byval_plan = -1;
 }
 
-void return_in_registers(Module& m) {
-    bool any = false;
-    for (Function* f : m.funcs) {
-        if (f->attrs & (FnAttr::Pure | FnAttr::Const)) f->reg_ret = false;
-        any |= f->reg_ret;
-    }
+void RegisterPlan::rewrite(Function& f) const {
     if (!any) return;
-    for_each_function(m, m.funcs, [&](Function& f) {
-        Ty wty[4];
-        bool pair[4];
-        if (f.reg_ret && !f.blocks.empty()) {
-            int n = reg_words(f.ret_pieces, wty, pair);
-            Block* entry = f.blocks[0];
-            Inst* slot = f.new_inst(Op::Alloca, ptr_ty);
-            slot->imm = 16;
-            slot->set_align(max<u32>(f.ret_align, 8));
-            usize first = entry->count_leading(Op::Arg);
-            entry->insert_at(first, slot);
-            for (Inst* i : insts_of(f)) {
-                if (i->op == Op::Arg) i->imm == 0 ? kill(i) : set_imm(i, i->imm - 1);
-                for (Inst* const& o : i->ops)
-                    if (o->op == Op::Arg && o->dead) set_operand(i, usize(&o - i->ops.data()), slot);
-            }
-            for (Block* b : f.blocks) {
-                b->erase_if([](const Inst* i) { return i->op == Op::Arg && i->dead; });
-                Inst* r = b->terminator();
-                if (!r || r->op != Op::Ret) continue;
-                usize at = b->insts.size() - 1;
-                Inst* w[4];
-                pack_words(IRBuilder(f).at(b, at), f.ret_pieces, w, wty, pair, slot, nullptr);
-                set_operands(r, w, w + n);
-            }
-            f.params.erase(f.params.begin());
-            if (!f.restrict_params.empty()) f.restrict_params.own().erase(f.restrict_params.own().begin());
-            if (!f.deref_params.empty()) f.deref_params.own().erase(f.deref_params.own().begin());
-            if (!f.no_capture.empty()) f.no_capture.erase(f.no_capture.begin());
-            if (f.dispatch_arg > 0) --f.dispatch_arg;
-            f.ret_ty = n ? wty[0] : Ty::None;
-            f.sret_size = 0;
+    if (!args.empty()) rewrite_args(f);
+    rewrite_results(f);
+}
+
+void RegisterPlan::rewrite_args(Function& f) const {
+    if (f.byval_plan >= 0) {
+        const Args& pl = args[f.byval_plan];
+        usize np = f.params.size();
+        Vec<i64> start(np, 0);
+        Vec<Ty> params;
+        Vec<u8> restrict_params, no_capture;
+        Vec<u32> deref_params;
+        for (usize k = 0; k < np; ++k) {
+            start[k] = i64(params.size());
+            Ty wt[4];
+            bool pr[4];
+            int n = pl.pieces[k].empty() ? 0 : reg_words(pl.pieces[k], wt, pr);
+            auto push = [&](Ty t, bool keep) {
+                params.push_back(t);
+                if (k < f.restrict_params.size()) restrict_params.push_back(keep ? f.restrict_params[k] : u8{0});
+                if (k < f.no_capture.size()) no_capture.push_back(keep ? f.no_capture[k] : u8{0});
+                if (k < f.deref_params.size()) deref_params.push_back(keep ? f.deref_params[k] : 0u);
+            };
+            if (!n) push(f.params[k], true);
+            for (int j = 0; j < n; ++j) push(wt[j], false);
         }
-        for (Block* b : f.blocks)
-            for (usize k = 0; k < b->insts.size(); ++k) {
-                Inst* c = b->insts[k];
-                if (c->op != Op::Call || !c->callee || !c->callee->reg_ret || c->ops.empty()) continue;
-                const Function& g = *c->callee;
-                int n = reg_words(g.ret_pieces, wty, pair);
-                Inst* p = c->ops[0];
-                erase_operand(c, 0);
-                set_ty(c, n ? wty[0] : Ty::None);
-                usize at = k + 1;
-                Inst* w[2] = {c, n == 2 ? IRBuilder(f).at(b, at).make(Op::CallHi, wty[1], {c}) : nullptr};
-                f.has_call_hi |= n == 2;
-                unpack_words(IRBuilder(f).at(b, at), g.ret_pieces, w, wty, pair, p);
-                k = at - 1;
+        Block* entry = f.blocks[0];
+        Vec<Inst*> slot(np, nullptr);
+        for (usize k = 0; k < np; ++k) {
+            if (pl.pieces[k].empty()) continue;
+            Inst* s = f.new_inst(Op::Alloca, ptr_ty);
+            s->imm = 32;
+            s->set_align(min<u32>(pl.align[k], 16));
+            s->block = entry;
+            slot[k] = s;
+        }
+        for (Inst* i : insts_of(f)) {
+            if (usize k = usize(i->imm); i->op == Op::Arg && k < np)
+                slot[k] ? kill(i) : set_imm(i, start[k]);
+            for (Inst* const& o : i->ops)
+                if (o->op == Op::Arg && o->dead)
+                    set_operand(i, usize(&o - i->ops.data()), slot[o->imm]);
+        }
+        entry->erase_if([](const Inst* i) { return i->op == Op::Arg && i->dead; });
+        usize at = entry->count_leading(Op::Arg);
+        struct Words {
+            usize k;
+            Inst* w[4];
+            Ty wt[4];
+            bool pr[4];
+        };
+        Vec<Words> words_of;
+        for (usize k = 0; k < np; ++k) {
+            if (!slot[k]) continue;
+            Words& ws = words_of.emplace_back(Words{.k = k});
+            int n = reg_words(pl.pieces[k], ws.wt, ws.pr);
+            for (int j = 0; j < n; ++j) {
+                ws.w[j] = IRBuilder(f).at(entry, at).make(Op::Arg, ws.wt[j]);
+                set_imm(ws.w[j], start[k] + j);
             }
-    });
+        }
+        for (Words& ws : words_of) {
+            entry->insert_at(at++, slot[ws.k]);
+            unpack_words(IRBuilder(f).at(entry, at), pl.pieces[ws.k], ws.w, ws.wt, ws.pr, slot[ws.k]);
+        }
+        f.params = std::move(params);
+        if (!f.restrict_params.empty()) f.restrict_params = std::move(restrict_params);
+        if (!f.deref_params.empty()) f.deref_params = std::move(deref_params);
+        if (!f.no_capture.empty()) f.no_capture = std::move(no_capture);
+    }
+    Vec<u32> uses;
+    auto private_temp = [&](const Inst* t, const Inst* c) {
+        return t->op == Op::Alloca && uses[t->id] == 2 && contains(c->ops, t);
+    };
+    auto copied_from = [&](Block* b, usize k, Inst* c, Inst* t, const Pieces& ps) -> Inst* {
+        if (!private_temp(t, c)) return nullptr;
+        for (usize q = k; q-- > 0;) {
+            Inst* i = b->insts[q];
+            if (i->op == Op::MemCopy && i->ops[0] == t) {
+                for (const Function::RetPiece& p : ps)
+                    if (p.offset + ty_size(p.mem) > u64(i->imm)) return nullptr;
+                return i;
+            }
+            if (i->op == Op::MemCopy ? !private_temp(i->ops[0], c) : has_side_effects(i->op)) return nullptr;
+        }
+        return nullptr;
+    };
+    auto stored_values = [&](Block* b, usize k, Inst* c, Inst* t, const Pieces& ps, Inst** vals) {
+        if (t->op != Op::Alloca || std::ranges::count(c->ops, t) != 1) return false;
+        u32 need = uses[t->id] - 1, seen = 0;
+        SmallVec<Inst*, 4> stores, adds;
+        for (usize pi = 0; pi < ps.size(); ++pi) vals[pi] = nullptr;
+        for (usize q = k; q-- > 0 && seen < need;) {
+            Inst* i = b->insts[q];
+            if (i->op == Op::Add && i->ops[0] == t) {
+                if (!contains(adds, i)) return false;
+                ++seen;
+                continue;
+            }
+            if (i->op != Op::Store) continue;
+            Inst* a = i->ops[0];
+            u64 off = 0;
+            if (a != t) {
+                if (a->op != Op::Add || a->ops[0] != t || !a->ops[1]->is_const()
+                    || uses[a->id] != 1)
+                    continue;
+                off = u64(a->ops[1]->imm);
+            }
+            if (i->ops[1] == t || i->lifetime) return false;
+            if (a == t) ++seen;
+            else adds.push_back(a);
+            stores.push_back(i);
+            u64 end = off + ty_size(i->mem);
+            for (usize pi = 0; pi < ps.size(); ++pi) {
+                const Function::RetPiece& p = ps[pi];
+                if (p.offset + ty_size(p.mem) <= off || end <= p.offset) continue;
+                if (p.offset != off || p.mem != i->mem) return false;
+                if (!vals[pi]) vals[pi] = i->ops[1];
+            }
+        }
+        if (seen != need) return false;
+        for (usize pi = 0; pi < ps.size(); ++pi) {
+            Inst* v = vals[pi];
+            Ty mem = ps[pi].mem;
+            Ty want = mem == Ty::I64 || mem == Ty::V128                   ? mem
+                      : mem == Ty::F64 || mem == Ty::F32                    ? Ty::F64
+                      : mem == Ty::I32 || mem == Ty::I8 || mem == Ty::I16 ? Ty::I32
+                                                                          : Ty::None;
+            if (!v || want == Ty::None || v->ty != want) return false;
+        }
+        for (Inst* i : stores) kill(i);
+        for (Inst* i : adds) kill(i);
+        return true;
+    };
+    for (Block* b : f.blocks) {
+        bool erase = false;
+        for (usize k = 0; k < b->insts.size(); ++k) {
+            Inst* c = b->insts[k];
+            if (c->op != Op::Call || !c->callee || c->callee->byval_plan < 0) continue;
+            const Args& pl = args[c->callee->byval_plan];
+            if (c->ops.size() != pl.pieces.size()) fatal("internal: pass_in_registers: call arity");
+            if (uses.empty()) {
+                uses.resize(usize(f.next_id), 0);
+                for (Inst* i : insts_of(f))
+                    for (Inst* o : i->ops)
+                        if (o->op == Op::Alloca || o->op == Op::Add) ++uses[o->id];
+            }
+            OpList ops;
+            usize at = k;
+            for (usize j = 0; j < c->ops.size(); ++j) {
+                if (pl.pieces[j].empty()) {
+                    ops.push_back(c->ops[j]);
+                    continue;
+                }
+                Ty wt[4];
+                bool pr[4];
+                int n = reg_words(pl.pieces[j], wt, pr);
+                Inst* w[4];
+                Inst* from = c->ops[j];
+                Inst* vals[16];
+                bool stored = false;
+                if (Inst* mc = copied_from(b, k, c, from, pl.pieces[j])) {
+                    from = mc->ops[1];
+                    kill(mc), erase = true;
+                } else if (pl.pieces[j].size() <= 16 && stored_values(b, k, c, from, pl.pieces[j], vals)) {
+                    stored = erase = true;
+                }
+                pack_words(IRBuilder(f).at(b, at), pl.pieces[j], w, wt, pr, from, stored ? vals : nullptr);
+                for (int q = 0; q < n; ++q) ops.push_back(w[q]);
+            }
+            edit_ops(c, [&](OpList& o) { o = std::move(ops); });
+            k = at;
+        }
+        if (erase)
+            b->erase_if([](const Inst* i) {
+                return i->dead && (i->op == Op::MemCopy || i->op == Op::Store || i->op == Op::Add);
+            });
+    }
+}
+
+void RegisterPlan::rewrite_results(Function& f) const {
+    Ty wty[4];
+    bool pair[4];
+    if (f.reg_ret && !f.blocks.empty()) {
+        int n = reg_words(f.ret_pieces, wty, pair);
+        Block* entry = f.blocks[0];
+        Inst* slot = f.new_inst(Op::Alloca, ptr_ty);
+        slot->imm = 16;
+        slot->set_align(max<u32>(f.ret_align, 8));
+        usize first = entry->count_leading(Op::Arg);
+        entry->insert_at(first, slot);
+        for (Inst* i : insts_of(f)) {
+            if (i->op == Op::Arg) i->imm == 0 ? kill(i) : set_imm(i, i->imm - 1);
+            for (Inst* const& o : i->ops)
+                if (o->op == Op::Arg && o->dead) set_operand(i, usize(&o - i->ops.data()), slot);
+        }
+        for (Block* b : f.blocks) {
+            b->erase_if([](const Inst* i) { return i->op == Op::Arg && i->dead; });
+            Inst* r = b->terminator();
+            if (!r || r->op != Op::Ret) continue;
+            usize at = b->insts.size() - 1;
+            Inst* w[4];
+            pack_words(IRBuilder(f).at(b, at), f.ret_pieces, w, wty, pair, slot, nullptr);
+            set_operands(r, w, w + n);
+        }
+        f.params.erase(f.params.begin());
+        if (!f.restrict_params.empty()) f.restrict_params.own().erase(f.restrict_params.own().begin());
+        if (!f.deref_params.empty()) f.deref_params.own().erase(f.deref_params.own().begin());
+        if (!f.no_capture.empty()) f.no_capture.erase(f.no_capture.begin());
+        if (f.dispatch_arg > 0) --f.dispatch_arg;
+        f.ret_ty = n ? wty[0] : Ty::None;
+        f.sret_size = 0;
+    }
+    for (Block* b : f.blocks)
+        for (usize k = 0; k < b->insts.size(); ++k) {
+            Inst* c = b->insts[k];
+            if (c->op != Op::Call || !c->callee || !c->callee->reg_ret || c->ops.empty()) continue;
+            const Function& g = *c->callee;
+            int n = reg_words(g.ret_pieces, wty, pair);
+            Inst* p = c->ops[0];
+            erase_operand(c, 0);
+            set_ty(c, n ? wty[0] : Ty::None);
+            usize at = k + 1;
+            Inst* w[2] = {c, n == 2 ? IRBuilder(f).at(b, at).make(Op::CallHi, wty[1], {c}) : nullptr};
+            f.has_call_hi |= n == 2;
+            unpack_words(IRBuilder(f).at(b, at), g.ret_pieces, w, wty, pair, p);
+            k = at - 1;
+        }
 }
 
 }

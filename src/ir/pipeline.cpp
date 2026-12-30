@@ -899,19 +899,30 @@ static Vec<i32> identical_functions(Module& m) {
         for_each_function(m, m.funcs, [&](Function& f, usize k) {
             if (shareable(m, f)) keys[k] = Hasher().add_u64(body_prefix_key(f, ~0u)).add_u64(facts_key(f)).finish().lo | 1;
         });
-        UnorderedMap<u64, u32> count;
-        for (u64 key : keys) ++count[key];
-        UnorderedMap<u64, Vec<i32>> reps;
+        UnorderedMap<u64, u32> group_of;
+        Vec<Vec<u32>> groups;
         for (usize k = 0; k < m.funcs.size(); ++k) {
-            if (!keys[k] || count[keys[k]] < 2) continue;
-            Vec<i32>& rs = reps[keys[k]];
-            for (i32 r : rs)
-                if (facts_key(*m.funcs[k]) == facts_key(*m.funcs[r]) && same_body(*m.funcs[k], *m.funcs[r])) {
-                    rep_of[k] = r;
-                    break;
-                }
-            if (rep_of[k] < 0) rs.push_back(i32(k));
+            if (!keys[k]) continue;
+            auto [it, fresh] = group_of.try_emplace(keys[k], u32(groups.size()));
+            if (fresh) groups.emplace_back();
+            groups[it->second].push_back(u32(k));
         }
+        erase_if(groups, [](const Vec<u32>& group) { return group.size() < 2; });
+        // A group with equal keys is one task: no function has a twin outside it.
+        u64 work = 0;
+        for (const Vec<u32>& group : groups)
+            for (u32 k : group) work += m.funcs[k]->pages.count;
+        Vec<u32> order = Cold::address_order(groups.size(), [&](usize g) { return m.funcs[groups[g][0]]->pages.first; });
+        parallel_for(order, 64 * work * work_ns, [&](u32 g) {
+            Vec<u32> reps;
+            for (u32 k : groups[g]) {
+                auto twin = std::ranges::find_if(reps, [&](u32 r) {
+                    return facts_key(*m.funcs[k]) == facts_key(*m.funcs[r]) && same_body(*m.funcs[k], *m.funcs[r]);
+                });
+                if (twin != reps.end()) rep_of[k] = i32(*twin);
+                else reps.push_back(k);
+            }
+        });
         return rep_of;
     }
     Vec<u64> keys(m.funcs.size());
@@ -1015,7 +1026,8 @@ void optimize(Module& m, int level, FunctionSink* sink) {
         bool inlined = inline_calls(m, true, &scan);
         if (any_of(m.funcs, [](Function* f) { return f->reg_ret && f->naked_asm; })) {
             for (Function* f : m.funcs) f->reg_ret &= f->naked_asm;
-            return_in_registers(m);
+            const RegisterPlan results(m, false);
+            for_each_function(m, m.funcs, [&](Function& f) { results.rewrite(f); });
         }
         if (sink) sink->begin(m);
         memo_lookup(m, sink, inlined ? -1 : 0);
@@ -1125,11 +1137,10 @@ void optimize(Module& m, int level, FunctionSink* sink) {
     Cold::report("inlined");
     if (level >= 2) propagate_constant_arguments(m);
     Cold::report("arguments");
-    pass_in_registers(m);
-    if constexpr (target_has_two_word_return) return_in_registers(m);
-    else
-        for (Function* f : m.funcs) f->reg_ret = false;
-    if (level >= 2) compute_no_capture(m);
+    const RegisterPlan registers(m, true);
+    if (level >= 2) compute_no_capture(m, registers);
+    else if (!registers.empty()) for_each_function(m, m.funcs, [&](Function& f) { registers.rewrite(f); });
+    RegisterPlan::finish(m);
     Cold::report("capture");
     for (Function*& s : sincos)
         if (!contains(m.funcs, s)) s = nullptr;

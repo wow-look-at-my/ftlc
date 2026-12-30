@@ -14,10 +14,14 @@ enum TbaaClass : u8 { TbaaAny, TbaaI16, TbaaI32, TbaaI64, TbaaF32, TbaaF64, Tbaa
 [[nodiscard]] inline bool tbaa_disjoint_classes(u8 a, u8 b) { return a && b && a != b; }
 [[nodiscard]] inline bool tbaa_disjoint(const Inst* a, const Inst* b) { return tbaa_disjoint_classes(a->tbaa, b->tbaa); }
 
-void compute_no_capture(Module& m);
-// Calls each for all functions: it can read the body and write only its own data.
+class RegisterPlan;
+// Gives each function its new form first, in the same walk.
+void compute_no_capture(Module& m, const RegisterPlan& registers);
+// Calls each for all functions: it can read the body and write only its own data. Calls first before it reads a body: that
+// can change this body, but not the parameters or the blocks that another one has.
 void compute_write_summaries(
-    Module& m, Vec<Function*>* hoist_candidates = nullptr, const std::function<void(Function&, usize)>& each = {}
+    Module& m, Vec<Function*>* hoist_candidates = nullptr, const std::function<void(Function&, usize)>& each = {},
+    const std::function<void(Function&)>& first = {}
 );
 
 class AliasInfo {

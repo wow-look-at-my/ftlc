@@ -378,16 +378,15 @@ bool is_atomic_access(AsmOp k) {
 
 // One look at each body lists the parameters that it captures, and those that it only passes on. A walk over that graph
 // then finds the parameters that a callee captures. A parameter has the number base[function] + index.
-void compute_no_capture(Module& m) {
+void compute_no_capture(Module& m, const RegisterPlan& registers) {
     const usize n = m.funcs.size();
     // The inliner numbers functions in this field and clears it at its end.
     constexpr u32 none = ~u32{0};
     Vec<u32> base(n + 1, 0);
     for (usize k = 0; k < n; ++k) {
         Function* f = m.funcs[k];
-        f->no_capture.assign(f->params.size(), f->naked_asm ? 0 : 1);
         f->inline_id = u32(k);
-        base[k + 1] = base[k] + u32(f->params.size());
+        base[k + 1] = base[k] + u32(registers.params_after(*f));
     }
     struct Passed {
         u32 to, from;
@@ -456,7 +455,7 @@ void compute_no_capture(Module& m) {
             if (captures(i, p)) captured[p] = 1, passed.resize(before);
         }
         passed_of[fi].assign(passed.begin(), passed.end());
-    });
+    }, [&](Function& f) { registers.rewrite(f); });
     Vec<u32> start(usize{base[n]} + 1, 0), from;
     for (const Vec<Passed>& list : passed_of)
         for (Passed p : list) ++start[p.to];
@@ -476,13 +475,18 @@ void compute_no_capture(Module& m) {
         for (u32 k = start[p]; k < start[p + 1]; ++k)
             if (!captured[from[k]]) captured[from[k]] = 1, work.push_back(from[k]);
     }
-    for (usize k = 0; k < n; ++k)
-        for (u32 p = base[k]; p < base[k + 1]; ++p)
-            if (captured[p]) m.funcs[k]->no_capture[p - base[k]] = 0;
+    for (usize k = 0; k < n; ++k) {
+        Function* f = m.funcs[k];
+        f->no_capture.resize(base[k + 1] - base[k]);
+        for (u32 p = base[k]; p < base[k + 1]; ++p) f->no_capture[p - base[k]] = !captured[p];
+    }
     for (Function* f : m.funcs) f->inline_id = none;
 }
 
-void compute_write_summaries(Module& m, Vec<Function*>* hoist_candidates, const std::function<void(Function&, usize)>& each) {
+void compute_write_summaries(
+    Module& m, Vec<Function*>* hoist_candidates, const std::function<void(Function&, usize)>& each,
+    const std::function<void(Function&)>& first
+) {
     constexpr i32 own_local = -2, other_memory = -1;
     auto param_of = [](const Inst* a) -> i32 {
         for (int d = 0; d < 8; ++d) {
@@ -527,6 +531,7 @@ void compute_write_summaries(Module& m, Vec<Function*>* hoist_candidates, const 
         for (usize at = begin; at < end; ++at) {
             const usize fi = order.empty() ? at : order[at];
             Function* f = m.funcs[fi];
+            if (first) first(*f);
             f->written_params = 0;
             bool other = f->blocks.empty();
             own[fi].chunk = u32(c);
