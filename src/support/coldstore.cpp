@@ -193,6 +193,7 @@ void unpack(const u8* in, uptr at, u64* words) {
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #if defined(__FTLC__)
@@ -228,6 +229,28 @@ struct SpinGuard {
     ~SpinGuard() { l.unlock(); }
     SpinGuard(const SpinGuard&) = delete;
     SpinGuard& operator=(const SpinGuard&) = delete;
+};
+
+// The time that the store takes, for the report. The first row is the main thread: the front end uses only that one.
+enum Cost : u8 { Waits, Unpacks, Writes, Opens, Reads, Packs, Drops, Moves, Measures, costs };
+std::atomic<u64> spent[2][costs];
+u64 ticks() { return __builtin_ia32_rdtsc(); }
+bool on_main() {
+    static thread_local long tid = 0;
+    if (!tid) tid = gettid();
+    return tid == getpid();
+}
+struct Took {
+    Cost c;
+    u64 from = ticks();
+    explicit Took(Cost x) : c(x) {}
+    ~Took() { then(c); }
+    void then(Cost x) {
+        u64 now = ticks();
+        spent[!on_main()][c] += now - from, from = now, c = x;
+    }
+    Took(const Took&) = delete;
+    Took& operator=(const Took&) = delete;
 };
 
 // Open: code uses the block. Watched: its pages are here, and the next access faults. Stored: only 'packed' has it.
@@ -427,6 +450,7 @@ i64 memory_limit() {
 // Reads the resident memory and sets the budget from it. Returns false below the limit.
 bool measure() {
     Store& s = store();
+    Took took(Measures);
     char text[128];
     long n = pread(s.statm, text, sizeof text, 0), at = 0;
     while (at < n && text[at] != ' ') ++at;
@@ -484,6 +508,7 @@ void store_block(Chunk& c, usize b) {
     // No thread can use the block now: one that tries waits for the lock of the chunk.
     if (c.state[b] == Open && !protect(c, b, 1, PROT_NONE)) return;
     c.state[b] = Watched;
+    Took took(Reads);
     u8 *words = take_buffer(), *out = take_buffer();
     // A block of zeros needs no cells.
     bool zero = false;
@@ -493,6 +518,7 @@ void store_block(Chunk& c, usize b) {
         const u64* w = reinterpret_cast<const u64*>(words);
         zero = std::all_of(w, w + block_size / 8, [](u64 v) { return v == 0; });
         if (!zero) {
+            took.then(Packs);
             n = pack(w, c.base + b * block_size, out);
             if (verify_memo_on) [[unlikely]] {
                 u8* back = take_buffer();
@@ -505,6 +531,7 @@ void store_block(Chunk& c, usize b) {
     }
     give_buffer(words), give_buffer(out);
     if (!keep && !zero) return;
+    took.then(Drops);
     madvise(c.at(b), block_size, MADV_DONTNEED);
     c.packed[b] = keep, c.size[b] = u32(n), c.state[b] = Stored;
     s.open_bytes -= i64(block_size), s.stored += i64(block_size), s.packed += i64(n);
@@ -531,6 +558,7 @@ bool visit(Chunk& c) {
             else if (c.state[b] == Open) {
                 usize e = b;
                 while (e < chunk_blocks && c.state[e] == Open) ++e;
+                Took took(Drops);
                 if (protect(c, b, e - b, PROT_NONE)) std::fill(c.state + b, c.state + e, u8(Watched));
                 b = e - 1, any = true;
             }
@@ -544,6 +572,7 @@ bool visit(Chunk& c) {
 void compact(Kind kind) {
     Store& s = store();
     Pool& p = s.pools[usize(kind)];
+    Took took(Moves);
     if (!p.close_slabs()) return;
     for (usize k = 0; k < s.chunks.load(std::memory_order_acquire); ++k) {
         Chunk& c = *s.ring[k];
@@ -586,11 +615,13 @@ void evict(i64 goal, usize steps) {
 void restore_stored(Chunk& c, usize b) {
     Store& s = store();
     if (c.packed[b]) {
+        Took took(Unpacks);
         u8 *words = take_buffer(), *form = take_buffer();
         Pool::get(c.packed[b], c.size[b], form);
         unpack(form, c.base + b * block_size, reinterpret_cast<u64*>(words));
         give_buffer(form);
         // No other thread sees a part of the block: the page is still protected.
+        took.then(Writes);
         if (!copy_block(c, b, words, false)) die("internal: the cold store cannot restore a block");
         give_buffer(words);
         s.pool(c).give(c.packed[b], c.size[b]);
@@ -609,7 +640,9 @@ bool restore(uptr addr) {
     usize b = (addr - c->base) / block_size;
     bool was_stored = false;
     {
+        Took took(Waits);
         SpinGuard g(c->lock);
+        took.then(Opens);
         if (!c->live) return false;
         if (c->state[b] != Open) {
             // The kernel has a limit for memory areas. Near it a fault opens the neighbours too, which joins areas.
@@ -993,9 +1026,26 @@ void report(const char* when) {
     for (usize k = 0; k < kinds; ++k) known += (open[k] >> 4) + (s.pools[k].mapped >> 20);
     std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores, %zu cuts; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool/restores:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), usize(max<i64>(s.cuts, 0)), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
     for (usize k = 0; k < kinds; ++k)
-        if (open[k] || stored[k])
+        if (open[k] || stored[k] || s.restores_of[k])
             std::fprintf(stderr, " %s %zu/%zu/%zu/%zu/%zuk", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20, usize(s.restores_of[k]) / 1000);
     std::fprintf(stderr, "; largest new block %ld MB\n", largest_block.exchange(0) >> 20);
+    static const u64 tick0 = ticks();
+    static const double time0 = seconds(CLOCK_MONOTONIC);
+    const double each = (seconds(CLOCK_MONOTONIC) - time0) / double(max<u64>(ticks() - tick0, 1));
+    rusage ru{};
+    getrusage(RUSAGE_SELF, &ru);
+    std::fprintf(stderr, "COST %-9s main cpu %.1f, system %ld, faults %zu", when, seconds(CLOCK_THREAD_CPUTIME_ID), long(ru.ru_stime.tv_sec), usize(s.faults));
+    static const char* what[] = {"wait", "unpack", "write", "open", "read", "pack", "drop", "move", "measure"};
+    for (int t = 0; t < 2; ++t) {
+        std::fprintf(stderr, t ? "; others" : "; main");
+        for (usize k = 0; k < costs; ++k) {
+            // The unpacking is inside the opening.
+            u64 n = spent[t][k];
+            if (k == Opens) n -= min<u64>(n, spent[t][Unpacks] + spent[t][Writes]);
+            std::fprintf(stderr, " %s %.1f", what[k], double(n) * each);
+        }
+    }
+    std::fprintf(stderr, "\n");
 }
 Stats stats() {
     Store& s = store();
