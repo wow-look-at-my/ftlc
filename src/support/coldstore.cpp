@@ -9,7 +9,7 @@ namespace Ftl::Cold {
 
 // A 4-bit tag per word, then the payload of each word in order.
 namespace {
-// Again: as far from the word before as that one from its own. Step: a small distance from the word before, in units of 8.
+// Again: as far from the word before as that one from its own.
 enum Tag : u8 { Zero, Same, Near16, Near32, Byte, Self, Low32, Raw, Loc8, Loc16, Again, Step };
 struct Dict {
     u64 by_page[256] = {};
@@ -25,7 +25,6 @@ template <class T> T take(const u8*& p) {
     return v;
 }
 // Text has few repeated words. Its form is a row of literal runs and copies of earlier bytes.
-// Each step: the two lengths in a byte (15: more bytes follow), the literals, the distance of the copy.
 constexpr usize copy_min = 4;
 usize pack_text(const u8* in, u8* out, usize room, u16* seen) {
     std::fill(seen, seen + 4096, u16(0));
@@ -511,8 +510,7 @@ void store_block(Chunk& c, usize b) {
     s.open_bytes -= i64(block_size), s.stored += i64(block_size), s.packed += i64(n);
 }
 
-// One instruction can need several blocks, and each one faults on its own. A chunk that faulted a moment ago stays
-// open, or the thread could wait forever for all of them.
+// One instruction can need several blocks, and each faults on its own.
 constexpr u64 recent_faults = 64;
 bool just_used(const Chunk& c) { return c.used && store().faults - c.used < recent_faults; }
 
@@ -615,7 +613,6 @@ bool restore(uptr addr) {
         if (!c->live) return false;
         if (c->state[b] != Open) {
             // The kernel has a limit for memory areas. Near it a fault opens the neighbours too, which joins areas.
-            // Watched neighbours cost nothing. Stored ones come back only when the limit is very close.
             i64 room = s.most_areas - i64(s.chunks.load(std::memory_order_relaxed)) - 4096;
             usize wide = s.cuts > room / 8 * 7 ? chunk_blocks : s.cuts > room / 2 ? 8 : 1;
             bool unpack = s.cuts > room / 4 * 3;

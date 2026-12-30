@@ -1,3 +1,5 @@
+// a.cpp holds Slot.
+
 #include <cstdio>
 // a delete[]-like `[` on the line after a call, inside a generic builder expression
 struct Slot { int h = 0; int w = 0; Slot& Fill(int x) { h = x; return *this; } Slot& operator[](int c) { w = c; return *this; } };

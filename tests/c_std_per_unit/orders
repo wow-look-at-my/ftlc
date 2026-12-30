@@ -1,4 +1,0 @@
-a.c b.c m.c
-b.c m.c a.c
-m.c b.c a.c
-m.c a.c b.c

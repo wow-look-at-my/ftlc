@@ -1,3 +1,5 @@
+// a.cpp holds Vw.
+
 #include <cstdio>
 #include <initializer_list>
 #include <type_traits>

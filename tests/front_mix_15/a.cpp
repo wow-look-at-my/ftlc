@@ -1,3 +1,5 @@
+// a.cpp holds Bx.
+
 #include <cstdio>
 #include <cstddef>
 #include <type_traits>

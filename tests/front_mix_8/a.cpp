@@ -1,3 +1,5 @@
+// a.cpp holds P.
+
 #include <cstdio>
 #include <type_traits>
 #include <utility>

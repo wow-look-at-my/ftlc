@@ -1,3 +1,5 @@
+// a.cpp holds Lz.
+
 #include <cstdio>
 #include <vector>
 #include <cstddef>

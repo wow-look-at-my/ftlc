@@ -894,7 +894,7 @@ static bool same_body(const Function& a, const Function& b) {
 static Vec<i32> identical_functions(Module& m) {
     Vec<i32> rep_of(m.funcs.size(), -1);
     if (Cold::active()) {
-        // One look at each body: only equal keys bring two bodies back.
+        // One look at each body: only equal keys bring bodies back.
         Vec<u64> keys(m.funcs.size(), 0);
         for_each_function(m, m.funcs, [&](Function& f, usize k) {
             if (shareable(m, f)) keys[k] = Hasher().add_u64(body_prefix_key(f, ~0u)).add_u64(facts_key(f)).finish().lo | 1;

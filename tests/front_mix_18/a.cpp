@@ -1,3 +1,5 @@
+// a.cpp holds Rq.
+
 #include <cstdio>
 #include <initializer_list>
 #include <type_traits>

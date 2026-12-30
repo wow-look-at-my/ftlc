@@ -1,0 +1,7 @@
+sigaction handler ran
+roundtrip: 42 15
+fn pointer looks like a code address: no (small number)
+distinct: 1, stable: 1
+thread: 16
+jit: 42
+atexit ran

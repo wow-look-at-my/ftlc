@@ -401,8 +401,7 @@ struct PageList {
     BodyPage* first = nullptr;
     u32 n = 0;
 };
-// The inliner works in sections. The bodies of a section have temporary memory: when the section ends, they move to
-// their last place, and its memory goes away. page_tag is the section, or 0. A thread then forgets the pages it knows.
+// The inliner works in sections.
 std::atomic<u32> page_round{0}, page_tag{0};
 struct ThreadPages {
     PageList spare[page_classes];
@@ -449,7 +448,7 @@ void give_page(BodyPage* p) {
     PageList& l = thread_pages().spare[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
     // The code generator needs few new pages, and each body that it is done with is dead.
     if (clear_pages && l.n >= 64) return void(std::memset(static_cast<void*>(p), 0, usize{p->slots} * BodyPage::slot_size));
-    // Another thread can need the pages that this one frees: a full list moves to the shared pool.
+    // Another thread can need the pages that this frees: a full list moves to the shared pool.
     constexpr u32 keep = 256;
     Vec<BodyPage*>& shared = shared_pages[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
     p->next = l.first, l.first = p;
@@ -506,7 +505,7 @@ BodyPage* BodyPages::block_page() {
 
 #if !defined(FTL_CHECKED) && !defined(FTLC_ASAN_ARENA)
 namespace {
-// The old copy of a moved item holds the address of the new one.
+// The copy of a moved item holds the address of the new one.
 struct BodyMove {
     Function& f;
     Arena* into;

@@ -1,3 +1,5 @@
+// a.cpp holds Fast.
+
 #include <cstdio>
 #include <emmintrin.h>
 // overloaded function template name as argument deduced to one specialisation

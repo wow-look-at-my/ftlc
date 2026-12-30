@@ -585,7 +585,7 @@ bool macro_spelling(StringView name, u32 before, StringView word, int depth, Src
     return false;
 }
 
-// The search for the text of a macro reads the program for each word. In a very large program that takes minutes.
+// The search for the text of a macro reads the program for each word. In a large program that takes minutes.
 constexpr usize macro_search_max = usize{1} << 27;
 void macro_origin(Diagnostic& g, SrcLoc loc) {
     if (diag_state().src_len > macro_search_max || !macro_start_at(loc)) return;

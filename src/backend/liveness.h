@@ -10,9 +10,7 @@ using namespace IR;
 
 inline bool defines_value(const Inst* i) { return i->ty != Ty::None && i->op != Op::Store && !is_terminator(i->op); }
 
-// The values that live at one end of each block, by their number. A bit matrix is the fast form. A function with very
-// many blocks and values would need gigabytes for it: there the blocks form groups of 64, and each group has a sorted list
-// of its values with one bit for each block.
+// The values that live at one end of each block, by their number. A bit matrix is the fast form.
 class LiveRows {
    public:
     struct Entry {

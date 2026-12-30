@@ -1,3 +1,5 @@
+// a.cpp holds Def.
+
 #include <cstdio>
 #include <string>
 #include <type_traits>

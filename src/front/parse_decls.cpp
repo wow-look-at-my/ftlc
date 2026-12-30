@@ -1516,7 +1516,7 @@ Type* Parser::struct_spec() {
     }
     if (td_anon && slot) slot = nullptr;
     Type* const earlier = view_filter_ && cxx() && !anon && !nest && depth() == 0 && !in_runtime() ? slot : nullptr;
-    // Two units can define classes of one name: each has its own member classes.
+    // Units can define classes of one name: each has its own member classes.
     if (nest && view_filter_ && slot && slot->is_struct() && slot->sd->outer && slot->sd->outer != nested_outer_ && !in_runtime()) slot = nullptr;
     if (view_filter_ && slot && cxx() && !anon && depth() == 0 && class_body_depth_ == 0 && !nested_outer_) {
         Entry again{};

@@ -304,7 +304,7 @@ Type* settled(Type* r) {
 Type* pack(Vec<Type*> elems) {
     u64 h = 0;
     for (const Type* e : elems) h = (h ^ reinterpret_cast<uptr>(e)) * 0x9E3779B97F4A7C15ull, h ^= h >> 29;
-    // Several places tell two empty packs apart by their addresses.
+    // Several places tell empty packs apart by their addresses.
     const bool share = shared && !elems.empty();
     if (share)
         for (Type* t : shared->packs[h])

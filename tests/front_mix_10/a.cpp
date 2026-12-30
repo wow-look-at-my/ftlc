@@ -1,3 +1,5 @@
+// a.cpp holds M.
+
 #include <cstdio>
 // a class template specialisation whose base has the same name in another namespace
 namespace M { template <class T> struct Vc { T X, Y; Vc() = default; Vc(T x, T y) : X(x), Y(y) {} explicit Vc(T x) : X(x), Y(x) {} static T Dot(const Vc& a, const Vc& b) { return a.X * b.X + a.Y * b.Y; } }; }

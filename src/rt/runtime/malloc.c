@@ -50,8 +50,8 @@ int __ftl_page_size(void);
 #define __FTL_PAGE_MASK 4095UL
 #endif
 void __ftl_huge(char* p, long n) { __builtin_syscall(__FTL_NR_madvise, (long)p, n, 14); }
-// A program that moves unused memory away sets __ftl_big_watch and __ftl_pages_dropped. The second hears of the pages
-// that the allocator gives back.
+// A program that moves unused memory away sets __ftl_big_watch and
+// __ftl_pages_dropped.
 int __ftl_big_watch;
 void (*__ftl_pages_dropped)(void* p, long n);
 // It also sets __ftl_heap_grew, which hears the size of each new chunk and large block. No lock of the allocator is held then.
@@ -204,14 +204,12 @@ struct __ftl_owner {
   int dead;
 };
 struct __ftl_owner** __ftl_owner_map[8192];
-// The heap chunks: the address and, in its low bits, the size in units of 4 MiB.
 long __ftl_chunk_log[4096];
 int __ftl_chunks_logged;
 // Where each reservation of a large vector starts, and what to call before one goes away.
 char* __ftl_reserved[256];
 void (*__ftl_reserved_gone)(void* p, long n);
-// With __ftl_big_watch each block of 2 MiB or more is in this list: the
-// address and, in its low bits, the number of whole pieces of 2 MiB. A reader of the list holds the lock.
+// A reader of the list holds the lock.
 int __ftl_big_lock;
 int __ftl_big_used;
 long __ftl_big_log[2048];

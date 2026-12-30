@@ -44,7 +44,6 @@ bool Parser::same_but_counter(usize a, usize b) const {
     return c_same_text(a, b, 1) || (x.kind == Tok::IntLit && y.kind == Tok::IntLit && x.suffix == SufCounter && y.suffix == SufCounter);
 }
 
-// A macro can paste __COUNTER__ into a name: `Event_15` in one unit is `Event_19` in the next.
 bool Parser::same_paste(const Token& x, const Token& y) const {
     if (x.kind != Tok::Ident || y.kind != Tok::Ident || !(x.suffix & y.suffix & SufCounter)) return false;
     auto stem = [](StringView s) { return s.substr(0, s.find_last_not_of("0123456789") + 1); };
@@ -345,7 +344,7 @@ void Parser::set_mark(const ReadingMark& m) {
     pick_memo_.clear(), probe_memo_.clear(), concept_cache_.clear(), trial_memo_.clear(), literal_mismatch_memo_.clear();
 }
 
-// True when two class bodies are the same text apart from `explicit` and the access labels.
+// True when class bodies are the same text apart from `explicit` and the access labels.
 bool Parser::same_class_text(usize a, usize b, Vec<ReadingDiff>& diffs) const {
     auto extra = [&](usize k) {
         return toks_[k].kind == Tok::Ident && toks_[k].sym == S_explicit && toks_[k + 1].kind != Tok::LParen;
@@ -372,7 +371,7 @@ bool Parser::same_class_text(usize a, usize b, Vec<ReadingDiff>& diffs) const {
     }
 }
 
-// Two readings of a C++ class that differ only in `explicit` or in access labels give one class. Each unit has its own reading.
+// Readings of a C++ class that differ only in `explicit` or in access labels give one class. Each unit has its own reading.
 bool Parser::explicit_reading(Type* c, usize at) {
     StructDef* sd = c->sd;
     if (!view_filter_ || sd->tmpl || !sd->def_pos || sd->def_pos < user_start_) return false;

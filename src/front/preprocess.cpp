@@ -4155,7 +4155,6 @@ struct Preprocessor {
     // number, or makes a name that some file spells, is good only for the same counter.
     UnorderedSet<u32> counter_made, counter_known;
     UnorderedMap<u32, Vec<u32>> counter_names, counter_inside;
-    // The names in the unit so far, each with the shared read that gave it, or 0.
     UnorderedMap<u32, u32> counter_here;
     usize counter_from = 0;
     bool counter_seen = false;
@@ -4627,7 +4626,6 @@ struct Preprocessor {
     StaticScan statics;
     Vec<Pair<u32, u32>> static_prototypes;
     u32 static_prototype_count = 0;
-    // The one file whose text has a name, plus 1, or many_files.
     static constexpr u32 many_files = ~0u;
     Vec<u32> name_files;
     UnorderedSet<u32> lone_prototypes;

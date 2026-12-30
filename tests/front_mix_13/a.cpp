@@ -1,3 +1,5 @@
+// a.cpp holds Pi.
+
 #include <cstdio>
 #include <utility>
 // `X p(Y(this))` is an object when Y(this) cannot declare a parameter

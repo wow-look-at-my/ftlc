@@ -6,8 +6,8 @@
 // lately, and it gives their pages back to the system. An access to such a block faults, and the fault handler restores
 // the block at the same address. So the store changes no pointer and no result.
 //
-// A process below its memory limit starts it only for pack_range. The limit is 11/16 of the memory of the machine;
-// FTLC_COLD_MB sets it. FTLC_COLD_AREAS sets the number of memory areas that the process can have.
+// A process below its memory limit starts it only for pack_range. FTLC_COLD_AREAS sets the number of memory areas
+// that the process can have.
 namespace Ftl::Cold {
 
 // Memory of one kind goes away as a whole, and then its packed form does too.

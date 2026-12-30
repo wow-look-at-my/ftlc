@@ -110,7 +110,7 @@ struct LazyMembers {
         bool declared;
         usize pos, end;
     };
-    // A user class uses these two in place of 'decls'. The body passed the first 'seen' members of the set.
+    // The body passed the first 'seen' members of the set.
     LazyMemberSet* set = nullptr;
     Vec<u64> done;
     u32 seen = 0;
@@ -193,7 +193,6 @@ struct TemplateDecl {
     u8 access = 0;
     bool is_var = false;
     bool class_fwd = false;
-    // 2: a function template with internal linkage and a static local variable, so each unit has its own instances.
     u8 unit_state = 0;
     u32 inst_unit = 0;
     bool ttp_exact = false;
@@ -964,7 +963,7 @@ class Parser {
     void add_sret_param(Type*& fty, Vec<Var*>& params, const Type* shared = nullptr);
     void add_hidden_params(Vec<Var*>& params, Type* self_cls, Type* ret);
     static bool same_signature(Type* a, Type* b) { return same_signature_from(a, 0, b, 0); }
-    // Equal for any two types that same_signature accepts.
+    // Equal for any types that same_signature accepts.
     static u32 signature_key(const Type* fn);
     static u32 sig_key(Func* f);
     static bool signature_differs(Func* f, u32 key);
@@ -1399,7 +1398,7 @@ class Parser {
     static u8 own_access_scan(const StructDef* sd, const AccessQuery& q);
     u8 member_access(const StructDef* sd, const AccessQuery& q);
     const StructDef* access_decl_class(const StructDef* n, const AccessQuery& q);
-    // Two units can see one class in two ways. For the linker both are one class.
+    // Units can see one class in multiple ways. For the linker both are one class.
     static bool one_class(const StructDef* a, const StructDef* b) {
         return a == b || (a->split && b->split && a->name == b->name && a->ns == b->ns);
     }
@@ -3434,7 +3433,7 @@ class Parser {
     bool fn_view_hides(Func* f);
     static const void* ns_view_key(u64 id) { return reinterpret_cast<const void*>(uptr(id) * 2 + 1); }
     mutable Vec<u32> ns_view_seen_;
-    // The names that two namespaces have, or a namespace and an entity of another unit.
+    // The names that namespaces have, or a namespace and an entity of another unit.
     Vec<bool> ns_dup_syms_;
     void note_ns_twin(u32 sym) { ns_dup_syms_.resize(max<usize>(ns_dup_syms_.size(), sym + 1)), ns_dup_syms_[sym] = true; }
     bool ns_has_twin(u32 sym) const { return view_filter_ && sym < ns_dup_syms_.size() && ns_dup_syms_[sym]; }
@@ -3721,7 +3720,7 @@ class Parser {
     Expr* heap_copy(Type* cls, Expr* src, SrcLoc loc);
     bool build_callable_manager();
     UnorderedMap<String, Vec<Type*>> wrapper_users_;
-    // The entries of fp_cast_from_, fp_cast_fns_, mfp_bases_ and wrapper_users_ together.
+    // The entries together.
     usize fp_inputs_ = 0;
     Type* visible_func_type(Func* f);
     Type* wide_func_type(const Func* f, Type* t) const;
@@ -3772,7 +3771,6 @@ class Parser {
     bool build_fn_dispatchers();
     bool write_fn_dispatchers(bool bodies);
     u64 fn_dispatcher_inputs() const;
-    // The inputs of the last look at the dispatchers that changed nothing, or 0 to look again.
     u64 dispatchers_settled_ = 0;
     // The lazy bodies parsed and the drains begun so far. Without a change of them and of fn_dispatcher_inputs() a scan of
     // the functions finds what the last one found.

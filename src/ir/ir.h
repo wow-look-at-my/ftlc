@@ -360,7 +360,7 @@ struct alignas(64) Block {
 };
 static_assert(offsetof(Block, succs) + sizeof(Block::succs) <= 64, "Block: the walks' fields in line 0");
 
-// The memory of one function body: 64-byte slots, one for an Inst and three for a Block. Slot 0 is this header.
+// The first slot is this header.
 struct alignas(64) BodyPage {
     static constexpr u32 slot_size = 64, block_slots = 3;
     BodyPage* next = nullptr;
@@ -374,7 +374,7 @@ struct alignas(64) BodyPage {
         free &= free - 1;
         return at(k);
     }
-    // The page has three free slots in a row.
+    // The page has free slots in a row.
     void* take_block() {
         u32 k = u32(std::countr_zero(free & free >> 1 & free >> 2));
         free &= ~(u64{7} << k), blocks |= u64{1} << k;

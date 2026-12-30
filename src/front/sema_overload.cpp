@@ -1422,7 +1422,7 @@ Expr* Parser::list_ref_elem(Type* p, Expr* a) {
     return related ? x : nullptr;
 }
 
-// Two types with different keys are not the same type.
+// Types with different keys are not the same type.
 u64 Parser::arg_type_key(Type* t) {
     t = Types::unqual(unref(t));
     if (t->is_enum) return reinterpret_cast<uptr>(t);

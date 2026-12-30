@@ -1,6 +1,0 @@
-u1.cpp u2.cpp main.cpp
-u1.cpp main.cpp u2.cpp
-u2.cpp u1.cpp main.cpp
-u2.cpp main.cpp u1.cpp
-main.cpp u1.cpp u2.cpp
-main.cpp u2.cpp u1.cpp

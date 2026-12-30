@@ -810,7 +810,7 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     if (before_output) before_output(hook_arg, in.p, in.size(), out);
     if (!out.tokens.empty() && out.tokens.back().kind == Tok::Eof) out.tokens.pop_back();
     usize base = out.tokens.size();
-    // A growth of a very large buffer needs both buffers. Room that stays empty costs address space only.
+    // A growth of a large buffer needs both buffers. Room that stays empty costs address space only.
     bool large = lex_options.files && !lex_options.files->units.empty() && in.size() >> 22;
     out.tokens.reserve(base + in.size() * (large ? 3 : 1));
     prefault(out.tokens.data() + base, in.size() * sizeof(Token));

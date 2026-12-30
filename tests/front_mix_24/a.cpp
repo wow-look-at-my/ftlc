@@ -1,3 +1,5 @@
+// a.cpp holds tr.
+
 #include <cstdio>
 #include <type_traits>
 #include <initializer_list>

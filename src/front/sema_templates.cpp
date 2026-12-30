@@ -892,7 +892,7 @@ bool Parser::member_var_template_def(TemplateDef* td) {
     return var_template_body(old, j);
 }
 
-// Two units can define class, alias or variable templates of one name with different texts. Each unit then sees its own.
+// Units can define class, alias or variable templates of one name with different texts. Each unit then sees its own.
 bool Parser::unit_state_template(TemplateDef* td) const {
     if (td->unit_state) return td->unit_state == 2;
     if (td->fwd_decl || td->owner || td->runtime) return false;
@@ -908,7 +908,7 @@ bool Parser::unit_state_template(TemplateDef* td) const {
     return false;
 }
 
-// Two places in the source with internal linkage are two templates, also with the same text.
+// Places in the source with internal linkage are templates, also with the same text.
 bool Parser::internal_place(const TemplateDef* td, const TemplateDef* old) const {
     bool internal = false;
     // The position can be that of the type: the specifiers come before it.
@@ -3190,7 +3190,7 @@ void Parser::type_key_to(Type* t, String& k) {
                     ns_prefix_to(sd->ns, sd->key_text);
                     sd->key_text += interner().name(sd->name);
                     sd->key_name = sd->name, sd->key_ns = sd->ns;
-                    // Two units can have different classes of one name.
+                    // Units can have different classes of one name.
                     auto [first, fresh] = class_keys_.try_emplace(u64{sd->ns} << 32 | sd->name, sd);
                     sd->key_twin = !fresh && first->second != sd && !sd->shadows_lib && !first->second->shadows_lib;
                     class_twins_ |= sd->key_twin;

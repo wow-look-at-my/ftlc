@@ -1993,8 +1993,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         }
         return entry;
     };
-    // Of a component that fell apart, and through the copy of a cut dispatcher, a call can lead to a function that changes
-    // now or later. It stays a call.
+    // Of a component that fell apart, and through the copy of a cut dispatcher, a call can lead to a function that
+    // changes. This holds now or later. It stays a call.
     Vec<u32> part_of(by_section ? sccs.size() : 0);
     for (usize s = 0, part = 0; s < part_of.size(); ++s) part += s == section_end[part], part_of[s] = u32(part);
     auto done_before = [&](const Function* g, usize s) {

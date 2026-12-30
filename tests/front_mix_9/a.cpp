@@ -1,3 +1,5 @@
+// a.cpp holds First.
+
 #include <cstdio>
 // an elaborated type inside a class body declares the class in the namespace
 struct First { class Enc* e; struct Info* i; virtual class Res* make() { return nullptr; } class Enc* f(struct Par* p); };

@@ -4075,7 +4075,7 @@ bool Parser::declares_lazily(const TemplateDef* td) const {
     return !td->runtime && body_packing && !in_pattern_ && !tree_mode_;
 }
 
-// The end of a member declaration without a part that every instance needs at once. 0: it has one.
+// The end of a member declaration without a part that every instance needs at once.
 usize Parser::user_member_end(usize k, usize end) const {
     int angles = 0;
     usize open = 0;
@@ -4219,7 +4219,7 @@ void Parser::declare_lazy_members(Type* st, u32 sym) {
     declare_lazy_decls(st, todo);
 }
 
-// Declares the members of one name, or all of them for 0. The class can still be incomplete: it shows what comes before.
+// The class can still be incomplete: it shows what comes before.
 void Parser::declare_user_members(StructDef* sd, u32 sym) {
     LazyMembers& lz = *sd->lazy_members;
     auto one = [&](u32 i) {

@@ -1672,8 +1672,8 @@ Expr* Parser::wrapper_call(Type* c, Type* fty, Func* d, usize first, Vec<Expr*> 
     return is_function_wrapper(c) ? call_function(obj, a, loc) : method_call(obj, S_operator_call, a, loc);
 }
 
-// A cast pointer of signature t can name a function of the same group: the same kinds of values, and the same class as
-// the result. A signature that passes a class or a reference has a group of its own.
+// A cast pointer of signature t can name a function of the same group. This covers the same kinds of values, and the
+// same class as the result. A signature that passes a class or a reference has a group of its own.
 String Parser::fp_group(Type* t) {
     if (any_of(t->params, [](const Type* p) { return abi_kind(p) == 3; })) return "=" + sig_key(t);
     String k(1, char('0' + abi_kind(t->base)));

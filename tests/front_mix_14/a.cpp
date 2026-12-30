@@ -1,3 +1,5 @@
+// a.cpp holds Arr.
+
 #include <cstdio>
 #include <type_traits>
 #include <cstdint>
