@@ -1563,7 +1563,7 @@ struct CopySite {
 // The arguments of a call that are the address of a small local which gets a value shortly before the call.
 u64 fresh_images(const Inst* call, usize at) {
     const Function* g = call->callee;
-    const Vec<Inst*>& in = call->block->insts;
+    const auto& in = call->block->insts;
     u64 images = 0;
     for (usize k = 0; k < g->params.size() && k < call->ops.size() && k < 64; ++k) {
         const Inst* a = call->ops[k];

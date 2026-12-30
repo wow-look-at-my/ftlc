@@ -186,7 +186,7 @@ void UseLists::build(const Function& f) {
     list.resize(st[n]);
     Inst** to = list.data();
     for (usize bi = f.blocks.size(); bi-- > 0;) {
-        const Vec<Inst*>& insts = f.blocks[bi]->insts;
+        const auto& insts = f.blocks[bi]->insts;
         for (usize ii = insts.size(); ii-- > 0;) {
             Inst* i = insts[ii];
             for (usize k = i->ops.size(); k-- > 0;) to[--st[i->ops[k]->id]] = i;
@@ -548,6 +548,27 @@ struct BodyMove {
 }
 #endif
 
+// Moves the instruction lists of a body next to its pages. In the heap each would be alone in its page, and a pass over the
+// bodies would restore all those pages.
+void move_lists(Function& f, Arena& to) {
+#if !defined(FTL_CHECKED) && !defined(FTLC_ASAN_ARENA)
+    // An arena takes a very large piece from the heap, and nothing would free it.
+    constexpr usize most = 1 << 16;
+    usize sum = 0;
+    for (const Block* b : f.blocks) sum += b->insts.size() <= most ? b->insts.size() : 0;
+    if (!sum) return;
+    auto* at = sum <= most ? static_cast<Inst**>(to.alloc(sum * sizeof(Inst*), 64)) : nullptr;
+    for (Block* b : f.blocks) {
+        const usize n = b->insts.size();
+        if (n > most) continue;
+        b->insts.move_to(at ? at : to.alloc(n * sizeof(Inst*), sizeof(Inst*)));
+        if (at) at += n;
+    }
+#else
+    static_cast<void>(f), static_cast<void>(to);
+#endif
+}
+
 void move_body(Function& f, Arena* into, bool recycle) {
 #if defined(FTL_CHECKED) || defined(FTLC_ASAN_ARENA)
     static_cast<void>(f), static_cast<void>(into), static_cast<void>(recycle);
@@ -574,11 +595,13 @@ void move_body(Function& f, Arena* into, bool recycle) {
     patch_insts();
     for (usize k = 0; k < mv.blocks.size(); ++k) {
         Block* b = mv.blocks[k];
-        if (k >= f.blocks.size()) mv.each(b->insts);
+        // The memory of a list of a block that is not in the function goes away with the old pages.
+        if (k >= f.blocks.size()) b->insts = InstList(b->insts), mv.each(b->insts);
         mv.each(b->succs.moving()), mv.each(b->preds.moving()), mv.each(b->dom_children);
         b->idom = mv.at(b->idom);
         patch_insts();
     }
+    if (Cold::active()) move_lists(f, *into);
     for (BodyPage *p = old.first, *next; p; p = next) {
         next = p->next;
         free_slots(p, [](auto* x) { return !x->mark; });
@@ -589,37 +612,10 @@ void move_body(Function& f, Arena* into, bool recycle) {
 #endif
 }
 
-// Gives the lists of a body new memory, next to the lists of its neighbours. After the front end each old list is alone in
-// its page, and a pass over the bodies would restore all those pages. A freed block would serve the next list, so the old
-// ones stay until there are many. Then the heap does not use them again.
-void renew_lists(Function& f) {
-    if (!Cold::active()) return;
-    struct Old {
-        Vec<Vec<Inst*>> insts;
-        Vec<Vec<Block*>> blocks;
-        Vec<Vec<Ty>> types;
-        Vec<Vec<u8>> flags;
-        bool begun = false;
-    };
-    thread_local Old old;
-    if (!std::exchange(old.begun, true)) Cold::retire_heap();
-    auto renew = []<class T>(Vec<T>& v, Vec<Vec<T>>& to) {
-        if (!v.capacity()) return;
-        Vec<T> fresh(v.begin(), v.end());
-        std::swap(v, fresh);
-        to.push_back(std::move(fresh));
-    };
-    for (Block* b : f.blocks) renew(b->insts, old.insts);
-    renew(f.blocks, old.blocks), renew(f.cross_users, old.insts), renew(f.params, old.types), renew(f.no_capture, old.flags);
-    if (old.insts.size() + old.blocks.size() < 8192) return;
-    old.insts.clear(), old.blocks.clear(), old.types.clear(), old.flags.clear();
-    Cold::retire_heap();
-}
 
 void finish_body(Function& f) {
     thread_local Arena finished(Arena::Pages);
     move_body(f, &finished, true);
-    renew_lists(f);
 }
 
 // Moves all bodies from their first memory to that of their sections.
@@ -659,6 +655,10 @@ void end_section() {
     if (u32 tag = page_tag) forget_pages(0), release_page_chunks(tag);
 }
 
+void gather_lists(Function& f) {
+    if (Cold::active()) move_lists(f, thread_pages().bodies);
+}
+
 void sweep_body(Function& f) {
     Scratch<Vec<Inst*>> insts;
     Scratch<Vec<Block*>> blocks;
@@ -690,7 +690,7 @@ void sweep_body(Function& f) {
     }
     for (Block* b : f.blocks)
         if (b->insts.capacity() > b->insts.size() + b->insts.size() / 4 + 2)
-            b->edit_insts([](Vec<Inst*>& v) { v.shrink_to_fit(); });
+            b->edit_insts([](InstList& v) { v.shrink_to_fit(); });
     usize kept = 0;
     BodyPages old = std::exchange(f.pages, BodyPages{});
     for (BodyPage *p = old.first, *next; p; p = next) {

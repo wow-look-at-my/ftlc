@@ -170,7 +170,7 @@ struct Replacer {
                 resolve_all(f, t, i, any);
             }
             if (k < n)
-                b->edit_insts([&](Vec<Inst*>& v) {
+                b->edit_insts([&](InstList& v) {
                     usize w = k;
                     for (usize j = k + 1; j < n; ++j)
                         if (Inst* i = v[j]; !i->dead) v[w++] = i, resolve_all(f, t, i, any);

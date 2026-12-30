@@ -830,7 +830,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (c->block != b || (!is_compare(c->op) && c->op != Op::Ovf) || uses_[c->id].size() != 1
                 || b->insts[e - 2] == c)
                 continue;
-            b->edit_insts([&](Vec<Inst*>& v) {
+            b->edit_insts([&](InstList& v) {
                 auto it = std::find(v.begin(), v.end(), c);
                 std::rotate(it, it + 1, v.end() - 1);
             });
@@ -4882,7 +4882,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     static inline const Vec<Function*> no_table_;
     bool tail_call(const Inst* c) const {
         if (!opt_ || c->op != Op::Call || !c->callee || has_stack_args(c)) return false;
-        const Vec<Inst*>& in = c->block->insts;
+        const auto& in = c->block->insts;
         usize n = in.size();
         const Inst* hi = n >= 3 && in[n - 2]->op == Op::CallHi && in[n - 2]->ops[0] == c ? in[n - 2] : nullptr;
         usize vals = hi ? 2 : 1;
@@ -4890,7 +4890,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         const Inst* r = in[n - 1];
         if (r->op == Op::Br) {
             const Block* m = c->block->succs[0];
-            const Vec<Inst*>& mi = m->insts;
+            const auto& mi = m->insts;
             if (mi.size() == 1 && mi[0]->op == Op::Ret && mi[0]->ops.empty()) return !hi && tail_frame_ok(c);
             if (mi.size() != vals + 1 || mi[vals]->op != Op::Ret || mi[vals]->ops.size() != vals) return false;
             usize p = pred_index(m, c->block);

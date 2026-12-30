@@ -685,7 +685,7 @@ static void merge_zero_fills(Function& f, const Vec<Pair<Block*, u32>>& zs) {
         Block* b = zs[q].first;
         widened.clear();
         dropped.clear();
-        const Vec<Inst*>& in = b->insts;
+        const auto& in = b->insts;
         for (; q < zs.size() && zs[q].first == b; ++q) {
             usize k = zs[q].second;
             Inst* z = in[k];
@@ -1100,7 +1100,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
         if (level >= 2 && eliminate_tail_recursion(f)) cleanup_function(m, f);
         if (combine_sincos(f, sincos)) eliminate_dead_code(f);
         sweep_body(f);
-        renew_lists(f);
+        gather_lists(f);
     });
     Cold::report("cleaned");
     if (level >= 2) {

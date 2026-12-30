@@ -521,7 +521,7 @@ void forward_invariant_locals(Function& f) {
     if (!any) return;
     if (!inserts.empty()) {
         usize at = 0;
-        Vec<Inst*> out;
+        InstList out;
         for (Block* b : f.blocks) {
             if (at == inserts.size() || inserts[at].first->block != b) continue;
             out.clear();
@@ -530,7 +530,7 @@ void forward_invariant_locals(Function& f) {
                     for (; at < inserts.size() && inserts[at].first == i; ++at) out.push_back(inserts[at].second);
                 out.push_back(i);
             }
-            b->edit_insts([&](Vec<Inst*>& v) { swap(v, out); });
+            b->edit_insts([&](InstList& v) { v.swap(out); });
         }
     }
     rep.apply(f, true);

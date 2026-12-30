@@ -227,8 +227,107 @@ static_assert(sizeof(Inst) == 64, "Inst: one cache line");
 inline constexpr u32 asm_plain_access = 16;
 [[nodiscard]] inline bool is_asm(const Inst* i, AsmOp k) { return i->op == Op::Syscall && asm_kind(i) == k; }
 
+// The instructions of a block. A finished list is in the memory of its body: it moves with the body, and its end frees nothing.
+class InstList {
+   public:
+    using value_type = Inst*;
+    using iterator = Inst**;
+    using const_iterator = Inst* const*;
+    InstList() = default;
+    InstList(const InstList& o) { assign(o.begin(), o.end()); }
+    InstList(InstList&& o) noexcept { swap(o); }
+    InstList(const Vec<Inst*>& v) { assign(v.data(), v.data() + v.size()); }
+    InstList& operator=(InstList o) noexcept { return swap(o), *this; }
+    ~InstList() { free_own(); }
+    explicit operator Vec<Inst*>() const { return Vec<Inst*>(begin(), end()); }
+    void swap(InstList& o) noexcept {
+        std::swap(p_, o.p_), std::swap(n_, o.n_);
+        const u32 cap = o.cap_, lent = o.lent_;
+        o.cap_ = cap_, o.lent_ = lent_, cap_ = cap, lent_ = lent;
+    }
+    [[nodiscard]] bool empty() const { return !n_; }
+    [[nodiscard]] usize size() const { return n_; }
+    [[nodiscard]] usize capacity() const { return cap_; }
+    Inst** data() { return p_; }
+    Inst* const* data() const { return p_; }
+    iterator begin() { return p_; }
+    iterator end() { return p_ + n_; }
+    const_iterator begin() const { return p_; }
+    const_iterator end() const { return p_ + n_; }
+    auto rbegin() const { return std::reverse_iterator(end()); }
+    auto rend() const { return std::reverse_iterator(begin()); }
+    Inst*& operator[](usize k) { return p_[k]; }
+    Inst* operator[](usize k) const { return p_[k]; }
+    Inst* front() const { return p_[0]; }
+    Inst*& back() { return p_[n_ - 1]; }
+    Inst* back() const { return p_[n_ - 1]; }
+    void reserve(usize n) {
+        if (n > cap_) grow(n);
+    }
+    void push_back(Inst* i) {
+        if (n_ == cap_) grow(usize{n_} + 1);
+        p_[n_++] = i;
+    }
+    void pop_back() { --n_; }
+    void clear() { n_ = 0; }
+    void resize(usize n) {
+        reserve(n);
+        while (n_ < n) p_[n_++] = nullptr;
+        n_ = u32(n);
+    }
+    iterator insert(const_iterator at, Inst* i) { return insert(at, &i, &i + 1); }
+    // The new instructions are not in this list.
+    template <class It>
+    iterator insert(const_iterator at, It first, It last) {
+        const usize k = usize(at - p_), n = usize(std::distance(first, last));
+        if (n_ + n > cap_) grow(n_ + n);
+        if (n_ > k) std::memmove(p_ + k + n, p_ + k, (n_ - k) * sizeof(Inst*));
+        n_ += u32(n);
+        std::copy(first, last, p_ + k);
+        return p_ + k;
+    }
+    iterator erase(const_iterator at) { return erase(at, at + 1); }
+    iterator erase(const_iterator first, const_iterator last) {
+        iterator to = p_ + (first - p_);
+        if (first != last) std::memmove(to, last, usize(end() - last) * sizeof(Inst*)), n_ -= u32(last - first);
+        return to;
+    }
+    template <class It>
+    void assign(It first, It last) {
+        n_ = 0;
+        insert(p_, first, last);
+    }
+    void shrink_to_fit() {
+        if (!lent_ && cap_ > n_) *this = InstList(*this);
+    }
+    bool operator==(const InstList& o) const { return std::equal(begin(), end(), o.begin(), o.end()); }
+    // The list goes to this memory, which has room for exactly its size and outlives the body.
+    void move_to(void* to) {
+        if (n_) std::memcpy(to, p_, n_ * sizeof(Inst*));
+        free_own();
+        p_ = static_cast<Inst**>(to), cap_ = n_, lent_ = true;
+    }
+
+   private:
+    void free_own() {
+        if (!lent_) std::free(p_);
+    }
+    void grow(usize n) {
+        const usize cap = max(n, n_ ? usize{cap_} * 2 : n);
+        auto* p = static_cast<Inst**>(std::malloc(cap * sizeof(Inst*)));
+        if (!p || cap >> 31) fatal("out of memory");
+        if (n_) std::memcpy(p, p_, n_ * sizeof(Inst*));
+        free_own();
+        p_ = p, cap_ = u32(cap), lent_ = false;
+    }
+    Inst** p_ = nullptr;
+    u32 n_ = 0;
+    u32 cap_ : 31 = 0;
+    u32 lent_ : 1 = 0;
+};
+
 struct alignas(64) Block {
-    Vec<Inst*> insts;
+    InstList insts;
     i32 id = 0;
     bool cold = false;
     bool dispatch = false;
@@ -291,7 +390,9 @@ struct alignas(64) Block {
         edited();
     }
     usize erase_inst(const Inst* i) {
-        usize n = std::erase(insts, i);
+        const usize was = insts.size();
+        insts.erase(std::remove(insts.begin(), insts.end(), i), insts.end());
+        const usize n = was - insts.size();
         if (n) edited();
         return n;
     }
@@ -329,9 +430,9 @@ struct alignas(64) Block {
     inline void placed(Inst* i);
     inline void stamped(const Inst* i) const;
     struct PhiRange {
-        const Vec<Inst*>& v;
+        const InstList& v;
         struct It {
-            const Vec<Inst*>& v;
+            const InstList& v;
             usize k;
             Inst* operator*() const { return v[k]; }
             void operator++() { ++k; }

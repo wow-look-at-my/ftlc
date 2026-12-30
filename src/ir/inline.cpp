@@ -317,7 +317,7 @@ static bool inlining_edge(const Inst* call, const Function* caller = nullptr) {
     if (call->ops.size() < g->params.size()) return false;
     if (caller && !g->fnptr_table.empty() && !call->ops[g->dispatch_arg]->is_const()) return false;
     if (caller && g->fnptr_thunk && !caller->fnptr_table.empty()) return false;
-    const Vec<Inst*>& in = call->block->insts;
+    const auto& in = call->block->insts;
     if (!g->always_inline && in.size() >= 2 && in.back()->op == Op::Unreachable && in[in.size() - 2] == call)
         return false;
     return inlining_callee(g);
@@ -461,7 +461,7 @@ Vec<Vec<Function*>> call_graph_sccs(
 
 bool straight(const Function& g) {
     if (g.blocks.size() != 1) return false;
-    const Vec<Inst*>& gi = g.blocks[0]->insts;
+    const auto& gi = g.blocks[0]->insts;
     return !gi.empty() && gi.back()->op == Op::Ret
         && std::none_of(gi.begin(), gi.end() - 1, [](const Inst* i) { return i->op == Op::Call || is_terminator(i->op); });
 }
@@ -484,7 +484,7 @@ class Inliner {
             b->truncate(keep);
         }
     }
-    void copy_lines(const Function& g, const Vec<Block*>& gblocks, const Vec<Vec<Inst*>>* ginsts,
+    void copy_lines(const Function& g, const Vec<Block*>& gblocks, const Vec<InstList>* ginsts,
                     const Vec<Inst*>& vmap, const Inst* call) {
         u32 at_call = usize(call->id) < f_.lines.size() ? f_.lines[call->id] : 0;
         for (usize k = 0; k < gblocks.size(); ++k)
@@ -501,7 +501,7 @@ class Inliner {
     bool inline_straight(Inst* call) {
         const Function& g = *call->callee;
         if (&g == &f_ || !straight(g)) return false;
-        const Vec<Inst*>& gi = g.blocks[0]->insts;
+        const auto& gi = g.blocks[0]->insts;
         InstMap<Inst*> vmap(g);
         auto begin = u32(spliced_.size());
         InstMap<Inst*> held(g);
@@ -567,12 +567,12 @@ class Inliner {
                     out.insert(out.end(), spliced_.begin() + s.begin, spliced_.begin() + s.begin + s.n);
                     set_imm(i, -1);
                 }
-            b->edit_insts([&](Vec<Inst*>& v) { v.assign(out.begin(), out.end()); });
+            b->edit_insts([&](InstList& v) { v.assign(out.begin(), out.end()); });
         }
         Block* entry = f_.blocks[0];
         usize alloca_pos = alloca_end();
         if (!spliced_allocas_.empty())
-            entry->edit_insts([&](Vec<Inst*>& v) {
+            entry->edit_insts([&](InstList& v) {
                 v.insert(v.begin() + alloca_pos, spliced_allocas_.begin(), spliced_allocas_.end());
             });
         alloca_end_ += spliced_allocas_.size();
@@ -587,7 +587,7 @@ class Inliner {
         take_flags(g);
         bool self = &g == &f_;
         Vec<Block*> gblocks_copy;
-        Vec<Vec<Inst*>> ginsts;
+        Vec<InstList> ginsts;
         Vec<Vec<Block*>> gpreds, gsuccs;
         if (self) {
             gblocks_copy = g.blocks;
@@ -626,12 +626,12 @@ class Inliner {
         Vec<Pair<Block*, Inst*>> rets;
         for (usize k = 0; k < gblocks.size(); ++k) {
             Block* nb = bmap[k];
-            const Vec<Inst*>& g_insts = self ? ginsts[k] : gblocks[k]->insts;
+            const auto& g_insts = self ? ginsts[k] : gblocks[k]->insts;
             Block* const* g_preds = self ? gpreds[k].data() : gblocks[k]->preds.data();
             Block* const* g_succs = self ? gsuccs[k].data() : gblocks[k]->succs.data();
             usize n_preds = self ? gpreds[k].size() : gblocks[k]->preds.size();
             usize n_succs = self ? gsuccs[k].size() : gblocks[k]->succs.size();
-            nb->edit_insts([&](Vec<Inst*>& v) { v.reserve(g_insts.size()); });
+            nb->edit_insts([&](InstList& v) { v.reserve(g_insts.size()); });
             nb->preds.reserve(n_preds);
             nb->succs.reserve(n_succs);
             for (usize j = 0; j < n_preds; ++j) nb->preds.push_back(bmap[g_preds[j]]);
@@ -668,7 +668,7 @@ class Inliner {
         }
         if (!f_.lines.empty()) [[unlikely]]
             copy_lines(g, gblocks, self ? &ginsts : nullptr, vmap, call);
-        entry->edit_insts([&](Vec<Inst*>& v) {
+        entry->edit_insts([&](InstList& v) {
             v.insert(v.begin() + alloca_pos, allocas.begin(), allocas.end());
         });
         alloca_end_ += allocas.size();
@@ -849,7 +849,7 @@ class Inliner {
         slow->preds = {b};
         emit_clones(fast, fast_code);
         Inst* fv = fast_val ? at(fast_val) : nullptr;
-        f_.blocks[0]->edit_insts([&](Vec<Inst*>& v) { v.insert(v.begin(), consts.rbegin(), consts.rend()); });
+        f_.blocks[0]->edit_insts([&](InstList& v) { v.insert(v.begin(), consts.rbegin(), consts.rend()); });
         alloca_block_ = nullptr;
         slow->append(call);
         for (Block* x : {fast, slow}) IRBuilder(f_, x).branch(nullptr, cont);
@@ -1022,7 +1022,7 @@ static ArgMem constant_arg_bytes(const Inst* call) {
         if (l->op != Op::Alloca || l->imm <= 0 || l->imm > 64) continue;
         ArgBytes x{a};
         u64 seen = 0;
-        const Vec<Inst*>& in = call->block->insts;
+        const auto& in = call->block->insts;
         for (usize j = usize(find(in, call) - in.begin()); j-- > 0;) {
             const Inst* s = in[j];
             if (!has_side_effects(s->op)) continue;

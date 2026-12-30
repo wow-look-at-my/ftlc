@@ -29,7 +29,7 @@ inline void place_call_hi_insts(Function& f) {
             usize c = k;
             while (c-- > 0 && b->insts[c] != h->ops[0]) {}
             if (c >= k) fatal("internal: a call's second result outside the call's block in {}", f.name);
-            b->edit_insts([&](Vec<Inst*>& v) {
+            b->edit_insts([&](InstList& v) {
                 std::rotate(v.begin() + (c + 1), v.begin() + k,
                             v.begin() + (k + 1));
             });

@@ -1273,7 +1273,7 @@ class Lowerer {
         usize before = entry->insts.size();
         for (usize k = 0; k < zeroed.size(); ++k)
             if (fill_block[k] == entry) zero_owning(slots_[zeroed[k]->id], zeroed[k]->ty);
-        entry->edit_insts([&](Vec<Inst*>& v) {
+        entry->edit_insts([&](InstList& v) {
             std::rotate(v.begin() + zero_at, v.begin() + before, v.end());
         });
         Vec<Pair<i32, u32>> elsewhere;
@@ -1294,7 +1294,7 @@ class Lowerer {
             usize n0 = b->insts.size();
             for (; g < elsewhere.size() && elsewhere[g].first == b->id; ++g)
                 zero_owning(slots_[zeroed[elsewhere[g].second]->id], zeroed[elsewhere[g].second]->ty);
-            b->edit_insts([&](Vec<Inst*>& v) { std::rotate(v.begin(), v.begin() + n0, v.end()); });
+            b->edit_insts([&](InstList& v) { std::rotate(v.begin(), v.begin() + n0, v.end()); });
         }
         cur_ = last;
         if (names_addr_) f->global_uses = scan_global_uses(*f, prog_.globals.size());
@@ -1534,7 +1534,7 @@ class Lowerer {
         for (Inst* i : entry_->insts)
             if (pinned.contains(i)) locals.push_back(i);
         for (Inst* call : setjmps_) {
-            const Vec<Inst*>& insts = call->block->insts;
+            const auto& insts = call->block->insts;
             auto at = usize(find(insts, call) - insts.begin()) + 1;
             for (usize k = 0; k < locals.size(); k += 6) {
                 Inst* bar = f_->new_inst(Op::Syscall, Ty::I64);

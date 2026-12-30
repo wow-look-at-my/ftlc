@@ -3044,7 +3044,7 @@ bool simplify_cfg(Function& f) {
                     merged_phis.push_back({i, i->ops[0]});
                     kill(i);
                 }
-            b->edit_insts([&](Vec<Inst*>& v) {
+            b->edit_insts([&](InstList& v) {
                 v.pop_back();
                 for (Inst* i : s->insts) {
                     if (i->dead) continue;

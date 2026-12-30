@@ -183,7 +183,7 @@ bool merge_zero_stores(Function& f, bool avx2) {
         return a;
     };
     for (Block* b : f.blocks) {
-        const Vec<Inst*>& v = b->insts;
+        const auto& v = b->insts;
         Inst* zb = nullptr;
         Inst* zb256 = nullptr;
         usize scanned = 0;
@@ -286,7 +286,7 @@ bool merge_zero_stores(Function& f, bool avx2) {
                 b->insert_at(first, z);
                 zb = z, scanned = first + 1, call_after_zb = false;
             }
-            b->edit_insts([&](Vec<Inst*>& w) {
+            b->edit_insts([&](InstList& w) {
                 auto end = w.begin() + (j + (w.size() - n0));
                 auto dead = [](Inst* i) { return i->dead; };
                 w.erase(std::remove_if(w.begin() + first, end, dead), end);

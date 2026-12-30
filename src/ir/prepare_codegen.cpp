@@ -44,7 +44,7 @@ void rebase_on_increment(Function& f) {
     if (new_consts.empty()) return;
     usize at = f.blocks[0]->count_leading(Op::Arg);
     f.blocks[0]->edit_insts(
-        [&](Vec<Inst*>& e) { e.insert(e.begin() + at, new_consts.begin(), new_consts.end()); });
+        [&](InstList& e) { e.insert(e.begin() + at, new_consts.begin(), new_consts.end()); });
 }
 
 void count_from_start(Function& f) {

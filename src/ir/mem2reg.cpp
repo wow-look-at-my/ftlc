@@ -186,7 +186,7 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     }
     for (Block* b : phi_blocks) {
         const Vec<Inst*>& phis = phi_at[b->id];
-        b->edit_insts([&](Vec<Inst*>& v) { v.insert(v.begin(), phis.begin(), phis.end()); });
+        b->edit_insts([&](InstList& v) { v.insert(v.begin(), phis.begin(), phis.end()); });
     }
     Replacer rep(f);
     Vec<Inst*> undef(usize(np), nullptr);
@@ -199,7 +199,7 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
                 c->block = entry;
                 undef[sl[k].promo] = c;
             }
-        entry->edit_insts([&](Vec<Inst*>& v) { v.insert(v.begin(), undef.begin(), undef.end()); });
+        entry->edit_insts([&](InstList& v) { v.insert(v.begin(), undef.begin(), undef.end()); });
     }
     Vec<Inst*> cur = undef;
     Vec<Pair<Inst*, Inst*>> inserts;
@@ -330,7 +330,7 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     if (!inserts.empty()) {
         InstMap<u32> first(f, ~0u);
         for (usize k = inserts.size(); k-- > 0;) first[inserts[k].first] = u32(k);
-        Vec<Inst*> out;
+        InstList out;
         for (Block* b : f.blocks) {
             out.clear();
             for (Inst* i : b->insts) {
@@ -338,7 +338,7 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
                     out.push_back(inserts[k].second);
                 out.push_back(i);
             }
-            b->edit_insts([&](Vec<Inst*>& v) { swap(v, out); });
+            b->edit_insts([&](InstList& v) { v.swap(out); });
         }
     }
     for (usize k = 0; k < allocas.size(); ++k)
