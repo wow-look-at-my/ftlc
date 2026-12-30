@@ -481,7 +481,7 @@ i64 group_limit(i64 most) {
     if (fd < 0) return most;
     long n = ::read(fd, text, sizeof text);
     ::close(fd);
-    // A line is "number:controllers:path". The second version has the number 0 and no controllers.
+    // A line is "number:controllers:path". The second version has the first number and no controllers.
     for (StringView all(text, usize(max(n, 0l))); !all.empty();) {
         const usize end = min(all.find('\n'), all.size());
         StringView line = all.substr(0, end);
@@ -763,7 +763,7 @@ void drop_form(Chunk& c, usize b) {
     if (c.packed[b]) store().pool(c).give(c.packed[b], c.size[b]);
     c.packed[b] = nullptr, c.size[b] = 0;
 }
-// How many of the kept forms were right lately, from zero to 1024. A few blocks always try, so the share stays known.
+// How many of the kept forms were right lately, from zero to a set limit. A few blocks always try, so the share stays known.
 std::atomic<i32> right_forms{1024};
 std::atomic<u64> forms_right{0}, forms_wrong{0};
 void count_form(bool right) {
