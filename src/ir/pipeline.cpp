@@ -1166,7 +1166,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
                     fatal("internal: {}'s code differs from its identical {}'s", f.name, r.name);
             } else if (sink->take_copy(f, r)) {
                 f.local_consts = r.local_consts, f.asm_impossible_at = r.asm_impossible_at;
-                release_body(f);
+                drop_body(f);
             } else phase(f);
         }
     resolve_local_constants(m);

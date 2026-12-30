@@ -248,6 +248,7 @@ class InstList {
     [[nodiscard]] bool empty() const { return !n_; }
     [[nodiscard]] usize size() const { return n_; }
     [[nodiscard]] usize capacity() const { return cap_; }
+    [[nodiscard]] bool lent() const { return lent_; }
     Inst** data() { return p_; }
     Inst* const* data() const { return p_; }
     iterator begin() { return p_; }

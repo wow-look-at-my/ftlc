@@ -548,24 +548,25 @@ struct BodyMove {
 }
 #endif
 
-// Moves the instruction lists of a body next to its pages. In the heap each would be alone in its page, and a pass over the
-// bodies would restore all those pages.
-void move_lists(Function& f, Arena& to) {
+// Moves the instruction lists that are in the heap next to the pages of the body. In the heap each would be alone in its
+// page, and a pass over the bodies would restore all those pages. With all, the lists of an earlier place move too.
+void move_lists(Function& f, Arena& to, bool all) {
 #if !defined(FTL_CHECKED) && !defined(FTLC_ASAN_ARENA)
     // An arena takes a very large piece from the heap, and nothing would free it.
     constexpr usize most = 1 << 16;
+    auto moves = [&](const Block* b) { return b->insts.size() <= most && (all || !b->insts.lent()); };
     usize sum = 0;
-    for (const Block* b : f.blocks) sum += b->insts.size() <= most ? b->insts.size() : 0;
+    for (const Block* b : f.blocks) sum += moves(b) ? b->insts.size() : 0;
     if (!sum) return;
     auto* at = sum <= most ? static_cast<Inst**>(to.alloc(sum * sizeof(Inst*), 64)) : nullptr;
     for (Block* b : f.blocks) {
+        if (!moves(b)) continue;
         const usize n = b->insts.size();
-        if (n > most) continue;
         b->insts.move_to(at ? at : to.alloc(n * sizeof(Inst*), sizeof(Inst*)));
         if (at) at += n;
     }
 #else
-    static_cast<void>(f), static_cast<void>(to);
+    static_cast<void>(f), static_cast<void>(to), static_cast<void>(all);
 #endif
 }
 
@@ -601,7 +602,7 @@ void move_body(Function& f, Arena* into, bool recycle) {
         b->idom = mv.at(b->idom);
         patch_insts();
     }
-    if (Cold::active()) move_lists(f, into ? *into : thread_pages().bodies);
+    if (Cold::active()) move_lists(f, into ? *into : thread_pages().bodies, true);
     for (BodyPage *p = old.first, *next; p; p = next) {
         next = p->next;
         free_slots(p, [](auto* x) { return !x->mark; });
@@ -660,7 +661,7 @@ void end_section() {
 }
 
 void gather_lists(Function& f) {
-    if (Cold::active()) move_lists(f, thread_pages().bodies);
+    if (Cold::active()) move_lists(f, thread_pages().bodies, false);
 }
 
 void sweep_body(Function& f) {
@@ -716,6 +717,12 @@ void sweep_body(Function& f) {
 }
 
 void clear_released_bodies(bool on) { clear_pages = on; }
+// The memory of a body that nothing reads again stays as it is. In the cold store it is packed, and its end would restore it.
+void drop_body(Function& f) {
+    if (!Cold::active()) return release_body(f);
+    f.pages = {};
+    Vec<Block*>().swap(f.blocks);
+}
 void release_body(Function& f) {
     for (BodyPage *p = f.pages.first, *next; p; p = next) {
         next = p->next;

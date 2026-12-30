@@ -213,6 +213,7 @@ Block* split_edge(Function& f, Block* b, usize k);
 void split_critical_edges(Function& f);
 void compact_ids(Function& f);
 void release_body(Function& f);
+void drop_body(Function& f);
 // From now on the memory of a released body becomes zero, so that it takes no room in the cold store.
 void clear_released_bodies(bool on);
 // Frees the instructions and blocks that nothing in 'f' refers to. No caller can hold a pointer to one of them.
