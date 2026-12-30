@@ -1972,19 +1972,35 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             if (g == f0) recursive[g] = 1;
     }
     for (const Function* f : apart) recursive[id(f)] = 1;
-    auto set_copy_limit = [&](usize first, usize last) {
+    Vec<u32> level(sccs.size(), 0), scc_of(n + 1, 0);
+    u32 levels = 0;
+    for (usize s = 0, k = 0; s < sccs.size(); k += sccs[s].size(), ++s) {
+        for (usize j = 0; j < sccs[s].size(); ++j) scc_of[k + j] = u32(s);
+        for (usize j = 0; j < sccs[s].size(); ++j)
+            for (u32 g : callee_ids[k + j])
+                if (scc_of[g] != s && g < n) level[s] = max(level[s], level[scc_of[g]] + 1);
+        levels = max(levels, level[s] + 1);
+    }
+    // The calls of a section that a copy can replace, for each level of the call graph: their slots, by the limit that lets
+    // them in.
+    constexpr usize copy_steps = 1024;
+    Vec<std::atomic<i64>> open_cost;
+    Vec<i64> ahead;
+    i64 share = 0;
+    f64 all_guessed = 0, all_spent = 0, guessed = 0;
+    auto plan_copies = [&](usize first, usize last, usize levels_here) {
         if (!budget) return;
         Vec<Function*> funcs;
+        Vec<u32> at_level;
         i64 size = 0;
         for (usize s = first; s < last; ++s)
             for (Function* f : sccs[s])
-                if (!f->blocks.empty() && !cut_dispatcher(*f)) funcs.push_back(f), size += slots_of[id(f)];
-        constexpr usize steps = 2048;
-        Vec<std::atomic<i64>> cost(steps + 1);
-        for_each_function(m, funcs, [&](const Function& f) {
-            BlockMap<u32> at(f.blocks.size() + 1);
+                if (!f->blocks.empty() && !cut_dispatcher(*f))
+                    funcs.push_back(f), at_level.push_back(level[s]), size += slots_of[id(f)];
+        open_cost = Vec<std::atomic<i64>>(levels_here * (copy_steps + 1));
+        for_each_function(m, funcs, [&](Function& f, usize at) {
+            number_blocks(f);
             Vec<i32> open(f.blocks.size() + 1, 0);
-            number_blocks(const_cast<Function&>(f));
             for (usize k = 0; k < f.blocks.size(); ++k)
                 for (const Block* t : f.blocks[k]->succs)
                     if (usize(t->id) <= k) ++open[t->id], --open[k + 1];
@@ -1996,30 +2012,39 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 for (const Inst* i : b->insts) {
                     if (i->op != Op::Call || !inlining_edge(i, &f)) continue;
                     const usize g = id(i->callee);
-                    if (g >= n || i->callee == &f || unbudgeted(i->callee, size_of[g], call_sites[g]) || recursive[g]) continue;
-                    if (size_of[g] > (depth ? loop_hinted_limit : inline_limit)) continue;
+                    if (g >= n || i->callee == &f || recursive[g] || unbudgeted(i->callee, size_of[g], call_sites[g])
+                        || size_of[g] > (depth ? loop_hinted_limit : inline_limit))
+                        continue;
                     const i64 gain = depth ? loop_gain : 1;
-                    cost[min<usize>(steps, usize((i64(copy_of[g]) + gain - 1) / gain))].fetch_add(copy_of[g], std::memory_order_relaxed);
+                    const usize need = min<usize>(copy_steps, usize((i64(copy_of[g]) + gain - 1) / gain));
+                    open_cost[at_level[at] * (copy_steps + 1) + need].fetch_add(copy_of[g], std::memory_order_relaxed);
                 }
             }
         });
-        const i64 share = slots_left > 0 ? i64(f64(max<i64>(budget_left, 0)) * f64(size) / f64(slots_left)) : 0;
-        slots_left -= size;
-        i64 room = share;
-        copy_limit = 0;
-        while (usize(copy_limit) + 1 < steps && (room -= cost[usize(copy_limit) + 1].load(std::memory_order_relaxed)) >= 0) ++copy_limit;
-        if (Cold::reports()) std::fprintf(stderr, "BUDGET share %lld of %lld, limit %lld\n", (long long)share, (long long)budget_left, (long long)copy_limit);
-        spent = 0;
+        ahead.assign(copy_steps + 1, 0);
+        for (usize k = 0; k < open_cost.size(); ++k) ahead[k % (copy_steps + 1)] += open_cost[k].load(std::memory_order_relaxed);
+        share = slots_left > 0 ? i64(f64(max<i64>(budget_left, 0)) * f64(size) / f64(slots_left)) : 0;
+        slots_left -= size, spent = 0, guessed = 0;
+        if (Cold::reports()) std::fprintf(stderr, "BUDGET share %lld of %lld\n", (long long)share, (long long)budget_left);
     };
-    Vec<u32> level(sccs.size(), 0), scc_of(n + 1, 0);
-    u32 levels = 0;
-    for (usize s = 0, k = 0; s < sccs.size(); k += sccs[s].size(), ++s) {
-        for (usize j = 0; j < sccs[s].size(); ++j) scc_of[k + j] = u32(s);
-        for (usize j = 0; j < sccs[s].size(); ++j)
-            for (u32 g : callee_ids[k + j])
-                if (scc_of[g] != s && g < n) level[s] = max(level[s], level[scc_of[g]] + 1);
-        levels = max(levels, level[s] + 1);
-    }
+    // Before each level: the highest limit that the open share pays for in all levels that are left. A copy brings more calls,
+    // so the guess is too low. What the copies took until now corrects it.
+    auto set_copy_limit = [&](usize at) {
+        if (!budget) return;
+        const f64 prior = f64(share) / 8 + 1;
+        const f64 more = std::clamp((all_spent + f64(spent.load()) + prior) / (all_guessed + guessed + prior), 0.5, 8.0);
+        f64 room = f64(share - spent.load()) / more;
+        auto cost_of = [&](usize l, usize need) { return open_cost[l * (copy_steps + 1) + need].load(std::memory_order_relaxed); };
+        usize limit = 0;
+        for (; limit + 1 < copy_steps; ++limit) {
+            room -= f64(ahead[limit + 1]);
+            if (room < 0) break;
+        }
+        copy_limit = i64(limit);
+        if (std::getenv("K_LOG")) std::fprintf(stderr, "WAVE %zu limit %zu spent %lld of %lld, more %.2f\n", at, limit, (long long)spent.load(), (long long)share, more);
+        for (usize need = 1; need <= limit; ++need) guessed += f64(cost_of(at, need));
+        for (usize need = 1; need <= copy_steps; ++need) ahead[need] -= cost_of(at, need);
+    };
     Vec<UnorderedMap<u32, i32>> site_delta(sccs.size());
     UnorderedMap<u32, i64> dead_sites;
     Vec<Vec<u32>> dead_delta(sccs.size());
@@ -2828,11 +2853,13 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     for (usize part = 0, first = 0; part < section_end.size(); first = section_end[part++]) {
         if (by_section) start_section(u32(part));
         i64 size_before = 0;
-        if (by_section) size_before = section_size(first, section_end[part]), set_copy_limit(first, section_end[part]);
+        if (by_section) size_before = section_size(first, section_end[part]);
         Vec<Vec<u32>> waves(levels);
         for (usize s = first; s < section_end[part]; ++s) waves[level[s]].push_back(u32(s));
+        plan_copies(first, section_end[part], levels);
         for (Vec<u32>& wave : waves) {
             if (wave.empty()) continue;
+            set_copy_limit(usize(&wave - waves.data()));
             u64 work = 0;
             Vec<u32> order = largest_first(
                 wave.size(),
@@ -2863,7 +2890,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         }
         if (!by_section) continue;
         slots_now += section_size(first, section_end[part]) - size_before;
-        budget_left -= spent;
+        if (budget) budget_left -= spent, all_spent += f64(spent.load()), all_guessed += guessed;
         release_dead(first, section_end[part]), end_section();
         if (Cold::reports()) {
             const Function* big = nullptr;
