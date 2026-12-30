@@ -231,14 +231,24 @@ struct SpinGuard {
     SpinGuard& operator=(const SpinGuard&) = delete;
 };
 
-// The time that the store takes, for the report. The first row is the main thread: the front end uses only that one.
+// The time that the store takes, for the report. The first row is the main thread. The front end uses only that one.
 enum Cost : u8 { Waits, Unpacks, Writes, Opens, Reads, Packs, Drops, Moves, Measures, costs };
 std::atomic<u64> spent[2][costs];
-u64 ticks() { return __builtin_ia32_rdtsc(); }
+u64 ticks() {
+#if defined(__x86_64__)
+    return __builtin_ia32_rdtsc();
+#else
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return u64(t.tv_sec) * 1000000000 + u64(t.tv_nsec);
+#endif
+}
+// The thread that writes the reports.
+std::atomic<long> main_thread{0};
 bool on_main() {
     static thread_local long tid = 0;
     if (!tid) tid = gettid();
-    return tid == getpid();
+    return tid == main_thread;
 }
 struct Took {
     Cost c;
@@ -1003,6 +1013,7 @@ bool reports() {
 void report(const char* when) {
 
     if (!reports()) return;
+    main_thread = gettid();
     Store& s = store();
     auto seconds = [](clockid_t c) {
         timespec t{};
