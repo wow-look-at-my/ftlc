@@ -589,9 +589,37 @@ void move_body(Function& f, Arena* into, bool recycle) {
 #endif
 }
 
+// Gives the lists of a body new memory, next to the lists of its neighbours. After the front end each old list is alone in
+// its page, and a pass over the bodies would restore all those pages. A freed block would serve the next list, so the old
+// ones stay until there are many. Then the heap does not use them again.
+void renew_lists(Function& f) {
+    if (!Cold::active()) return;
+    struct Old {
+        Vec<Vec<Inst*>> insts;
+        Vec<Vec<Block*>> blocks;
+        Vec<Vec<Ty>> types;
+        Vec<Vec<u8>> flags;
+        bool begun = false;
+    };
+    thread_local Old old;
+    if (!std::exchange(old.begun, true)) Cold::retire_heap();
+    auto renew = []<class T>(Vec<T>& v, Vec<Vec<T>>& to) {
+        if (!v.capacity()) return;
+        Vec<T> fresh(v.begin(), v.end());
+        std::swap(v, fresh);
+        to.push_back(std::move(fresh));
+    };
+    for (Block* b : f.blocks) renew(b->insts, old.insts);
+    renew(f.blocks, old.blocks), renew(f.cross_users, old.insts), renew(f.params, old.types), renew(f.no_capture, old.flags);
+    if (old.insts.size() + old.blocks.size() < 8192) return;
+    old.insts.clear(), old.blocks.clear(), old.types.clear(), old.flags.clear();
+    Cold::retire_heap();
+}
+
 void finish_body(Function& f) {
     thread_local Arena finished(Arena::Pages);
     move_body(f, &finished, true);
+    renew_lists(f);
 }
 
 // Moves all bodies from their first memory to that of their sections.

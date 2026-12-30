@@ -217,6 +217,7 @@ void release_body(Function& f);
 void clear_released_bodies(bool on);
 // Frees the instructions and blocks that nothing in 'f' refers to. No caller can hold a pointer to one of them.
 void sweep_body(Function& f);
+void renew_lists(Function& f);
 // Copies the body to pages of the right size, in the arena or in free pages.
 void move_body(Function& f, Arena* into = nullptr, bool recycle = true);
 // The same, next to the bodies that this thread finished before.

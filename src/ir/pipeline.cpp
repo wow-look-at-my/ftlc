@@ -1100,6 +1100,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
         if (level >= 2 && eliminate_tail_recursion(f)) cleanup_function(m, f);
         if (combine_sincos(f, sincos)) eliminate_dead_code(f);
         sweep_body(f);
+        renew_lists(f);
     });
     Cold::report("cleaned");
     if (level >= 2) {
