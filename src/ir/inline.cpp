@@ -1925,8 +1925,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     for (u32 s : slots_of) slots_now += s;
     std::atomic<i64> spent{0};
     if (budget) slots_left = slots_now, budget_left = slots_now * FTLC_COPY_BUDGET / 100;
-    // These copies are outside the budget: the callee goes away, or it is no larger than its call. The cost can be that of the
-    // part that stays when an argument is known: the copy still takes the slots of the whole callee first.
+    // These copies are outside the budget: the callee goes away, or it is no larger than its call. With a known argument the
+    // cost counts only the part that stays. The copy still takes the slots of the whole callee first.
     auto unbudgeted = [&](const Function* g, u32 size, i64 live) {
         return !budget || (size <= free_copy && copy_of[id(g)] <= free_slots) || live == 1 || g->always_inline;
     };
