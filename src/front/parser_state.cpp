@@ -641,10 +641,6 @@ const Entry* Parser::lookup_in(u32 ns, u32 sym, bool via_using, const NsSeen* se
         if (st[i].depth != 0 || type_lookup_hides(st[i])) continue;
         if (entry_hides(st[i])) [[unlikely]]
             continue;
-        if (st[i].kind == EntryKind::Namespace && !st[i].rt && ns_has_twin(sym) && ns_view_hides(u64(st[i].value))) [[unlikely]] {
-            if (!hidden_ns && st[i].ns == ns) hidden_ns = &st[i];
-            continue;
-        }
         if (st[i].member
             && (st[i].kind != EntryKind::Type || !static_cast<Type*>(st[i].p)->is_struct()
                 || static_cast<Type*>(st[i].p)->sd->outer))
@@ -653,6 +649,10 @@ const Entry* Parser::lookup_in(u32 ns, u32 sym, bool via_using, const NsSeen* se
         bool via_unnamed = false;
         while (n != ns && n && nss_[n].inl) via_unnamed |= nss_[n].sym == 0, n = nss_[n].parent;
         if (n != ns) continue;
+        if (st[i].kind == EntryKind::Namespace && !st[i].rt && ns_has_twin(sym) && ns_view_hides(u64(st[i].value))) [[unlikely]] {
+            if (!hidden_ns && st[i].ns == ns) hidden_ns = &st[i];
+            continue;
+        }
         if (!via_unnamed) return &st[i];
         if (!unnamed) unnamed = &st[i];
     }
@@ -726,10 +726,6 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const
         if (entry_hides(x, true)) [[unlikely]]
             continue;
         if (&x == skip) continue;
-        if (!hidden_too && twins && x.kind == EntryKind::Namespace && !x.rt && ns_view_hides(u64(x.value))) [[unlikely]] {
-            hidden = true;
-            continue;
-        }
         int r = x.rt && !ns_effective(x.ns) ? lib_rank(sym) : ns_rank(x.ns);
         if (!x.rt && in_runtime() && r >= 0) r += 1 << 20;
         bool over_member = best && best->member && !x.member && !x.rt;
@@ -738,6 +734,10 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const
         bool direct = best && r == best_rank && x.kind == EntryKind::Namespace && best->kind == EntryKind::Namespace
             && encloses(x.ns, cur_ns_) && !encloses(best->ns, cur_ns_);
         if (r >= 0 && (over_member || nearer || direct || (r < best_rank && !(x.member && best && !best->member)))) {
+            if (!hidden_too && twins && x.kind == EntryKind::Namespace && !x.rt && ns_view_hides(u64(x.value))) [[unlikely]] {
+                hidden = true;
+                continue;
+            }
             best = &x;
             best_rank = r;
         }

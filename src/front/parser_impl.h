@@ -4271,6 +4271,10 @@ class Parser {
     // The place of a using-directive: each unit and read that has it. Headers can repeat a directive.
     UnorderedMap<usize, Vec<Pair<u32, u32>>> using_views_;
     bool using_seen(const Vec<Pair<u32, u32>>& views, usize unit) const;
+    // The list stays short: one entry for each read of a header, not for each unit.
+    static bool using_seen(const Vec<Pair<u32, u32>>& views, Pair<u32, u32> at) {
+        return any_of(views, [&](Pair<u32, u32> v) { return at.second ? v.second == at.second : v.first == at.first; });
+    }
     static constexpr i64 pattern_pack_marker = -7;
     Type* pattern_pack(usize from, usize to);
     UnorderedSet<const StructDef*> deleted_ctor_classes_;

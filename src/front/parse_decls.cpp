@@ -4598,7 +4598,7 @@ void Parser::using_directive() {
             for (usize i = 0; i < nss_[n].usings.size() && !known; ++i)
                 if (nss_[n].usings[i] == target && nss_[n].using_pos[i] <= at && using_visible(nss_[n].using_pos[i])) {
                     known = true;
-                    if (auto it = using_views_.find(nss_[n].using_pos[i]); at && it != using_views_.end() && !contains(it->second, view))
+                    if (auto it = using_views_.find(nss_[n].using_pos[i]); at && it != using_views_.end() && !using_seen(it->second, view))
                         it->second.push_back(view);
                 }
             if (!known) {
