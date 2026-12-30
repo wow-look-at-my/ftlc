@@ -21,6 +21,20 @@ void remove_pred(Block* b, Block* pred) {
     for (Inst* i : b->phis()) erase_operand(i, k);
 }
 
+// Removes the edges from the predecessors that 'gone' accepts, in one walk of the lists.
+template <class Gone>
+static void remove_preds(Block* b, Gone gone) {
+    Vec<u8> drop(b->preds.size(), 0);
+    for (usize k = 0; k < drop.size(); ++k) drop[k] = gone(b->preds[k]);
+    for (Inst* i : b->phis()) {
+        usize w = 0;
+        for (usize k = 0; k < i->ops.size(); ++k)
+            if (k >= drop.size() || !drop[k]) i->ops[w++] = i->ops[k];
+        truncate_operands(i, w);
+    }
+    b->preds.erase_if(gone);
+}
+
 bool remove_unreachable(Function& f) {
     bool known = f.reach_epoch == f.cfg_epoch
         || (f.reach_cuts == f.succ_cuts && f.reach_blocks == u32(f.blocks.size()));
@@ -54,13 +68,21 @@ bool remove_unreachable(Function& f) {
     if (known)
         fatal("ir verify: {}: unreachable blocks at a current reach epoch (a CFG edit did not bump it)",
               f.name);
+    // A dispatcher that lost most of its cases has a join with a very long list.
+    constexpr usize many = 64;
+    Vec<Block*> joins;
     usize w = 0;
     for (Block* b : f.blocks)
         if (seen[b->id] == g)
             f.blocks[w++] = b;
         else
             for (Block* s : b->succs)
-                if (seen[s->id] == g) remove_pred(s, b);
+                if (seen[s->id] != g) continue;
+                else if (s->preds.size() < many) remove_pred(s, b);
+                else if (joins.empty() || joins.back() != s) joins.push_back(s);
+    std::sort(joins.begin(), joins.end());
+    joins.erase(std::unique(joins.begin(), joins.end()), joins.end());
+    for (Block* s : joins) remove_preds(s, [&](const Block* p) { return seen[p->id] != g; });
     f.blocks.resize(w);
     f.cfg_changed();
     f.reach_epoch = f.cfg_epoch;

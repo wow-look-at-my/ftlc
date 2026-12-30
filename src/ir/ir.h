@@ -156,6 +156,11 @@ template <bool Succs> class EdgeListT {
     void moved_from(const EdgeListT& o) { v_.moved_from(o.v_); }
     // For a move of the whole body: the graph stays the same.
     [[nodiscard]] BlockList& moving() { return v_; }
+    template <class Pred>
+    void erase_if(Pred pred) {
+        v_.resize(usize(std::remove_if(v_.begin(), v_.end(), pred) - v_.begin()));
+        cut();
+    }
     void erase(Block* const* pos) {
         v_.erase(pos);
         cut();
