@@ -22,6 +22,8 @@ The shim needs Node.
 
 The link compresses the data it does not use at the moment. The limit is a share of the machine's memory, or of the container's. `FTLC_COLD_MB` sets another limit, in MiB.
 
+A program as large as the engine has a budget for the copies that the inliner makes. Small functions are always copied. The larger ones are copied until each part of the program has used its share. This keeps the link short, and the code is a little slower than that of a small program.
+
 ```bash
 export FTLC_COLD_MB=11000
 ```
