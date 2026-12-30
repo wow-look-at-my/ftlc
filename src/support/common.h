@@ -113,7 +113,7 @@ class Arena {
     // The cold store (support/coldstore.h) can pack the memory of Bodies, Pages and Nodes, and of Plain after pack_plain_arenas.
     enum Use : u8 { Plain, Bodies, Nodes, Pages };
     // The chunks of a Pages arena go away with those of the same tag.
-    constexpr explicit Arena(Use use = Plain, u32 tag = 0) : use_(use), begun_(use == Plain || tag), tag_(tag) {}
+    constexpr explicit Arena(Use use = Plain, u32 tag = 0) : use_(use), pieces_(use == Plain || tag ? own_chunks : 0), tag_(tag) {}
     [[nodiscard]] u32 tag() const { return tag_; }
     void* alloc(usize size, usize align = 16) {
 #ifdef FTLC_ASAN_ARENA
@@ -142,7 +142,9 @@ class Arena {
     void* new_chunk();
     usize cur_ = 0, end_ = 0;
     Use use_;
-    bool begun_ = false;
+    // The number of pieces so far.
+    static constexpr u8 own_chunks = 4;
+    u8 pieces_ = 0;
     u32 tag_ = 0;
 };
 

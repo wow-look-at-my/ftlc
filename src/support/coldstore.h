@@ -64,7 +64,7 @@ bool reports();
 void report(const char* when);
 
 // One block of 64-bit words <-> its packed form. 'at' is the block's address: words can point near themselves.
-constexpr usize block_size = usize{64} << 10, block_words = block_size / 8;
+constexpr usize block_size = usize{16} << 10, block_words = block_size / 8;
 // The room that pack needs. The form is at its start and the rest is scratch: the fault handler has a small stack.
 constexpr usize group_words = 32, groups = block_words / group_words;
 constexpr usize form_max = 8 + groups / 8 + block_words / 2 + block_words * 8, packed_max = form_max + block_size + 4096 * sizeof(u16);

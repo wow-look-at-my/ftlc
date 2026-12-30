@@ -90,11 +90,12 @@ void pack_plain_arenas() {
     }
     for (void* m : all) Cold::add(m, Cold::Kind::Names);
 }
-// A small program needs little of each kind. So the first piece of an arena is a part of the plain one.
+// A small program needs little of each kind. So the first pieces of an arena are parts of the plain one.
 void Arena::grow(usize size, usize align) {
-    constexpr usize first_piece = usize{64} << 10;
-    if (!std::exchange(begun_, true) && size + align <= first_piece) {
-        cur_ = reinterpret_cast<usize>(thread_arena.alloc(first_piece, 64)), end_ = cur_ + first_piece;
+    const usize piece = usize{64} << (10 + pieces_);
+    if (pieces_ < own_chunks && size + align <= piece) {
+        ++pieces_;
+        cur_ = reinterpret_cast<usize>(thread_arena.alloc(piece, 64)), end_ = cur_ + piece;
         return;
     }
     usize chunk = max(size + align, chunk_size);
@@ -147,7 +148,9 @@ thread_local bool in_job = false;
 struct ChunkPrefetch {
     static constexpr usize ahead = 2;
     std::condition_variable wanted;
-    Vec<void*> ready;
+    // Not in the heap: only the workers and the main thread can write there (see workers_busy).
+    Array<void*, ahead> ready{};
+    usize count = 0;
     usize taken = 0;
     Mutex mu;
     bool started = false;
@@ -165,12 +168,12 @@ void* chunk_prefetcher(void*) {
     for (;;) {
         {
             std::unique_lock<Mutex> lock(c.mu);
-            c.wanted.wait(lock, [&] { return c.ready.size() < min(ChunkPrefetch::ahead, c.taken); });
+            c.wanted.wait(lock, [&] { return c.count < min(ChunkPrefetch::ahead, c.taken); });
         }
         char* m = static_cast<char*>(map_chunk());
         for (usize o = 0; o < arena_chunk_size; o += 4096) reinterpret_cast<volatile char*>(m)[o] = 0;
         Guard lock(c.mu);
-        c.ready.push_back(m);
+        c.ready[c.count++] = m;
     }
 }
 }
@@ -195,7 +198,7 @@ void* new_arena_chunk() {
             Guard lock(c.mu);
             start = ++c.taken >= 4 && !c.started && job_count > 1;
             c.started |= start;
-            if (!c.ready.empty()) m = take_back(c.ready);
+            if (c.count) m = c.ready[--c.count];
         }
         pthread_t t;
         if (start && pthread_create(&t, nullptr, chunk_prefetcher, nullptr) == 0) pthread_detach(t);
@@ -228,10 +231,33 @@ void pin_thread(const CpuMask& m) {
 #endif
 }
 constexpr usize worker_stack = usize{256} << 20;
+// The workers that did not reach their loop yet.
+std::atomic<int> starting{0};
+bool make_thread(void* (*f)(void*), void* with) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, worker_stack);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    bool made = pthread_create(&t, &attr, f, with) == 0;
+    pthread_attr_destroy(&attr);
+    return made;
+}
+void* pool_worker(void*);
+void create_more(usize n) {
+    for (; n > 0 && make_thread(pool_worker, nullptr); --n) {}
+    starting -= int(n);
+}
+// This thread is the last of the workers: a thread that ends could write to the heap.
+void* create_workers(void* n) {
+    create_more(reinterpret_cast<usize>(n) - 1);
+    return pool_worker(nullptr);
+}
 void* pool_worker(void*) {
     set_stack_floor(worker_stack);
     alternate_signal_stack();
     Pool& p = pool();
+    --starting;
     std::unique_lock<Mutex> lock(p.mu);
     for (;;) {
         p.start.wait(lock, [&] { return p.slots > 0; });
@@ -248,19 +274,6 @@ void* pool_worker(void*) {
         lock.lock();
         if (--p.running == 0) p.done.notify_one();
     }
-}
-void* create_workers(void* n) {
-    for (usize k = reinterpret_cast<usize>(n); k > 0; --k) {
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, worker_stack);
-        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        pthread_t t;
-        bool made = pthread_create(&t, &attr, pool_worker, nullptr) == 0;
-        pthread_attr_destroy(&attr);
-        if (!made) break;
-    }
-    return nullptr;
 }
 int front_group = 0;
 usize group_threads = 0;
@@ -299,6 +312,8 @@ void front_end_cache_group(bool on) {
     }
 }
 bool in_parallel_job() { return in_job; }
+static std::atomic<bool> job_runs{false};
+bool workers_busy() { return job_runs || starting > 0; }
 thread_local jmp_buf* worker_fatal_jmp = nullptr;
 template <class F>
 static void catch_worker_fatal(F&& fn) {
@@ -320,12 +335,12 @@ void run_on_workers(usize extra, const Function<void()>& job) {
         if (front_group == 1 && extra >= 2) front_group = place_front_end(p) ? 2 : 0;
         if (front_group == 2) extra = min(extra, group_threads - 1);
         if (p.started < extra) {
-            void* n = reinterpret_cast<void*>(extra - p.started);
-            pthread_t t;
-            if (pthread_create(&t, nullptr, create_workers, n) == 0) pthread_detach(t);
-            else create_workers(n);
+            const usize n = extra - p.started;
+            starting += int(n);
+            if (!make_thread(create_workers, reinterpret_cast<void*>(n))) create_more(n);
             p.started = extra;
         }
+        job_runs = extra > 0;
         p.job = &job;
         p.slots = p.running = extra;
         everyone = extra == p.started;
@@ -336,10 +351,13 @@ void run_on_workers(usize extra, const Function<void()>& job) {
     in_job = true;
     job();
     in_job = false;
-    std::unique_lock<Mutex> lock(p.mu);
-    p.running -= p.slots;
-    p.slots = 0;
-    p.done.wait(lock, [&] { return p.running == 0; });
+    {
+        std::unique_lock<Mutex> lock(p.mu);
+        p.running -= p.slots;
+        p.slots = 0;
+        p.done.wait(lock, [&] { return p.running == 0; });
+    }
+    job_runs = false;
 }
 
 DeferredTask* TaskQueue::defer(Function<void()> fn) {

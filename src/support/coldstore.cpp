@@ -196,6 +196,7 @@ void unpack(const u8* in, uptr at, u64* words) {
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/uio.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -266,8 +267,9 @@ struct Took {
     Took& operator=(const Took&) = delete;
 };
 
-// Open: code uses the block. Watched: its pages are here, and the next access faults. Stored: only 'packed' has it.
-enum State : u8 { Open, Watched, Stored };
+// Open: code uses the block. Watched: its pages are here, and the next access faults. Packing: the same, and a thread reads
+// it. Staged: a slot of the staging area has it. Stored: only the packed form has it.
+enum State : u8 { Open, Watched, Packing, Staged, Stored };
 struct Cell;
 struct Chunk {
     uptr base = 0;
@@ -275,11 +277,13 @@ struct Chunk {
     Kind kind = Kind::Nodes;
     SpinLock lock;
     std::atomic<u64> used{0};
-    // With userfaultfd: the kernel reports the missing pages of the chunk.
+    // The kernel reports the missing pages of the chunk (userfaultfd). The threads that pack its blocks. The number of visits that
+    // a block survives. The number of blocks that went to the store before it did.
     bool watched = false;
     u32 packers = 0;
     u8 credit[chunk_blocks] = {};
     u32 gone[chunk_blocks] = {};
+    u32 slot[chunk_blocks] = {};
     // Where an open block meets one that is not open. Each such place costs the kernel a memory area.
     u32 cuts = 0;
     u8 state[chunk_blocks] = {};
@@ -312,7 +316,7 @@ void* map_aligned(usize n) {
 }
 // A packed block is a chain of cells, so a free cell serves a block of any size.
 struct Cell {
-    static constexpr usize payload = 1024 - sizeof(void*);
+    static constexpr usize payload = 512 - sizeof(void*);
     Cell* next;
     u8 bytes[payload];
 };
@@ -447,6 +451,8 @@ struct Store {
     int packers = 0;
     int mem = -1;
     int faults_fd = -1;
+    // The descriptor of this process for process_madvise.
+    int self_fd = -1;
     std::atomic<u32> evictions{0};
     bool started = false, off = false, heap = false;
     std::atomic<bool> paused{false};
@@ -583,9 +589,11 @@ bool call(unsigned long what, void* with) { return ioctl(store().faults_fd, what
 // Gives each missing page of the range the zero page of the system. That takes no memory.
 void fill_missing(uptr at, uptr end) {
     while (at < end) {
-        Uffd::Zero z{{at, end - at}, 0, 0};
-        if (Uffd::call(Uffd::zero, &z)) return;
-        if (z.zeroed > 0) at += uptr(z.zeroed);
+        // One call cannot go from one memory area to another, and an area ends only between blocks.
+        const uptr to = min(end, (at & ~uptr(block_size - 1)) + block_size);
+        Uffd::Zero z{{at, to - at}, 0, 0};
+        if (Uffd::call(Uffd::zero, &z)) at = to;
+        else if (z.zeroed > 0) at += uptr(z.zeroed);
         else if (z.zeroed == -EEXIST) at += Uffd::page;
         else if (z.zeroed != -EAGAIN) die("internal: the cold store cannot fill a page");
     }
@@ -602,16 +610,10 @@ void unwatch_chunk(Chunk& c) {
     Uffd::Range r{c.base, arena_chunk_size};
     if (!Uffd::call(Uffd::unwatch, &r)) die("internal: the cold store cannot let a chunk go");
 }
-bool stop_writes(const Chunk& c, usize b, usize n, bool on) {
-    Uffd::Protect p{{reinterpret_cast<uptr>(c.at(b)), n * block_size}, on};
-    while (!Uffd::call(Uffd::protect, &p))
-        if (errno != EAGAIN) return false;
-    return true;
-}
 bool can_watch() {
     Store& s = store();
     if (const char* e = std::getenv("FTLC_COLD_UFFD"); (e && *e == '0') || sysconf(_SC_PAGESIZE) != long(Uffd::page)) return false;
-    // The asks for the faults of the program only. The system allows that to each user.
+    // The flag asks only for the faults of the program itself. The system allows that to each user.
     s.faults_fd = int(syscall(Uffd::number, O_CLOEXEC | 1));
     if (s.faults_fd < 0) return false;
     void* page = map_pages(Uffd::page);
@@ -620,129 +622,8 @@ bool can_watch() {
     bool ok = Uffd::call(Uffd::api, &a) && Uffd::call(Uffd::watch, &r) && (r.ioctls & Uffd::needed) == Uffd::needed;
     munmap(page, Uffd::page);
     if (!ok) ::close(std::exchange(s.faults_fd, -1));
+    else s.self_fd = int(syscall(434 /* pidfd_open */, getpid(), 0));
     return ok;
-}
-
-// The chunk that this thread packs. The allocator can drop a page at that moment, and the packer then reads zero.
-thread_local Chunk* packs_now = nullptr;
-// The block stays where it is, whatever a packer does with it. The caller holds the lock.
-void keep_open(Chunk& c, usize b) {
-    c.state[b] = Open, c.credit[b] = max(c.credit[b], u8(1));
-    if (!stop_writes(c, b, 1, false)) die("internal: the cold store cannot open a block");
-}
-// Packs the open blocks from b to e. The caller holds the lock. It is free during the packing: other threads can read the
-// blocks, and the first write to one takes it back.
-void store_run(Chunk& c, usize b, usize e) {
-    Store& s = store();
-    if (b == e || !watch_chunk(c)) return;
-    Took took(Drops);
-    if (!stop_writes(c, b, e - b, true)) return;
-    std::fill(c.state + b, c.state + e, u8(Watched));
-    ++c.packers;
-    c.lock.unlock();
-    took.then(Packs);
-    // The forms wait here, one after the other: a cell outside of a chunk would get lost when the pool moves its cells.
-    static thread_local u8* forms = nullptr;
-    if (!forms) forms = static_cast<u8*>(map_pages(chunk_blocks * (form_max + 1) + packed_max));
-    u32 at[chunk_blocks + 1] = {};
-    packs_now = &c;
-    for (usize k = b; k < e; ++k)
-        at[k + 1] = at[k] + (c.state[k] == Watched ? u32(pack(reinterpret_cast<const u64*>(c.at(k)), c.base + k * block_size, forms + at[k])) : 0);
-    packs_now = nullptr;
-    took.then(Drops);
-    c.lock.lock();
-    --c.packers;
-    for (usize k = b, to; k < e; k = to + 1) {
-        for (to = k; to < e && c.live && c.state[to] == Watched; ++to) {
-            const u8* form = forms + at[to];
-            if (verify_memo_on) [[unlikely]] {
-                u8* back = take_buffer();
-                unpack(form, c.base + to * block_size, reinterpret_cast<u64*>(back));
-                if (std::memcmp(back, c.at(to), block_size) != 0) die("internal: the cold store packed a block wrong");
-                give_buffer(back);
-            }
-            const bool zero = form[0] == 2;
-            c.size[to] = zero ? 0 : at[to + 1] - at[to], c.packed[to] = zero ? nullptr : s.pool(c).put(form, c.size[to]);
-            c.state[to] = Stored;
-            s.packed += i64(c.size[to]);
-        }
-        const usize n = to - k;
-        if (!n) continue;
-        madvise(c.at(k), n * block_size, MADV_DONTNEED);
-        std::fill(c.gone + k, c.gone + to, s.evictions.fetch_add(u32(n), std::memory_order_relaxed));
-        s.open_bytes -= i64(n * block_size), s.stored += i64(n * block_size);
-    }
-}
-bool visit_watched(Chunk& c) {
-    bool any = false;
-    for (usize b = 0, e; c.live && b < chunk_blocks; b = e + 1) {
-        for (e = b; e < chunk_blocks && c.state[e] == Open && !c.credit[e];) ++e;
-        const bool pays = e < chunk_blocks && c.state[e] == Open;
-        any |= pays || e > b;
-        store_run(c, b, e);
-        if (pays && c.credit[e]) --c.credit[e];
-    }
-    return any;
-}
-// The caller holds the lock.
-void restore_watched(Chunk& c, usize b) {
-    Store& s = store();
-    if (c.packed[b]) {
-        Took took(Unpacks);
-        u8 *words = take_buffer(), *form = take_buffer();
-        Pool::get(c.packed[b], c.size[b], form);
-        unpack(form, c.base + b * block_size, reinterpret_cast<u64*>(words));
-        took.then(Writes);
-        for (usize done = 0; done < block_size;) {
-            Uffd::Copy x{reinterpret_cast<uptr>(c.at(b)) + done, reinterpret_cast<uptr>(words) + done, block_size - done, 0, 0};
-            if (Uffd::call(Uffd::copy, &x)) break;
-            if (x.copied > 0) done += usize(x.copied);
-            else if (x.copied != -EAGAIN) die("internal: the cold store cannot restore a block");
-        }
-        give_buffer(form), give_buffer(words);
-        s.pool(c).give(c.packed[b], c.size[b]);
-    } else fill_missing(reinterpret_cast<uptr>(c.at(b)), reinterpret_cast<uptr>(c.at(b + 1)));
-    // A block that comes back soon stays longer the next time.
-    const i64 away = i64(s.evictions.load(std::memory_order_relaxed) - c.gone[b]) * i64(block_size);
-    c.credit[b] = u8(away < s.open_bytes ? min(c.credit[b] * 2 + 1, 7) : 1);
-    s.open_bytes += i64(block_size), s.stored -= i64(block_size), s.packed -= i64(c.size[b]);
-    c.packed[b] = nullptr, c.size[b] = 0, c.state[b] = Open;
-    ++s.restores, ++s.restores_of[usize(c.kind)];
-}
-
-void store_block(Chunk& c, usize b) {
-    Store& s = store();
-    if (s.faults_fd >= 0) return store_run(c, b, b + 1);
-    // No thread can use the block now: one that tries waits for the lock of the chunk.
-    if (c.state[b] == Open && !protect(c, b, 1, PROT_NONE)) return;
-    c.state[b] = Watched;
-    Took took(Reads);
-    u8 *words = take_buffer(), *out = take_buffer();
-    // A block of zeros needs no cells.
-    bool zero = false;
-    Cell* keep = nullptr;
-    usize n = 0;
-    if (copy_block(c, b, words, true)) {
-        const u64* w = reinterpret_cast<const u64*>(words);
-        zero = std::all_of(w, w + block_size / 8, [](u64 v) { return v == 0; });
-        if (!zero) {
-            took.then(Packs);
-            n = pack(w, c.base + b * block_size, out);
-            if (verify_memo_on) [[unlikely]] {
-                u8* back = take_buffer();
-                unpack(out, c.base + b * block_size, reinterpret_cast<u64*>(back));
-                if (std::memcmp(back, words, block_size) != 0) die("internal: the cold store packed a block wrong");
-                give_buffer(back);
-            }
-            keep = s.pool(c).put(out, n);
-        }
-    }
-    give_buffer(words), give_buffer(out);
-    if (!keep && !zero) return;
-    took.then(Drops);
-    madvise(c.at(b), block_size, MADV_DONTNEED);
-    c.packed[b] = keep, c.size[b] = u32(n), c.state[b] = Stored;
-    s.open_bytes -= i64(block_size), s.stored += i64(block_size), s.packed += i64(n);
 }
 
 // One instruction can need several blocks, and each faults on its own.
@@ -756,22 +637,297 @@ void count_cuts(Chunk& c) {
     for (usize b = 1; c.live && b < chunk_blocks; ++b) n += (c.state[b] == Open) != (c.state[b - 1] == Open);
     store().cuts += i64(n) - i64(std::exchange(c.cuts, n));
 }
+// A thread wants the block, so it stays, whatever a packer does with it. The caller holds the lock.
+bool open_blocks(Chunk& c, usize b, usize e) {
+    if (!protect(c, b, e - b, PROT_READ | PROT_WRITE)) return false;
+    std::fill(c.state + b, c.state + e, u8(Open));
+    return true;
+}
+bool close_blocks(Chunk& c, usize b, usize e) {
+    Took took(Drops);
+    if (!protect(c, b, e - b, PROT_NONE)) return false;
+    std::fill(c.state + b, c.state + e, u8(Watched));
+    return true;
+}
+// Packs the watched blocks from b to e. The caller holds the lock. It is free during the packing, and an access to a block
+// takes that one back.
+void store_run(Chunk& c, usize b, usize e) {
+    Store& s = store();
+    std::fill(c.state + b, c.state + e, u8(Packing));
+    ++c.packers;
+    c.lock.unlock();
+    // The forms wait here, one after the other: a cell outside of a chunk would get lost when the pool moves its cells.
+    static thread_local u8 *forms = nullptr, *words = nullptr;
+    if (!forms) forms = static_cast<u8*>(map_pages(chunk_blocks * (form_max + 1) + packed_max)), words = static_cast<u8*>(map_pages(block_size));
+    u32 at[chunk_blocks + 1] = {};
+    Took took(Reads);
+    for (usize k = b; k < e; ++k) {
+        at[k + 1] = at[k];
+        if (c.state[k] != Packing || !copy_block(c, k, words, true)) continue;
+        took.then(Packs);
+        at[k + 1] += u32(pack(reinterpret_cast<const u64*>(words), c.base + k * block_size, forms + at[k]));
+        if (verify_memo_on) [[unlikely]] {
+            u8* back = take_buffer();
+            unpack(forms + at[k], c.base + k * block_size, reinterpret_cast<u64*>(back));
+            if (std::memcmp(back, words, block_size) != 0) die("internal: the cold store packed a block wrong");
+            give_buffer(back);
+        }
+        took.then(Reads);
+    }
+    took.then(Drops);
+    c.lock.lock();
+    --c.packers;
+    for (usize k = b, to; k < e; k = to + 1) {
+        for (to = k; to < e && c.state[to] == Packing && at[to + 1] > at[to]; ++to) {
+            const u8* form = forms + at[to];
+            // A block of zeros needs no cells.
+            const bool zero = form[0] == 2;
+            c.size[to] = zero ? 0 : at[to + 1] - at[to], c.packed[to] = zero ? nullptr : s.pool(c).put(form, c.size[to]);
+            c.state[to] = Stored;
+            s.packed += i64(c.size[to]);
+        }
+        if (to < e && c.state[to] == Packing) open_blocks(c, to, to + 1);
+        const usize n = to - k;
+        if (!n) continue;
+        madvise(c.at(k), n * block_size, MADV_DONTNEED);
+        std::fill(c.gone + k, c.gone + to, s.evictions.fetch_add(u32(n), std::memory_order_relaxed));
+        s.open_bytes -= i64(n * block_size), s.stored += i64(n * block_size);
+    }
+}
+
+// The way with userfaultfd. A thread that needs room copies blocks to the staging area and drops their pages. The packers
+// read only the staging area, so they change no page table: that would interrupt every other thread. A block that the program
+// wants again before a packer had it comes back from its slot.
+void longer(Chunk& c, usize b) { c.credit[b] = u8(min(c.credit[b] * 2 + 1, 15)); }
+// Waits: the slot is in the list. Taken: a packer reads it. Dead: the same, and the block has another place now.
+enum SlotState : u8 { Queued, Taken, Dead };
+struct Slot {
+    Chunk* c = nullptr;
+    u32 b = 0, before = 0, after = 0;
+    u8 state = Queued;
+};
+struct Staging {
+    // The first slot is the end of the list on both sides.
+    static constexpr u32 most = 1 << 16;
+    SpinLock lock;
+    Slot* slots = nullptr;
+    char* memory = nullptr;
+    u32* spare = nullptr;
+    u32 spares = 0, fresh = 1;
+    std::atomic<i64> full{0};
+    char* at(u32 k) const { return memory + usize{k} * block_size; }
+    void begin() {
+        slots = static_cast<Slot*>(map_pages(most * sizeof(Slot)));
+        memory = static_cast<char*>(map_pages(usize{most} * block_size));
+        spare = static_cast<u32*>(map_pages(most * sizeof(u32)));
+    }
+    // The caller holds the lock in the functions that follow.
+    bool take(u32& k) {
+        if (spares) return k = spare[--spares], true;
+        return fresh < most && (k = fresh++, true);
+    }
+    void add(u32 k, Chunk* c, u32 b) {
+        const u32 last = slots[0].before;
+        slots[k] = {c, b, last, 0, Queued};
+        slots[last].after = slots[0].before = k;
+        ++full;
+    }
+    void unlink(u32 k) {
+        slots[slots[k].before].after = slots[k].after, slots[slots[k].after].before = slots[k].before;
+        --full;
+    }
+};
+Staging& staging() {
+    static Staging s;
+    return s;
+}
+// The block has another place now, or none. The caller holds the lock of its chunk.
+void drop_slot(u32 k) {
+    Staging& g = staging();
+    SpinGuard l(g.lock);
+    if (g.slots[k].state != Queued) return void(g.slots[k].state = Dead);
+    g.unlink(k);
+    g.spare[g.spares++] = k;
+}
+// The share of the budget that waits in the staging area.
+i64 staging_goal() { return std::clamp<i64>(store().budget / i64(block_size) / 10, 64, Staging::most / 4 * 3); }
+
+// This thread reads the blocks of the chunk and holds its lock.
+thread_local Chunk* reads_now = nullptr;
+bool stop_writes(const Chunk& c, usize b, usize n, bool on) {
+    Uffd::Protect p{{reinterpret_cast<uptr>(c.at(b)), n * block_size}, on};
+    while (!Uffd::call(Uffd::protect, &p))
+        if (errno != EAGAIN) return false;
+    return true;
+}
+// The blocks that go to the staging area together. The caller holds the locks of their chunks.
+struct Batch {
+    static constexpr usize most = 64;
+    Chunk* c[most];
+    u32 b[most], slot[most];
+    usize n = 0;
+};
+// Adds the open blocks of the chunk that have no credit.
+void choose(Batch& x, Chunk& c) {
+    if (!watch_chunk(c)) return;
+    Staging& g = staging();
+    SpinGuard l(g.lock);
+    for (u32 b = 0; b < chunk_blocks && x.n < Batch::most; ++b) {
+        if (c.state[b] != Open) continue;
+        if (c.credit[b]) --c.credit[b];
+        else if (g.take(x.slot[x.n])) x.c[x.n] = &c, x.b[x.n++] = b;
+    }
+}
+// Gives back the pages of the blocks. Each call for that interrupts all threads, so it is one call for all of them.
+void drop_pages(const Batch& x) {
+    iovec v[Batch::most];
+    usize n = 0;
+    for (usize k = 0; k < x.n; ++k) {
+        char* at = x.c[k]->at(x.b[k]);
+        if (n && static_cast<char*>(v[n - 1].iov_base) + v[n - 1].iov_len == at) v[n - 1].iov_len += block_size;
+        else v[n++] = {at, block_size};
+    }
+    const long size = i64(x.n * block_size);
+    if (store().self_fd >= 0 && syscall(440 /* process_madvise */, store().self_fd, v, n, MADV_DONTNEED, 0) == size) return;
+    for (usize k = 0; k < n; ++k) madvise(v[k].iov_base, v[k].iov_len, MADV_DONTNEED);
+}
+void stage(const Batch& x, bool others_write) {
+    if (!x.n) return;
+    Staging& g = staging();
+    Took took(Reads);
+    // A write between the copy and the drop would get lost. All blocks are in one chunk then.
+    const usize first = x.b[0], size = x.b[x.n - 1] + 1 - first;
+    if (others_write && !stop_writes(*x.c[0], first, size, true)) die("internal: the cold store cannot stop the writes to a block");
+    for (usize k = 0; k < x.n; ++k) {
+        reads_now = x.c[k];
+        std::memcpy(g.at(x.slot[k]), x.c[k]->at(x.b[k]), block_size);
+    }
+    reads_now = nullptr;
+    took.then(Drops);
+    drop_pages(x);
+    if (others_write && !stop_writes(*x.c[0], first, size, false)) die("internal: the cold store cannot allow the writes to a block");
+    SpinGuard l(g.lock);
+    for (usize k = 0; k < x.n; ++k) {
+        x.c[k]->state[x.b[k]] = Staged, x.c[k]->slot[x.b[k]] = x.slot[k];
+        g.add(x.slot[k], x.c[k], x.b[k]);
+    }
+}
+// The hand goes round the chunks and stages blocks.
+usize stage_some(usize want) {
+    Store& s = store();
+    const usize chunks = s.chunks.load(std::memory_order_acquire);
+    const bool others_write = workers_busy();
+    usize got = 0, visits = 8 * chunks;
+    while (got < want && visits) {
+        Batch x;
+        Chunk* held[Batch::most];
+        usize n = 0;
+        for (; visits && x.n < min(want - got, Batch::most) && !(others_write && x.n); --visits) {
+            Chunk& c = *s.ring[s.hand.fetch_add(1, std::memory_order_relaxed) % chunks];
+            if (just_used(c) || !c.lock.try_lock()) continue;
+            const usize before = x.n;
+            if (c.live) choose(x, c);
+            if (x.n > before) held[n++] = &c;
+            else c.lock.unlock();
+        }
+        stage(x, others_write);
+        while (n) held[--n]->lock.unlock();
+        got += x.n;
+        if (!x.n) break;
+    }
+    return got;
+}
+// Packs the block that waits for the longest time. False: none waits.
+bool pack_oldest() {
+    Store& s = store();
+    Staging& g = staging();
+    u32 k;
+    {
+        SpinGuard l(g.lock);
+        if (!(k = g.slots[0].after)) return false;
+        g.unlink(k), g.slots[k].state = Taken;
+    }
+    Took took(Packs);
+    Chunk& c = *g.slots[k].c;
+    const usize b = g.slots[k].b;
+    u8* form = take_buffer();
+    const usize n = pack(reinterpret_cast<const u64*>(g.at(k)), c.base + b * block_size, form);
+    if (verify_memo_on) [[unlikely]] {
+        u8* back = take_buffer();
+        unpack(form, c.base + b * block_size, reinterpret_cast<u64*>(back));
+        if (std::memcmp(back, g.at(k), block_size) != 0) die("internal: the cold store packed a block wrong");
+        give_buffer(back);
+    }
+    {
+        SpinGuard l(c.lock);
+        if (g.slots[k].state == Taken) {
+            // A block of zeros needs no cells.
+            const bool zero = form[0] == 2;
+            c.size[b] = zero ? 0 : u32(n), c.packed[b] = zero ? nullptr : s.pool(c).put(form, n);
+            c.state[b] = Stored, c.gone[b] = s.evictions.fetch_add(1, std::memory_order_relaxed);
+            s.open_bytes -= i64(block_size), s.stored += i64(block_size), s.packed += i64(c.size[b]);
+        }
+    }
+    give_buffer(form);
+    // The area gets smaller with the budget.
+    if (g.spares > 2 * staging_goal()) madvise(g.at(k), block_size, MADV_DONTNEED);
+    SpinGuard l(g.lock);
+    g.spare[g.spares++] = k;
+    return true;
+}
+// Packs an open block at once.
+void pack_now(Chunk& c, usize b) {
+    Batch x;
+    if (c.state[b] != Open || !watch_chunk(c)) return;
+    {
+        SpinGuard l(staging().lock);
+        if (!staging().take(x.slot[0])) return;
+    }
+    x.c[0] = &c, x.b[0] = u32(b), x.n = 1;
+    stage(x, workers_busy());
+    Store& s = store();
+    u8* form = take_buffer();
+    const usize n = pack(reinterpret_cast<const u64*>(staging().at(c.slot[b])), c.base + b * block_size, form);
+    const bool zero = form[0] == 2;
+    drop_slot(c.slot[b]);
+    c.size[b] = zero ? 0 : u32(n), c.packed[b] = zero ? nullptr : s.pool(c).put(form, n);
+    c.state[b] = Stored, c.gone[b] = s.evictions.fetch_add(1, std::memory_order_relaxed);
+    s.open_bytes -= i64(block_size), s.stored += i64(block_size), s.packed += i64(c.size[b]);
+    give_buffer(form);
+}
+void copy_in(const Chunk& c, usize b, const void* words) {
+    for (usize done = 0; done < block_size;) {
+        Uffd::Copy x{reinterpret_cast<uptr>(c.at(b)) + done, reinterpret_cast<uptr>(words) + done, block_size - done, 0, 0};
+        if (Uffd::call(Uffd::copy, &x)) return;
+        if (x.copied > 0) done += usize(x.copied);
+        else if (x.copied != -EAGAIN) die("internal: the cold store cannot restore a block");
+    }
+}
+// The caller holds the lock.
+void unstage(Chunk& c, usize b) {
+    Took took(Writes);
+    copy_in(c, b, staging().at(c.slot[b]));
+    drop_slot(c.slot[b]);
+    c.state[b] = Open;
+    longer(c, b);
+}
 
 // Returns false for a chunk that has nothing to store.
 bool visit(Chunk& c) {
     if (just_used(c) || !c.lock.try_lock()) return false;
     bool any = false;
-    if (c.live && store().faults_fd >= 0) any = visit_watched(c);
-    else if (c.live) {
-        for (usize b = 0; b < chunk_blocks; ++b)
-            if (c.state[b] == Watched) store_block(c, b), any = true;
-            else if (c.state[b] == Open) {
-                usize e = b;
-                while (e < chunk_blocks && c.state[e] == Open) ++e;
-                Took took(Drops);
-                if (protect(c, b, e - b, PROT_NONE)) std::fill(c.state + b, c.state + e, u8(Watched));
-                b = e - 1, any = true;
-            }
+    for (usize b = 0, e; c.live && b < chunk_blocks; b = e) {
+        e = b + 1;
+        const u8 now = c.state[b];
+        if (now != Open && now != Watched) continue;
+        any = true;
+        if (now == Open && c.credit[b]) {
+            --c.credit[b];
+            continue;
+        }
+        while (e < chunk_blocks && c.state[e] == now && (now == Watched || !c.credit[e])) ++e;
+        if (now == Watched) store_run(c, b, e);
+        else close_blocks(c, b, e);
     }
     count_cuts(c);
     c.lock.unlock();
@@ -793,10 +949,39 @@ void compact(Kind kind) {
     p.drop_slabs();
 }
 
+void compact_all() {
+    for (usize k = 0; k < kinds; ++k)
+        if (usize w = store().pools[k].waste(); w > 8 * Pool::slab && w > store().pools[k].mapped / 4) compact(Kind(k));
+}
+
+// The packers stop this far below the budget, and they start again at half of it.
+i64 headroom() { return store().limit / 64; }
+void call_packers() {
+    Store& s = store();
+    const i64 over = s.open_bytes - s.budget + headroom() / 2;
+    if (!s.packers || !s.sleeping || s.paused || over <= 0) return;
+    s.calls.fetch_add(1);
+    syscall(SYS_futex, reinterpret_cast<u32*>(&s.calls), 1 /* FUTEX_WAKE */ | 128, 1 + int(min<i64>(over >> 21, 64)), nullptr, nullptr, 0);
+}
+// Keeps the staging area full and the packers awake. The caller packs too when they are too slow, or when it must have the room.
+void make_room(i64 goal, bool strict) {
+    Store& s = store();
+    s.evictors.fetch_add(1);
+    constexpr i64 step = 16;
+    const i64 missing = staging_goal() + max<i64>(s.open_bytes - goal, 0) / i64(block_size) - staging().full;
+    if (missing >= step && !s.paused) stage_some(usize(missing > 8 * step ? 8 * step : step));
+    call_packers();
+    const i64 stop = strict || !s.packers ? goal : goal + s.limit / 32;
+    while (!s.paused && s.open_bytes > stop && (pack_oldest() || stage_some(usize(step)))) {}
+    if (!s.packers) compact_all();
+    s.evictors.fetch_sub(1);
+}
+
 // The hand goes round the chunks. A block that no code used since the last visit goes to the store.
-void evict(i64 goal, usize steps) {
+void evict(i64 goal, usize steps, bool strict = false) {
     Store& s = store();
     if (s.paused) return;
+    if (s.faults_fd >= 0) return make_room(goal, strict);
     // Several threads can restore blocks faster than one of them stores blocks. Far above the budget all of them help.
     bool alone = s.evictors.fetch_add(1) == 0;
     if (s.paused || (!alone && s.open_bytes <= s.budget + min(s.budget / 8, s.limit / 32))) return void(s.evictors.fetch_sub(1));
@@ -821,13 +1006,17 @@ void evict(i64 goal, usize steps) {
     s.evictors.fetch_sub(1);
 }
 
-// The packers stop this far below the budget, and they start again at half of it.
-i64 headroom() { return store().limit / 64; }
 void* packer(void*) {
     Store& s = store();
     for (;;) {
         const u32 call = s.calls;
-        if (!s.paused && s.open_bytes > s.budget - headroom()) {
+        if (s.faults_fd >= 0 && !s.paused && s.open_bytes > s.budget - headroom()) {
+            s.evictors.fetch_add(1);
+            while (!s.paused && s.open_bytes > s.budget - headroom() && pack_oldest()) {}
+            compact_all();
+            s.evictors.fetch_sub(1);
+            measure();
+        } else if (s.faults_fd < 0 && !s.paused && s.open_bytes > s.budget - headroom()) {
             s.evictors.fetch_add(1);
             const usize n = s.chunks.load(std::memory_order_acquire);
             for (usize visits = 2 * n; visits-- && !s.paused && s.open_bytes > s.budget - headroom();)
@@ -840,15 +1029,10 @@ void* packer(void*) {
         s.sleeping.fetch_sub(1);
     }
 }
-void call_packers() {
-    Store& s = store();
-    if (!s.packers || !s.sleeping || s.paused || s.open_bytes <= s.budget - headroom() / 2) return;
-    s.calls.fetch_add(1);
-    syscall(SYS_futex, reinterpret_cast<u32*>(&s.calls), 1 /* FUTEX_WAKE */ | 128, 1, nullptr, nullptr, 0);
-}
 void start_packers() {
     Store& s = store();
-    for (int k = min(jobs(), 8) - 1; k > 0; --k) {
+    // A packer that changes the page protection disturbs the other threads. One of them does no harm.
+    for (int k = min(jobs(), s.faults_fd >= 0 ? 8 : 2) - 1; k > 0; --k) {
         pthread_t t;
         pthread_attr_t a;
         pthread_attr_init(&a);
@@ -858,47 +1042,61 @@ void start_packers() {
     }
 }
 
-// The caller holds the chunk's lock.
+// The caller holds the chunk's lock. With userfaultfd the block is open after this, and else it is watched.
 void restore_stored(Chunk& c, usize b) {
     Store& s = store();
-    if (s.faults_fd >= 0) return restore_watched(c, b);
     if (c.packed[b]) {
         Took took(Unpacks);
         u8 *words = take_buffer(), *form = take_buffer();
         Pool::get(c.packed[b], c.size[b], form);
         unpack(form, c.base + b * block_size, reinterpret_cast<u64*>(words));
         give_buffer(form);
-        // No other thread sees a part of the block: the page is still protected.
+        // No other thread sees a part of the block: its pages have no access, or the kernel wakes nobody before the end.
         took.then(Writes);
-        if (!copy_block(c, b, words, false)) die("internal: the cold store cannot restore a block");
+        if (c.watched) copy_in(c, b, words);
+        else if (!copy_block(c, b, words, false)) die("internal: the cold store cannot restore a block");
         give_buffer(words);
         s.pool(c).give(c.packed[b], c.size[b]);
-    }
+    } else if (c.watched) fill_missing(reinterpret_cast<uptr>(c.at(b)), reinterpret_cast<uptr>(c.at(b + 1)));
+    if (i64(s.evictions.load(std::memory_order_relaxed) - c.gone[b]) * i64(block_size) < s.open_bytes) longer(c, b);
+    else c.credit[b] = 0;
     s.open_bytes += i64(block_size), s.stored -= i64(block_size), s.packed -= i64(c.size[b]);
-    c.packed[b] = nullptr;
-    c.state[b] = Watched;
+    c.packed[b] = nullptr, c.size[b] = 0;
+    c.state[b] = c.watched ? Open : Watched;
     ++s.restores, ++s.restores_of[usize(c.kind)];
 }
 
 void scan();
-bool restore(uptr addr) {
+bool restore(uptr addr, int sig) {
     Store& s = store();
     Chunk* c = find_chunk(addr & ~uptr(arena_chunk_size - 1));
     if (!c) return false;
     usize b = (addr - c->base) / block_size;
-    bool was_stored = false;
     if (s.faults_fd >= 0) {
+        if (sig != SIGBUS) return false;
         const uptr page = addr & ~uptr(Uffd::page - 1);
-        if (c == packs_now) return fill_missing(page, page + Uffd::page), true;
-        Took took(Waits);
-        SpinGuard g(c->lock);
-        if (!c->live || !c->watched) return false;
-        took.then(Opens);
-        // The block is open when another thread was first.
-        if (c->state[b] == Stored) was_stored = true, restore_watched(*c, b);
-        else if (c->state[b] == Watched) keep_open(*c, b);
-        c->used = ++s.faults;
-    } else {
+        if (c == reads_now) return fill_missing(page, page + Uffd::page), true;
+        bool was_stored;
+        {
+            Took took(Waits);
+            SpinGuard g(c->lock);
+            took.then(Opens);
+            if (!c->live || !c->watched) return false;
+            // The block is open when another thread was first.
+            was_stored = c->state[b] == Stored;
+            if (was_stored) restore_stored(*c, b);
+            else if (c->state[b] == Staged) unstage(*c, b);
+            c->used = ++s.faults;
+        }
+        if (!was_stored) return true;
+        if (s.restores % 16 == 0) measure();
+        // The heap can grow without a new arena.
+        if (s.heap && s.restores % 4096 == 0 && s.adding.try_lock()) scan(), s.adding.unlock();
+        if (s.open_bytes > s.budget - headroom()) make_room(s.budget, false);
+        return true;
+    }
+    bool was_stored = false;
+    {
         Took took(Waits);
         SpinGuard g(c->lock);
         took.then(Opens);
@@ -911,6 +1109,8 @@ bool restore(uptr addr) {
             for (;; wide = chunk_blocks, unpack = true) {
                 usize from = b / wide * wide, to = from + wide;
                 if (c->state[b] == Stored) was_stored = true, restore_stored(*c, b);
+                else longer(*c, b);
+                if (c->state[b] == Open && wide == 1) break;
                 if (unpack) {
                     for (usize k = from; k < to; ++k)
                         if (c->state[k] == Stored) was_stored = true, restore_stored(*c, k);
@@ -940,7 +1140,7 @@ bool restore(uptr addr) {
 
 void on_fault(int sig, siginfo_t* info, void* context) {
     int saved = errno;
-    if (restore(reinterpret_cast<uptr>(info->si_addr))) {
+    if (restore(reinterpret_cast<uptr>(info->si_addr), sig)) {
         errno = saved;
         return;
     }
@@ -961,15 +1161,26 @@ void clear(void* p, long n) {
             if (!c) continue;
             SpinGuard g(c->lock);
             const usize b = (from - c->base) / block_size;
-            if (!c->live || !c->watched || c->state[b] == Stored) continue;
-            if (c->state[b] == Watched) keep_open(*c, b);
-            fill_missing(from, to);
+            if (c->live && c->watched && c->state[b] == Open) fill_missing(from, to);
+        }
+    // The form of a block that a packer reads now is old.
+    else
+        for (uptr from = reinterpret_cast<uptr>(p), to; from < end; from = to) {
+            to = (from & ~uptr(block_size - 1)) + block_size;
+            Chunk* c = find_chunk(from & ~uptr(arena_chunk_size - 1));
+            if (!c) continue;
+            SpinGuard g(c->lock);
+            if (const usize b = (from - c->base) / block_size; c->live && c->state[b] == Packing) open_blocks(*c, b, b + 1);
         }
     for (; at + block_size <= end; at += block_size) {
         Chunk* c = find_chunk(at & ~uptr(arena_chunk_size - 1));
         if (!c) continue;
         SpinGuard g(c->lock);
         usize b = (at - c->base) / block_size;
+        if (c->live && c->state[b] == Staged) {
+            drop_slot(c->slot[b]);
+            c->state[b] = Stored, s.open_bytes -= i64(block_size), s.stored += i64(block_size);
+        }
         if (!c->live || c->state[b] != Stored || !c->packed[b]) continue;
         s.pool(*c).give(c->packed[b], c->size[b]);
         s.packed -= i64(c->size[b]);
@@ -992,7 +1203,7 @@ void grew(long size) {
     measure();
     // The program fills a large block soon after this. Its pages make no fault that the store sees.
     const i64 goal = max(s.budget - s.limit / 64 - (size >= 16 << 20 ? i64(size) : 0), s.limit / 16);
-    for (usize n = s.chunks.load() / 32 + 1; n-- && s.open_bytes > goal;) evict(goal, 64);
+    for (usize n = s.chunks.load() / 32 + 1; n-- && s.open_bytes > goal;) evict(goal, 64, size >= 16 << 20);
 }
 bool start() {
     Store& s = store();
@@ -1028,7 +1239,8 @@ bool start() {
     struct sigaction sa{};
     sa.sa_sigaction = on_fault;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
-    return sigaction(can_watch() ? SIGBUS : SIGSEGV, &sa, &s.before) == 0;
+    if (can_watch()) staging().begin();
+    return sigaction(s.faults_fd >= 0 ? SIGBUS : SIGSEGV, &sa, &s.before) == 0;
 }
 
 // The caller holds 'adding'.
@@ -1147,18 +1359,48 @@ void trim_heap() {
     });
 }
 
+// A small program pays nothing for the store: the first chunks only go into this list.
+struct Early {
+    void* chunk;
+    Kind kind;
+} early[64];
+usize early_count = 0;
+bool no_early = false;
+// The caller holds the lock "adding" in these functions.
+bool keep_early(void* chunk, Kind kind) {
+    static const bool asked = std::getenv("FTLC_COLD_MB") != nullptr;
+    if (asked || no_early || early_count == std::size(early)) return false;
+    for (usize k = 0; k < early_count; ++k)
+        if (early[k].chunk == chunk) return true;
+    early[early_count++] = {chunk, kind};
+    return true;
+}
+void open_tables() {
+    Store& s = store();
+    s.table = static_cast<std::atomic<Chunk*>*>(map_pages(2 * max_chunks * sizeof(void*)));
+    s.ring = static_cast<Chunk**>(map_pages(max_chunks * sizeof(void*)));
+    s.limit = memory_limit();
+    s.statm = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+    const u8 state[chunk_blocks] = {};
+    while (early_count) --early_count, enroll(reinterpret_cast<uptr>(early[early_count].chunk), early[early_count].kind, state);
+}
+bool forget_early(void* chunk) {
+    Store& s = store();
+    if (s.table) return false;
+    SpinGuard g(s.adding);
+    if (s.table) return false;
+    for (usize k = 0; k < early_count; ++k)
+        if (early[k].chunk == chunk) early[k] = early[--early_count];
+    return true;
+}
 void add(void* chunk, Kind kind) {
     Store& s = store();
     auto base = reinterpret_cast<uptr>(chunk);
     {
         SpinGuard g(s.adding);
         if (s.off) return;
-        if (!s.table) {
-            s.table = static_cast<std::atomic<Chunk*>*>(map_pages(2 * max_chunks * sizeof(void*)));
-            s.ring = static_cast<Chunk**>(map_pages(max_chunks * sizeof(void*)));
-            s.limit = memory_limit();
-            s.statm = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
-        }
+        if (!s.table && !keep_early(chunk, kind)) open_tables();
+        if (!s.table) return;
         if (const Chunk* c = find_chunk(base); c && c->live) return;
         u8 state[chunk_blocks] = {};
         if (!enroll(base, kind, state)) return;
@@ -1180,6 +1422,7 @@ void add(void* chunk, Kind kind) {
 
 static void remove_chunk(void* chunk, bool keep) {
     Store& s = store();
+    if (forget_early(chunk)) return;
     Chunk* c = find_chunk(reinterpret_cast<uptr>(chunk));
     if (!c) return;
     SpinGuard g(c->lock);
@@ -1187,10 +1430,12 @@ static void remove_chunk(void* chunk, bool keep) {
     while (c->packers) c->lock.unlock(), sched_yield(), c->lock.lock();
     if (!c->live) return;
     for (usize b = 0; keep && b < chunk_blocks; ++b)
-        if (c->state[b] == Stored) restore_stored(*c, b);
+        if (c->state[b] == Staged) unstage(*c, b);
+        else if (c->state[b] == Stored) restore_stored(*c, b);
     c->live = false;
     count_cuts(*c);
     for (usize b = 0; b < chunk_blocks; ++b) {
+        if (c->state[b] == Staged) drop_slot(c->slot[b]);
         if (c->state[b] != Stored) {
             s.open_bytes -= i64(block_size);
             continue;
@@ -1210,13 +1455,14 @@ void end_packing(usize bytes) {
     if (s.started && !s.paused) {
         measure();
         const i64 goal = max(s.budget - i64(bytes), s.limit / 16);
-        for (int k = 0; k < 8 && s.open_bytes > goal; ++k) evict(goal, SIZE_MAX);
+        for (int k = 0; k < 8 && s.open_bytes > goal; ++k) evict(goal, SIZE_MAX, true);
     }
     watch_heap(false);
 }
 
 void prepare() {
     prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    no_early = true;
 #if defined(__FTLC__)
     if (&__ftl_big_watch) __ftl_big_watch = 1;
 #endif
@@ -1261,7 +1507,8 @@ void pack_range(const void* p, usize bytes) {
         if (!c) continue;
         SpinGuard g(c->lock);
         usize b = (at - c->base) / block_size;
-        if (c->live && (c->state[b] == Open || c->state[b] == Watched)) store_block(*c, b);
+        if (s.faults_fd >= 0) c->live ? pack_now(*c, b) : void();
+        else if (c->live && (c->state[b] == Watched || (c->state[b] == Open && close_blocks(*c, b, b + 1)))) store_run(*c, b, b + 1);
         count_cuts(*c);
     }
 }
@@ -1270,7 +1517,7 @@ void remove_range(const void* p, usize bytes, bool keep) {
     uptr at = reinterpret_cast<uptr>(p), end = (at + bytes) & ~uptr(arena_chunk_size - 1);
     for (at = (at + arena_chunk_size - 1) & ~uptr(arena_chunk_size - 1); at < end; at += arena_chunk_size) {
         remove_chunk(reinterpret_cast<void*>(at), keep);
-        if (store().started && store().faults_fd < 0) mprotect(reinterpret_cast<void*>(at), arena_chunk_size, PROT_READ | PROT_WRITE);
+        if (store().started) mprotect(reinterpret_cast<void*>(at), arena_chunk_size, PROT_READ | PROT_WRITE);
     }
 }
 
@@ -1304,11 +1551,11 @@ void report(const char* when) {
                 if (c.state[b] == Stored) ++stored[usize(c.kind)], packed[usize(c.kind)] += Pool::cells(c.size[b]) * sizeof(Cell);
                 else ++open[usize(c.kind)];
     static const char* names[] = {"nodes", "tree", "tokens", "text", "names", "heap", "ir", "body", "body2"};
-    for (usize k = 0; k < kinds; ++k) known += (open[k] >> 4) + (s.pools[k].mapped >> 20);
+    for (usize k = 0; k < kinds; ++k) known += (open[k] * block_size >> 20) + (s.pools[k].mapped >> 20);
     std::fprintf(stderr, "MEM %-9s %.1f s, %.1f s cpu, %zu restores, %zu cuts; rss %ld MB, other %ld, budget %ld; open/stored/packed/pool/restores:", when, seconds(CLOCK_MONOTONIC) - start, seconds(CLOCK_PROCESS_CPUTIME_ID), usize(s.restores), usize(max<i64>(s.cuts, 0)), resident >> 8, (resident >> 8) - long(known), long(s.budget >> 20));
     for (usize k = 0; k < kinds; ++k)
         if (open[k] || stored[k] || s.restores_of[k])
-            std::fprintf(stderr, " %s %zu/%zu/%zu/%zu/%zuk", names[k], open[k] >> 4, stored[k] >> 4, packed[k] >> 20, s.pools[k].mapped >> 20, usize(s.restores_of[k]) / 1000);
+            std::fprintf(stderr, " %s %zu/%zu/%zu/%zu/%zuk", names[k], open[k] * block_size >> 20, stored[k] * block_size >> 20, packed[k] >> 20, s.pools[k].mapped >> 20, usize(s.restores_of[k]) / 1000);
     std::fprintf(stderr, "; largest new block %ld MB\n", largest_block.exchange(0) >> 20);
     static const u64 tick0 = ticks();
     static const double time0 = seconds(CLOCK_MONOTONIC);
