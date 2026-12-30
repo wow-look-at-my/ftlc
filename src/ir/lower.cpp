@@ -266,6 +266,49 @@ struct LoweredRefs {
     Vec<const Var*> undefined;
 };
 
+// The functions to lower, in the order of their memory. A function that a sweep finds behind its position waits for the
+// next sweep. So the cold store restores a block once for each sweep, not once for each function.
+class Sweep {
+   public:
+    struct Item {
+        const u8* at;
+        Func* f;
+        Function* irf;
+        LoweredRefs* out;
+        bool operator<(const Item& o) const { return at > o.at; }
+    };
+    void add(Item x) {
+        Guard lock(mu_);
+        Vec<Item>& to = x.at >= at_ ? now_ : next_;
+        to.push_back(x), std::push_heap(to.begin(), to.end());
+        if (waiting_) more_.notify_one();
+    }
+    // Waits for a function. False: all of them are done.
+    bool take(Item& x) {
+        std::unique_lock<Mutex> lock(mu_);
+        ++waiting_;
+        more_.wait(lock, [&] { return !now_.empty() || !next_.empty() || !busy_; });
+        --waiting_;
+        if (now_.empty()) now_.swap(next_), at_ = nullptr;
+        if (now_.empty()) return more_.notify_all(), false;
+        std::pop_heap(now_.begin(), now_.end());
+        x = take_back(now_), at_ = x.at;
+        ++busy_;
+        return true;
+    }
+    void done() {
+        Guard lock(mu_);
+        if (!--busy_) more_.notify_all();
+    }
+
+   private:
+    std::condition_variable more_;
+    Mutex mu_;
+    Vec<Item> now_, next_;
+    const u8* at_ = nullptr;
+    usize busy_ = 0, waiting_ = 0;
+};
+
 struct LowerShared {
     Program& prog;
     LowerOptions opts;
@@ -288,6 +331,7 @@ struct LowerShared {
     std::deque<LoweredRefs> ref_store{};
     UnorderedMap<Function*, Vec<Pair<Inst*, String>>> ub_sites{};
     Atomic<TaskQueue*> helpers{nullptr};
+    Sweep* sweep = nullptr;
     static const Node& node_of(const Func* f) { return *static_cast<const Node*>(f->lower_node); }
     LoweredRefs* new_refs(Func* f) {
         LoweredRefs* r = &ref_store.emplace_back();
@@ -422,7 +466,20 @@ class Lowerer {
             for (Func* r : prog.roots) l.func_of(r);
         }
         sh.early_clean = mod.large && opts.lifetime_marks && !opts.debug && !prog.ubsan;
-        for (usize done = 0; done < sh.created.size();) {
+        if (Cold::active()) {
+            Sweep sweep;
+            for (Func* f : sh.created) sweep.add({f->body.bytes(), f, LowerShared::node_of(f).irf, sh.new_refs(f)});
+            sh.sweep = &sweep;
+            run_on_workers(usize(jobs()) - 1, [&] {
+                for (Sweep::Item x; sweep.take(x); sweep.done())
+                    catch_worker_fatal([&] {
+                        Lowerer l(sh, *x.out);
+                        l.lower_func(x.f, x.irf);
+                    });
+            });
+            sh.sweep = nullptr;
+            report_worker_fatal();
+        } else for (usize done = 0; done < sh.created.size();) {
             Vec<Func*> wave(sh.created.begin() + done, sh.created.end());
             Vec<LoweredRefs*> out;
             Vec<Function*> irf;
@@ -430,7 +487,6 @@ class Lowerer {
             u64 work = 0;
             Vec<u32> order =
                 largest_first(wave.size(), [&](usize k) { return (16 + 8 * wave[k]->locals.size()) * work_ns; }, work);
-            if (Cold::active()) order = Cold::address_order(wave.size(), [&](usize k) { return wave[k]->body.bytes(); });
             u64 min_work = small_unit_rule(work) ? 0 : min_parallel_work();
             usize helpers = work >= min_work ? usize(jobs()) : 0;
             u64 threads_work = max<u64>(work, helpers * (min_work / 2 + work_ns));
@@ -801,6 +857,7 @@ class Lowerer {
         slot.store(arena().make<LowerShared::Node>(LowerShared::Node{irf, index}), std::memory_order_release);
         if (!f->body) return irf;
         sh_.created.push_back(f);
+        if (Sweep* w = sh_.sweep) return w->add({f->body.bytes(), f, irf, sh_.new_refs(f)}), irf;
         if (TaskQueue* h = sh_.helpers.load(std::memory_order_relaxed)) {
             LoweredRefs* out = sh_.new_refs(f);
             lock.unlock();

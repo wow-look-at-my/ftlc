@@ -189,11 +189,13 @@ void unpack(const u8* in, uptr at, u64* words) {
 
 #if defined(__linux__) && !defined(FTLC_ASAN_ARENA)
 #include <fcntl.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #if defined(__FTLC__)
@@ -434,6 +436,9 @@ struct Store {
     int statm = -1;
     std::atomic<usize> hand{0};
     std::atomic<int> evictors{0};
+    // Threads that keep the open blocks below the budget, so that the other threads seldom have to.
+    std::atomic<u32> sleeping{0}, calls{0};
+    int packers = 0;
     int mem = -1;
     bool started = false, off = false, heap = false;
     std::atomic<bool> paused{false};
@@ -452,10 +457,43 @@ Store& store() {
     return s;
 }
 
+// The lowest memory limit of the control groups of this process, or 'most'.
+i64 group_limit(i64 most) {
+    char text[4096];
+    int fd = ::open("/proc/self/cgroup", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return most;
+    long n = ::read(fd, text, sizeof text);
+    ::close(fd);
+    // A line is "number:controllers:path". The second version has the number 0 and no controllers.
+    for (StringView all(text, usize(max(n, 0l))); !all.empty();) {
+        const usize end = min(all.find('\n'), all.size());
+        StringView line = all.substr(0, end);
+        all.remove_prefix(min(end + 1, all.size()));
+        const usize a = line.find(':'), b = a == StringView::npos ? a : line.find(':', a + 1);
+        if (b == StringView::npos) continue;
+        StringView kind = line.substr(a + 1, b - a - 1), path = line.substr(b + 1);
+        if (!kind.empty() && kind != "memory") continue;
+        for (;;) {
+            while (path.ends_with('/')) path.remove_suffix(1);
+            char name[4400], number[32] = {};
+            std::snprintf(name, sizeof name, "/sys/fs/cgroup%s%.*s/%s", kind.empty() ? "" : "/memory", int(path.size()), path.data(),
+                          kind.empty() ? "memory.max" : "memory.limit_in_bytes");
+            if (fd = ::open(name, O_RDONLY | O_CLOEXEC); fd >= 0) {
+                // The word "max" is no number.
+                if (::read(fd, number, sizeof number - 1) > 0 && number[0] >= '0' && number[0] <= '9')
+                    most = min<i64>(most, i64(min<u64>(std::strtoull(number, nullptr, 10), INT64_MAX)));
+                ::close(fd);
+            }
+            if (path.empty()) break;
+            path = path.substr(0, path.rfind('/'));
+        }
+    }
+    return most;
+}
 i64 memory_limit() {
     if (const char* e = std::getenv("FTLC_COLD_MB"); e && *e) return i64(std::strtoll(e, nullptr, 10)) << 20;
     i64 pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
-    return max<i64>(pages > 0 && size > 0 ? pages * size / 16 * 11 : 0, i64{1} << 30);
+    return max<i64>(pages > 0 && size > 0 ? group_limit(pages * size) / 16 * 11 : 0, i64{1} << 30);
 }
 // Reads the resident memory and sets the budget from it. Returns false below the limit.
 bool measure() {
@@ -621,6 +659,43 @@ void evict(i64 goal, usize steps) {
     s.evictors.fetch_sub(1);
 }
 
+// The packers stop this far below the budget, and they start again at half of it.
+i64 headroom() { return store().limit / 64; }
+void* packer(void*) {
+    Store& s = store();
+    for (;;) {
+        const u32 call = s.calls;
+        if (!s.paused && s.open_bytes > s.budget - headroom()) {
+            s.evictors.fetch_add(1);
+            const usize n = s.chunks.load(std::memory_order_acquire);
+            for (usize visits = 2 * n; visits-- && !s.paused && s.open_bytes > s.budget - headroom();)
+                visit(*s.ring[s.hand.fetch_add(1, std::memory_order_relaxed) % n]);
+            s.evictors.fetch_sub(1);
+            measure();
+        }
+        s.sleeping.fetch_add(1);
+        syscall(SYS_futex, reinterpret_cast<u32*>(&s.calls), 0 /* FUTEX_WAIT */ | 128, call, nullptr, nullptr, 0);
+        s.sleeping.fetch_sub(1);
+    }
+}
+void call_packers() {
+    Store& s = store();
+    if (!s.packers || !s.sleeping || s.paused || s.open_bytes <= s.budget - headroom() / 2) return;
+    s.calls.fetch_add(1);
+    syscall(SYS_futex, reinterpret_cast<u32*>(&s.calls), 1 /* FUTEX_WAKE */ | 128, 1, nullptr, nullptr, 0);
+}
+void start_packers() {
+    Store& s = store();
+    for (int k = min(jobs(), 8) - 1; k > 0; --k) {
+        pthread_t t;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        s.packers += pthread_create(&t, &a, packer, nullptr) == 0;
+        pthread_attr_destroy(&a);
+    }
+}
+
 // The caller holds the chunk's lock.
 void restore_stored(Chunk& c, usize b) {
     Store& s = store();
@@ -683,6 +758,7 @@ bool restore(uptr addr) {
     if (was_stored && s.restores % 16 == 0) measure();
     // The heap can grow without a new arena.
     if (was_stored && s.heap && s.restores % 4096 == 0 && s.adding.try_lock()) scan(), s.adding.unlock();
+    if (was_stored) call_packers();
     // The limit holds: far above the budget a thread makes room before it goes on.
     if (i64 over = s.open_bytes - s.budget; was_stored && over > 0) evict(s.budget, over > s.limit / 32 ? 64 : 4);
     return true;
@@ -907,7 +983,10 @@ void add(void* chunk, Kind kind) {
             }
         }
     }
-    evict(s.budget - s.limit / 64, SIZE_MAX);
+    static const bool made = (start_packers(), true);
+    static_cast<void>(made);
+    call_packers();
+    evict(s.budget, SIZE_MAX);
 }
 
 void remove(void* chunk) {
