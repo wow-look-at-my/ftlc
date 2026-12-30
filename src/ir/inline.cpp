@@ -1913,38 +1913,37 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (Function* g : calls.of(all[k])) callee_ids[k].push_back(u32(id(g)));
     for (const Vec<u32>& c : callee_ids)
         for (u32 g : c) ++call_sites[g];
-    // The copies in a large program share one budget of page slots, and the smallest callees come first. The estimate of the
-    // machine code is no measure here: it leaves out much that takes memory. The limit changes only between
-    // sections, from the sizes of all functions: it does not depend on the threads.
-    u32 copy_limit = ~u32{0};
-    Vec<u32> sites_left = by_section ? call_sites : Vec<u32>();
+    // The copies in a large program share one budget of page slots. The estimate of the machine code is no measure here: it
+    // leaves out much that takes memory. A section gets the part of the open budget that its size is of the functions that are
+    // left, so what a section leaves or takes too much is spread over all later ones. In a section, a copy is worth its
+    // slots up to a limit, which is higher in a loop. The limit comes from the calls of the section before it changes: it
+    // does not depend on the threads.
     const bool budget = by_section && m.funcs.size() > copy_budget_program;
-    constexpr u32 free_copy = 4;
-    i64 slots_now = 0, slots_max = 0;
-    if (by_section) {
-        for (usize k = 0; k < n; ++k) slots_now += slots_of[k];
-        slots_max = slots_now + slots_now * FTLC_COPY_BUDGET / 100;
+    static const auto knob = [](const char* n, i64 d) { const char* v = std::getenv(n); return v ? std::atoll(v) : d; };
+    static const i64 k_budget = knob("K_BUDGET", FTLC_COPY_BUDGET), k_loop = knob("K_LOOP", 8), k_cold = knob("K_COLD", 0), k_free = knob("K_FREE", 4);
+    const u32 free_copy = u32(k_free);
+    const i64 loop_gain = k_loop;
+    i64 copy_limit = i64{1} << 40;
+    i64 budget_left = 0, slots_left = 0, slots_now = 0;
+    for (u32 s : slots_of) slots_now += s;
+    std::atomic<i64> spent{0};
+    if (budget) {
+        for (usize k = 0; k < n; ++k) slots_left += slots_of[k];
+        budget_left = slots_left * k_budget / 100;
     }
-    auto set_copy_limit = [&](usize first, usize last) {
-        if (!budget) return;
-        Vec<i64> cost(single_site_loop_limit + 1, 0);
-        for (usize k = 0; k < n; ++k)
-            if (u32 z = size_of[k]; sites_left[k] > 1 && z > free_copy && z < cost.size() && !always[k])
-                cost[z] += i64(sites_left[k]) * copy_of[k];
-        copy_limit = free_copy;
-        for (i64 room = slots_max - slots_now; copy_limit + 1 < cost.size() && (room -= cost[copy_limit + 1]) >= 0;) ++copy_limit;
-        for (usize s = first; s < last; ++s)
-            for (const Function* f : sccs[s])
-                for (u32 g : callee_ids[id(f)]) --sites_left[g];
+    // A copy that is free: the callee goes away, or it is not larger than the call.
+    auto unbudgeted = [&](const Function* g, u32 size, i64 live) {
+        return !budget || size <= free_copy || live == 1 || g->always_inline;
     };
+
     auto section_size = [&](usize first, usize last) {
         i64 size = 0;
         for (usize s = first; s < last; ++s)
             for (const Function* f : sccs[s]) size += slots_of[id(f)];
         return size;
     };
-    auto over_budget = [&](const Function* g, u32 size, i64 live) {
-        return size > copy_limit && live != 1 && !g->always_inline;
+    auto over_budget = [&](const Function* g, u32 size, i64 live, bool loop, bool cold) {
+        return !unbudgeted(g, size, live) && ((cold && !k_cold) || i64(copy_of[id(g)]) > copy_limit * (loop ? loop_gain : 1));
     };
     if (by_section)
         for (usize k = 0; k < m.funcs.size(); ++k)
@@ -1973,6 +1972,45 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             if (g == f0) recursive[g] = 1;
     }
     for (const Function* f : apart) recursive[id(f)] = 1;
+    auto set_copy_limit = [&](usize first, usize last) {
+        if (!budget) return;
+        Vec<Function*> funcs;
+        i64 size = 0;
+        for (usize s = first; s < last; ++s)
+            for (Function* f : sccs[s])
+                if (!f->blocks.empty() && !cut_dispatcher(*f)) funcs.push_back(f), size += slots_of[id(f)];
+        constexpr usize steps = 2048;
+        Vec<std::atomic<i64>> cost(steps + 1);
+        for_each_function(m, funcs, [&](const Function& f) {
+            BlockMap<u32> at(f.blocks.size() + 1);
+            Vec<i32> open(f.blocks.size() + 1, 0);
+            number_blocks(const_cast<Function&>(f));
+            for (usize k = 0; k < f.blocks.size(); ++k)
+                for (const Block* t : f.blocks[k]->succs)
+                    if (usize(t->id) <= k) ++open[t->id], --open[k + 1];
+            i32 depth = 0;
+            for (usize k = 0; k < f.blocks.size(); ++k) {
+                depth += open[k];
+                const Block* b = f.blocks[k];
+                if (b->cold || b->insts.back()->op == Op::Unreachable) continue;
+                for (const Inst* i : b->insts) {
+                    if (i->op != Op::Call || !inlining_edge(i, &f)) continue;
+                    const usize g = id(i->callee);
+                    if (g >= n || i->callee == &f || unbudgeted(i->callee, size_of[g], call_sites[g]) || recursive[g]) continue;
+                    if (size_of[g] > (depth ? loop_hinted_limit : inline_limit)) continue;
+                    const i64 gain = depth ? loop_gain : 1;
+                    cost[min<usize>(steps, usize((i64(copy_of[g]) + gain - 1) / gain))].fetch_add(copy_of[g], std::memory_order_relaxed);
+                }
+            }
+        });
+        const i64 share = slots_left > 0 ? i64(f64(max<i64>(budget_left, 0)) * f64(size) / f64(slots_left)) : 0;
+        slots_left -= size;
+        i64 room = share;
+        copy_limit = 0;
+        while (usize(copy_limit) + 1 < steps && (room -= cost[usize(copy_limit) + 1].load(std::memory_order_relaxed)) >= 0) ++copy_limit;
+        if (Cold::reports()) std::fprintf(stderr, "BUDGET share %lld of %lld, limit %lld\n", (long long)share, (long long)budget_left, (long long)copy_limit);
+        spent = 0;
+    };
     Vec<u32> level(sccs.size(), 0), scc_of(n + 1, 0);
     u32 levels = 0;
     for (usize s = 0, k = 0; s < sccs.size(); k += sccs[s].size(), ++s) {
@@ -2288,7 +2326,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                         && !(member_wrap[gp] && g->always_inline && gsz && gsz <= scc_always_limit && size < caller_cap
                              && (!in_scc_clone.contains(c) || wrap_grown + gsz <= scc_wrapper_budget)))
                         continue;
-                    if (over_budget(g, gsz, member_live_sites(g))) continue;
+                    if (over_budget(g, gsz, member_live_sites(g), in_loop.contains(c), site_cold())) continue;
                     u64 gframe = split ? frame_of[id(g)] : frame_bytes(*g);
                     if (!frame_fits(g, gframe)) continue;
                     if (forced && gframe > small_frame && frame_grown + gframe > recursive_frame_limit) continue;
@@ -2299,6 +2337,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     inl.size_dispatch_as_call = g->dispatch_targets >= 3 && !runs_every_iteration(*f, c->block);
                     inl.inline_call(c);
                     if (noreturn_blocks.contains(call_block)) noreturn_blocks.insert(inl.last_head());
+                    if (!unbudgeted(g, gsz, member_live_sites(g))) spent.fetch_add(copy_of[gi], std::memory_order_relaxed);
                     size += gsz;
                     frame_grown += gframe;
                     --delta[u32(gi)];
@@ -2544,12 +2583,13 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 if (ok && by_section && !g->always_inline && !ai_chain && !vector && !intrinsic[gi] && gs > cold_inline_cost
                     && live_sites(g) != 1 && !hot(c) && !in_loop.contains(c) && !in_loop_by_order(c))
                     ok = false;
-                if (ok && !ai_chain && !intrinsic[gi] && over_budget(g, gs, live_sites(g))) ok = false;
+                if (ok && budget && !ai_chain && !intrinsic[gi] && over_budget(g, gs, live_sites(g), in_loop.contains(c) || in_loop_by_order(c), site_cold())) ok = false;
                 if (!ok) continue;
                 if (!f->is_runtime && (g->attrs & FnAttr::Const) && g->is_runtime && !vector_only) {
                     c->late = true, late_calls.store(true, std::memory_order_relaxed), f->late_size += gs;
                     continue;
                 }
+                if (budget && !unbudgeted(g, gs, live_sites(g))) spent.fetch_add(copy_of[gi], std::memory_order_relaxed);
                 bool cold_site = !vector_only && site_cold();
                 if (!vector_only && g->always_inline && size <= 2 * always_inline_cost
                     && !f->is_runtime && !recursive[id(f)] && !f->always_inline)
@@ -2823,14 +2863,15 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         }
         if (!by_section) continue;
         slots_now += section_size(first, section_end[part]) - size_before;
+        budget_left -= spent;
         release_dead(first, section_end[part]), end_section();
         if (Cold::reports()) {
             const Function* big = nullptr;
             for (usize s = first; s < section_end[part]; ++s)
                 for (const Function* f : sccs[s])
                     if ((!big || slots_of[id(f)] > slots_of[id(big)]) && !f->blocks.empty()) big = f;
-            std::fprintf(stderr, "SECTION %zu of %zu: copies up to %u, slots %lld of %lld; largest function %u: %s\n", part + 1, section_end.size(),
-                         copy_limit, (long long)slots_now, (long long)slots_max, big ? slots_of[id(big)] : 0, big ? String(big->name).c_str() : "");
+            std::fprintf(stderr, "SECTION %zu of %zu: copies up to %u, slots %lld, copied %lld; largest function %u: %s\n", part + 1, section_end.size(),
+                         u32(copy_limit), (long long)slots_now, (long long)spent.load(), big ? slots_of[id(big)] : 0, big ? String(big->name).c_str() : "");
             Cold::report("section");
         }
     }
