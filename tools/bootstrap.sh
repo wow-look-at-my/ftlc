@@ -20,7 +20,7 @@ while [ $# -gt 0 ]; do
 			echo "  --seed <ftlc>        build stage 1 with an installed ftlc (default: g++-14, or \$CXX)"
 			echo "  --fetch-seed         download the upstream $seed_version x64-linux release, check its SHA-256, use it as the seed"
 			echo "  --fast               stop at build/stage1: no runtime memo, no stage 3"
-			echo "  --targets            also build dist/ for every target in checksums.txt"
+			echo "  --targets            also build dist/ for every target of a release"
 			echo "  --check-checksums    --targets, then fail if dist/ differs from checksums.txt"
 			echo "  --update-checksums   --targets, then rewrite checksums.txt from dist/"
 			exit 0 ;;
@@ -84,10 +84,11 @@ cmp build/stage2 build/stage3
 echo "bootstrap: build/stage2 is ready (stage 3 is the same bytes)"
 [ -n "$targets" ] || exit 0
 
+names="ftlc-x64-linux ftlc-a64-linux ftlc-a64-macos ftlc-x64-windows"
 rm -rf dist
 mkdir -p dist
-while read -r sum name; do
-	name=${name#\*} target=${name#ftlc-} target=${target%.exe}
+for name in $names; do
+	target=${name#ftlc-} target=${target%.exe}
 	if [ "$target" = x64-linux ]; then cp build/stage2 "dist/$name"; continue; fi
 	arch=${target%%-*} os=${target#*-} gen=build/gen/$target
 	defines="-DFTL_ARCH_${arch^^} -DFTL_OS_${os^^}"
@@ -102,9 +103,9 @@ while read -r sum name; do
 	esac
 	"build/cross-$target" $flags $hosted $defines -Isrc -I"$gen" src/unity.cpp -o "build/$target/ftlc"
 	cp "build/$target/ftlc" "dist/$name"
-done < checksums.txt
+done
 
-sums=$(cd dist && sha256sum $(sed 's/^[0-9a-f]* \*\{0,1\} *//' ../checksums.txt))
+sums=$(cd dist && sha256sum $names)
 if [ -n "$update" ]; then
 	printf '%s\n' "$sums" | tee checksums.txt
 	echo "bootstrap: checksums.txt rewritten"
