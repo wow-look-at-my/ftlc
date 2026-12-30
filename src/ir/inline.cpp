@@ -1903,20 +1903,6 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (const Function* f : sccs[s]) size += slots_of[id(f)];
         return size;
     };
-    // For the log: the live functions of a section, their instructions and blocks, and the room of their pages.
-    struct Census {
-        usize funcs = 0, insts = 0, blocks = 0, room = 0, lists = 0;
-    };
-    auto census = [&](usize first, usize last) {
-        Census c;
-        for (usize s = first; s < last && Cold::reports(); ++s)
-            for (const Function* f : sccs[s]) {
-                c.funcs += !f->blocks.empty(), c.blocks += f->blocks.size();
-                for (const Block* b : f->blocks) c.insts += b->insts.size(), c.lists += b->insts.capacity() * sizeof(Inst*);
-                for (const BodyPage* p = f->pages.first; p; p = p->next) c.room += usize{p->slots} * BodyPage::slot_size;
-            }
-        return c;
-    };
     auto over_budget = [&](const Function* g, u32 size, i64 live) {
         return size > copy_limit && live != 1 && !g->always_inline;
     };
@@ -2762,7 +2748,6 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (by_section) start_section(u32(part));
         i64 size_before = 0;
         if (by_section) size_before = section_size(first, section_end[part]), set_copy_limit(first, section_end[part]);
-        const Census old = by_section ? census(first, section_end[part]) : Census{};
         Vec<Vec<u32>> waves(levels);
         for (usize s = first; s < section_end[part]; ++s) waves[level[s]].push_back(u32(s));
         for (Vec<u32>& wave : waves) {
@@ -2805,9 +2790,6 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     if ((!big || slots_of[id(f)] > slots_of[id(big)]) && !f->blocks.empty()) big = f;
             std::fprintf(stderr, "SECTION %zu of %zu: copies up to %u, slots %lld of %lld; largest function %u: %s\n", part + 1, section_end.size(),
                          copy_limit, (long long)slots_now, (long long)slots_max, big ? slots_of[id(big)] : 0, big ? String(big->name).c_str() : "");
-            const Census now = census(first, section_end[part]);
-            std::fprintf(stderr, "SECTION functions %zu to %zu, instructions %zu to %zu, blocks %zu to %zu, pages %zu to %zu MB, lists %zu to %zu MB\n", old.funcs, now.funcs,
-                         old.insts, now.insts, old.blocks, now.blocks, old.room >> 20, now.room >> 20, old.lists >> 20, now.lists >> 20);
             Cold::report("section");
         }
     }
@@ -2890,8 +2872,11 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 if (i->op == Op::Call) callees[k].push_back(i->callee);
         if (by_section) m.funcs[k]->global_uses = scan_global_uses(*m.funcs[k], m.globals.size());
     };
+    Vec<Function*> changed_funcs;
+    Vec<u32> changed_pos;
     for (usize k = 0; k < m.funcs.size(); ++k)
-        if (changed_here[k]) rescan(k);
+        if (changed_here[k]) changed_funcs.push_back(m.funcs[k]), changed_pos.push_back(u32(k));
+    for_each_function(m, changed_funcs, [&](Function&, usize k) { rescan(changed_pos[k]); });
     if (!vector_only) {
         auto deferred = [&](const Inst* c) {
             const Function* g = c->op == Op::Call ? c->callee : nullptr;
