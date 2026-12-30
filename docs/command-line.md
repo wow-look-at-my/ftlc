@@ -55,7 +55,7 @@ The file is written at the link: with `-c` there is nothing to write.
 
 The link compiles the whole program in one process. A very large program can need more memory than the machine has. On Linux, `ftlc` then packs its unused tables in memory. It unpacks a table at the next use. The executable is the same. The link takes longer.
 
-The packing starts when the process passes 11/16 of the machine's memory.
+The packing starts when the process passes 11/16 of the machine's memory, or of the memory limit of its control group when that is lower.
 
 `FTLC_COLD_MB=<n>` sets another limit in MiB. `ftlc --time` prints the memory after each phase.
 

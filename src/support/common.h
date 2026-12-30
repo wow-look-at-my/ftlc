@@ -143,7 +143,7 @@ class Arena {
     usize cur_ = 0, end_ = 0;
     Use use_;
     // The number of pieces so far.
-    static constexpr u8 own_chunks = 4;
+    static constexpr u8 own_chunks = 16;
     u8 pieces_ = 0;
     u32 tag_ = 0;
 };

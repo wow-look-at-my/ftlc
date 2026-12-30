@@ -20,7 +20,7 @@ The shim needs Node.
 
 ## Memory
 
-The link compresses the data it does not use at the moment. The limit is a share of the machine's memory. Set `FTLC_COLD_MB` when a container has less than the machine reports.
+The link compresses the data it does not use at the moment. The limit is a share of the machine's memory, or of the container's. `FTLC_COLD_MB` sets another limit, in MiB.
 
 ```bash
 export FTLC_COLD_MB=11000

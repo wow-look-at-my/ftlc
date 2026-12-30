@@ -92,7 +92,7 @@ void pack_plain_arenas() {
 }
 // A small program needs little of each kind. So the first pieces of an arena are parts of the plain one.
 void Arena::grow(usize size, usize align) {
-    const usize piece = usize{64} << (10 + pieces_);
+    constexpr usize piece = usize{64} << 10;
     if (pieces_ < own_chunks && size + align <= piece) {
         ++pieces_;
         cur_ = reinterpret_cast<usize>(thread_arena.alloc(piece, 64)), end_ = cur_ + piece;
