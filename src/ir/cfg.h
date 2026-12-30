@@ -222,7 +222,8 @@ void gather_lists(Function& f);
 void move_body(Function& f, Arena* into = nullptr, bool recycle = true);
 // The same, next to the bodies that this thread finished before.
 void finish_body(Function& f);
-void move_to_sections(const Vec<Function*>& funcs, const Vec<u32>& section, u32 sections);
+void move_to_sections(Module& m, const Vec<Function*>& funcs, const Vec<u32>& section, u32 sections,
+                      const std::function<void(Function&, usize)>& before);
 void start_section(u32 section);
 // Each body of the section is finished.
 void end_section();

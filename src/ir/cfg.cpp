@@ -619,10 +619,13 @@ void finish_body(Function& f) {
 }
 
 // Moves all bodies from their first memory to that of their sections.
-void move_to_sections(const Vec<Function*>& funcs, const Vec<u32>& section, u32 sections) {
+void move_to_sections(Module& m, const Vec<Function*>& funcs, const Vec<u32>& section, u32 sections,
+                      const std::function<void(Function&, usize)>& before) {
 #if defined(FTL_CHECKED) || defined(FTLC_ASAN_ARENA)
-    static_cast<void>(funcs), static_cast<void>(section), static_cast<void>(sections);
+    static_cast<void>(section), static_cast<void>(sections);
+    for_each_function(m, funcs, before);
 #else
+    static_cast<void>(m);
     u64 work = 0;
     for (const Function* f : funcs) work += u64{f->pages.count} * 64;
     Vec<u32> order = Cold::address_order(funcs.size(), [&](usize k) { return funcs[k]->pages.first; });
@@ -633,6 +636,7 @@ void move_to_sections(const Vec<Function*>& funcs, const Vec<u32>& section, u32 
         thread_local u32 move = 0;
         if (u32 now = moves; std::exchange(move, now) != now) to.clear();
         while (to.size() < sections) to.push_back(Arena(Arena::Pages, u32(to.size() + 1)));
+        before(*funcs[k], k);
         move_body(*funcs[k], &to[section[k]], false);
     });
     for (Vec<BodyPage*>& l : shared_pages) l.clear();

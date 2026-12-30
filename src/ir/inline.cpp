@@ -327,11 +327,16 @@ static bool cut_dispatcher(const Function& f) { return f.dispatch_targets >= 3; 
 class CallLists {
    public:
     // With cut, a dispatcher of several functions has no edges to them. Else most of a large program is one cycle.
-    explicit CallLists(Module& m, bool every = false, bool cut = false)
+    // The walk also gives each function to 'also'.
+    explicit CallLists(Module& m, bool every = false, bool cut = false) : CallLists(m, every, cut, [](Function&, usize) {}) {}
+    CallLists(Module& m, bool every, bool cut, auto also)
         : cut_(cut), lists_(m.funcs.size()), every_(every ? m.funcs.size() : 0) {
         const Vec<Function*>& funcs = m.funcs;
         for (usize k = 0; k < funcs.size(); ++k) pos_.emplace(funcs[k], u32(k));
-        for_each_function(m, funcs, [&](Function& f, usize k) { lists_[k] = scan(&f, every ? &every_[k] : nullptr); });
+        for_each_function(m, funcs, [&](Function& f, usize k) {
+            also(f, k);
+            lists_[k] = scan(&f, every ? &every_[k] : nullptr);
+        });
     }
     CallLists(Module& m, Vec<Vec<Function*>>&& every) : cut_(false), lists_(m.funcs.size()), every_(std::move(every)) {
         const Vec<Function*>& funcs = m.funcs;
@@ -1646,16 +1651,17 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     const usize section_insts = usize{1} << (large_program ? 21 : 12);
     Vec<u32> body_size;
     Vec<u8> vector_insts;
+    auto scan_insts = [&](Function& f, usize k) {
+        vector_insts[k] = has_vector_insts(&f);
+        if (!by_section) return;
+        for (const Block* b : f.blocks) body_size[k] += u32(b->insts.size());
+    };
     if (scan) {
         vector_insts = std::move(scan->vector_insts);
     } else {
         if (by_section) body_size.assign(m.funcs.size(), 0);
         vector_insts.assign(m.funcs.size(), 0);
-        for_each_function(m, m.funcs, [&](Function& f, usize k) {
-            vector_insts[k] = has_vector_insts(&f);
-            if (!by_section) return;
-            for (const Block* b : f.blocks) body_size[k] += u32(b->insts.size());
-        });
+        if (vector_only) for_each_function(m, m.funcs, scan_insts);
     }
     UnorderedSet<const Function*> forced_set;
     Atomic<bool> vector_inlined = false;
@@ -1695,7 +1701,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (!program_vectors && forced_set.empty()) return false;
     }
     auto forced = [&](const Function* g) { return forced_set.contains(g); };
-    CallLists calls = scan ? CallLists(m, std::move(scan->callees)) : CallLists(m, vector_only || by_section, by_section);
+    CallLists calls = scan ? CallLists(m, std::move(scan->callees))
+        : vector_only ? CallLists(m, true)
+                      : CallLists(m, by_section, by_section, scan_insts);
     Vec<u8> keep;
     if (vector_only) {
         usize nf = m.funcs.size();
@@ -1764,8 +1772,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 (f->is_runtime && !f->declared_inline ? runtime_vector : intrinsic)[id(f)] = 1;
         }
     Vec<usize> section_end;
+    Vec<u32> part;
     if (by_section) {
-        Vec<u32> part;
         usize insts = 0;
         for (usize s = 0; s < sccs.size(); ++s) {
             for (const Function* f : sccs[s]) {
@@ -1775,7 +1783,6 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             if (insts < section_insts && s + 1 < sccs.size()) continue;
             section_end.push_back(s + 1), insts = 0;
         }
-        move_to_sections(all, part, u32(section_end.size()));
     } else section_end.push_back(sccs.size());
     auto vector_code = [&](Function* g, bool loop) {
         usize k = id(g);
@@ -1853,12 +1860,14 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     if (!vector_only)
         for (Function* f : all)
             if (is_strlen(f)) finish_function(strlen_fn = f, false);
-    for_each_function(m, all, [&](Function& f, usize k) {
+    auto measure = [&](Function& f, usize k) {
         if ((!vector_only || intrinsic[k] || forced(&f)) && &f != strlen_fn) finish_function(&f, false);
         always[k] = f.always_inline;
         if (u32 p = calls.position(&f); p != ~u32{0})
             for (Function* g : calls.of_listed(p)) callee_ids[k].push_back(u32(id(g)));
-    });
+    };
+    if (by_section) move_to_sections(m, all, part, u32(section_end.size()), measure);
+    else for_each_function(m, all, measure);
     for (usize k = 0; k < n; ++k)
         if (calls.position(all[k]) == ~u32{0})
             for (Function* g : calls.of(all[k])) callee_ids[k].push_back(u32(id(g)));
@@ -1915,13 +1924,19 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         for (usize k = 0; k < m.funcs.size(); ++k)
             if (cut_dispatcher(*m.funcs[k]))
                 for (const Function* g : calls.every_listed(k)) ++call_sites[id(g)];
-    Vec<u32> local_sites(n + 1, 0);
-    for (usize k = 0; k < n && !vector_only; ++k)
-        if (size_of[k] <= inline_limit && any_of(callee_ids[k], [&](u32 g) { return param_mem[g] != 0; }))
-            for (const Inst* i : insts_of(*all[k]))
+    Vec<std::atomic<u32>> local_sites(n + 1);
+    if (!vector_only) {
+        Vec<Function*> callers;
+        for (usize k = 0; k < n; ++k)
+            if (size_of[k] <= inline_limit && any_of(callee_ids[k], [&](u32 g) { return param_mem[g] != 0; }))
+                callers.push_back(all[k]);
+        for_each_function(m, callers, [&](const Function& f) {
+            for (const Inst* i : insts_of(f))
                 if (u32 g = i->op == Op::Call ? u32(id(i->callee)) : n; g < n && param_mem[g]
                     && local_arg_credit(i, param_mem[g], all[g]->in_class))
-                    ++local_sites[g];
+                    local_sites[g].fetch_add(1, std::memory_order_relaxed);
+        });
+    }
     Vec<u8> recursive(n + 1, 0);
     Vec<u8> ai_wrapper(n + 1, 0);
     for (auto& scc : sccs) {
@@ -2413,7 +2428,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     && !site_cold())
                     ok = true;
                 if (!ok && !vector_only && local_args && gs <= loop_hinted_limit && size <= inline_limit
-                    && local_sites[gi] <= local_copies && !g->tmpl_inst && !g->in_class && !recursive[gi] && !g->is_runtime
+                    && local_sites[gi].load(std::memory_order_relaxed) <= local_copies && !g->tmpl_inst && !g->in_class && !recursive[gi] && !g->is_runtime
                     && !site_cold())
                     ok = true;
                 if (!ok && !vector_only && (g->declared_inline || vector_code(g, true))
