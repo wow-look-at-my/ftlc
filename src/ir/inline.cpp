@@ -1919,15 +1919,16 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     // they gain the most for a slot. The limit changes only between the levels of the call graph: it does not depend on
     // the threads.
     const bool budget = by_section && m.funcs.size() > copy_budget_program;
-    constexpr u32 free_copy = always_inline_cost;
+    constexpr u32 free_copy = always_inline_cost, free_slots = 64;
     u32 copy_limit = ~u32{0}, lowest_limit = 0, highest_limit = 0;
     i64 budget_left = 0, slots_left = 0, slots_now = 0;
     for (u32 s : slots_of) slots_now += s;
     std::atomic<i64> spent{0};
     if (budget) slots_left = slots_now, budget_left = slots_now * FTLC_COPY_BUDGET / 100;
-    // These copies are outside the budget: the callee goes away, or it is no larger than its call.
+    // These copies are outside the budget: the callee goes away, or it is no larger than its call. The cost can be that of the
+    // part that stays when an argument is known: the copy still takes the slots of the whole callee first.
     auto unbudgeted = [&](const Function* g, u32 size, i64 live) {
-        return !budget || size <= free_copy || live == 1 || g->always_inline;
+        return !budget || (size <= free_copy && copy_of[id(g)] <= free_slots) || live == 1 || g->always_inline;
     };
     auto over_budget = [&](const Function* g, u32 size, i64 live, bool cold) {
         return !unbudgeted(g, size, live) && (cold || copy_of[id(g)] > copy_limit);
@@ -1975,7 +1976,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         levels = max(levels, level[s] + 1);
     }
     // The calls of a section that a copy can replace, for each level of the call graph: the size of each copy.
-    constexpr u32 copy_sizes = 1024;
+    constexpr u32 copy_sizes = 256;
     Vec<Vec<u32>> open_copies;
     Vec<i64> ahead;
     i64 share = 0;
@@ -1989,8 +1990,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (const Function* f : sccs[s]) {
                 size += slots_of[id(f)];
                 for (u32 g : callee_ids[id(f)]) {
-                    if (g >= n || scc_of[g] == s || recursive[g] || always[g] || call_sites[g] == 1 || size_of[g] <= free_copy
-                        || size_of[g] > inline_limit || copy_of[g] >= copy_sizes)
+                    if (g >= n || scc_of[g] == s || recursive[g] || always[g] || call_sites[g] == 1
+                        || (size_of[g] <= free_copy && copy_of[g] <= free_slots) || size_of[g] > inline_limit || copy_of[g] >= copy_sizes)
                         continue;
                     open_copies[level[s]].push_back(copy_of[g]);
                     ahead[copy_of[g]] += copy_of[g];
@@ -2075,6 +2076,11 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         u32 t = scc_of[id(g)];
         return t == s || Pair<u32, u32>{part_of[t], level[t]} < Pair<u32, u32>{part_of[s], level[s]};
     };
+    // The call graph has no calls of a cut dispatcher, so it shows no cycle through one. A function is open when it has a call
+    // from the copy of a dispatcher to a function that is not done before it. Each hidden cycle goes through a dispatcher or an
+    // open function. A call that came with the copy of one of them copies no other: the copies come to an end.
+    Vec<u8> open(by_section ? n + 1 : 0, 0);
+    auto hides_calls = [&](const Function* g) { return by_section && (cut_dispatcher(*g) || open[id(g)]); };
     auto process = [&](usize s, TaskQueue& helpers) {
         const Vec<Function*>& scc = sccs[s];
         if (!vector_only)
@@ -2151,6 +2157,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             inl.splice = vector_only;
             Vec<Inst*> calls;
             UnorderedSet<Inst*> cloned_from_recursive;
+            // These calls came with the copy of a dispatcher, or of a function that is open.
+            UnorderedSet<const Inst*> cloned_from_dispatcher;
             UnorderedSet<Inst*> in_scc_clone;
             UnorderedSet<Inst*> forced_exposed;
             UnorderedMap<Inst*, i32> in_loop;
@@ -2357,6 +2365,12 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     continue;
                 }
                 bool from_recursive_clone = cloned_from_recursive.contains(c);
+                const bool from_dispatcher = cloned_from_dispatcher.contains(c), dispatcher = hides_calls(g);
+                if (dispatcher && from_dispatcher) {
+                    if (Facts::on && !vector_only) [[unlikely]]
+                        Facts::not_inlined(*f, *g, c, "it hides a call cycle, exposed by inlining a dispatcher (one level)");
+                    continue;
+                }
                 if (recursive[gi] && from_recursive_clone) {
                     if (Facts::on && !vector_only) [[unlikely]]
                         Facts::not_inlined(*f, *g, c, "recursive, exposed by inlining a recursive callee (one level)");
@@ -2618,6 +2632,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                         if (i->op == Op::Call && inlining_edge(i, f)) {
                             if (!done_before(i->callee, s)) {
                                 ++delta[u32(id(i->callee))];
+                                if (by_section) open[id(f)] = 1;
                                 continue;
                             }
                             if (g->late_size && !f->is_runtime && !vector_only && !m.optimize_size
@@ -2633,6 +2648,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                             calls.push_back(i);
                             ++delta[u32(id(i->callee))];
                             if (recursive[gi] || from_recursive_clone) cloned_from_recursive.insert(i);
+                            if (dispatcher || from_dispatcher) cloned_from_dispatcher.insert(i);
                             if (auto d = in_loop.find(c); d != in_loop.end()) in_loop[i] = d->second;
                             if (inline_notes_on && (note_loop.contains(c) || in_loop.contains(c))) [[unlikely]] {
                                 if (note_loop.contains(c)) note_loop.insert(i);
