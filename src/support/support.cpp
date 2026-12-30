@@ -90,6 +90,16 @@ void pack_plain_arenas() {
     }
     for (void* m : all) Cold::add(m, Cold::Kind::Names);
 }
+// A small program needs little of each kind. So the first piece of an arena is a part of the plain one.
+void Arena::grow(usize size, usize align) {
+    constexpr usize first_piece = usize{64} << 10;
+    if (!std::exchange(begun_, true) && size + align <= first_piece) {
+        cur_ = reinterpret_cast<usize>(thread_arena.alloc(first_piece, 64)), end_ = cur_ + first_piece;
+        return;
+    }
+    usize chunk = max(size + align, chunk_size);
+    cur_ = reinterpret_cast<usize>(chunk == chunk_size ? new_chunk() : std::malloc(chunk)), end_ = cur_ + chunk;
+}
 void* Arena::new_chunk() {
     void* m = new_arena_chunk();
     if (use_ != Plain)
