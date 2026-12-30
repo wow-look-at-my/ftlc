@@ -309,7 +309,7 @@ Type* Parser::member_ptr_type(Type* cls, Type* member, bool const_fn) {
     }
     t->ptr_cache = nullptr;
     t->unq = t->quals = nullptr;
-    t->mem_of = cls;
+    t->more().mem_of = cls;
     if ((const_fn || member->fn_const) && cxx() && member->kind == TypeKind::Func)
         t->pcv = Type::cv_const;
     if (member->fn_vol && cxx() && member->kind == TypeKind::Func) t->pcv |= Type::cv_volatile;
@@ -643,7 +643,7 @@ Expr* Parser::resolve_member_fn_pointer(Expr* e, Type* to) {
     if (mfp_overloads_.empty()) return e;
     auto it = mfp_overloads_.find(e);
     if (it == mfp_overloads_.end()) return e;
-    if (!to->mem_of) {
+    if (!to->mem_of()) {
         for (Func* s : it->second.all)
             if (s->is_static && !s->inst_of && (deduce_ret_now(s), same_or_drops_nx(s->ty, to->base))) return use(s), func_address(s, e->loc);
             else if (s->static_lambda && func_has_type(s, to->base)) return closure_to_fn_ptr(s->cls, own_fn_type(s), e->loc);
@@ -663,7 +663,7 @@ Expr* Parser::resolve_member_fn_pointer(Expr* e, Type* to) {
 }
 
 Func* Parser::member_fn_overload_for(Expr* e, Type* to) {
-    if (mfp_overloads_.empty() || e->kind != ExprKind::Int || !to->mem_of || to->kind != TypeKind::Ptr
+    if (mfp_overloads_.empty() || e->kind != ExprKind::Int || !to->mem_of() || to->kind != TypeKind::Ptr
         || to->base->kind != TypeKind::Func)
         return nullptr;
     auto it = mfp_overloads_.find(e);
@@ -718,24 +718,24 @@ Func* Parser::member_fn_overload_for(Expr* e, Type* to) {
 
 Expr* Parser::apply_member_ptr(Expr* obj, bool via_ptr, Expr* pm, SrcLoc loc) {
     Type* mt = pm->ty;
-    if (!mt->mem_of && via_ptr && cxx() && mt->is_class())
-        if (Func* m = operand_conversion(pm, [](Type* r) { return unref(r)->mem_of != nullptr; }))
+    if (!mt->mem_of() && via_ptr && cxx() && mt->is_class())
+        if (Func* m = operand_conversion(pm, [](Type* r) { return unref(r)->mem_of() != nullptr; }))
             pm = rvalue(conversion_call(m, pm, pm->loc)), mt = pm->ty;
-    if (!mt->mem_of) fatal(loc, "right operand of .* / ->* is not a pointer to member");
+    if (!mt->mem_of()) fatal(loc, "right operand of .* / ->* is not a pointer to member");
     Expr* op = via_ptr ? rvalue(obj) : addr_of(obj->is_lvalue() ? obj : materialize(obj));
     if (op->ty->is_class()) {
-        Expr* c = user_conversion(op, ptr(mt->mem_of));
-        if (!c) c = user_conversion(op, ptr(qual(mt->mem_of, Type::cv_const)));
+        Expr* c = user_conversion(op, ptr(mt->mem_of()));
+        if (!c) c = user_conversion(op, ptr(qual(mt->mem_of(), Type::cv_const)));
         if (!c) fatal(loc, "->* on a class object is not supported by FTLC yet");
         op = rvalue(c);
     }
     if (op->ty->kind != TypeKind::Ptr || !op->ty->base->is_class())
         fatal(loc, "left operand of .* / ->* is not a class object or a pointer to one");
-    if (op->ty->base->sd != mt->mem_of->sd) {
-        if (!is_base_of(mt->mem_of, op->ty->base, nullptr))
+    if (op->ty->base->sd != mt->mem_of()->sd) {
+        if (!is_base_of(mt->mem_of(), op->ty->base, nullptr))
             return soft_error(loc, "pointer to member of a class that is not the object's class or a base of it");
-        if (!check_base_access(mt->mem_of, op->ty->base, loc)) return int_lit(0, int_type, loc);
-        op = upcast(op, mt->mem_of);
+        if (!check_base_access(mt->mem_of(), op->ty->base, loc)) return int_lit(0, int_type, loc);
+        op = upcast(op, mt->mem_of());
     }
     if (mt->kind == TypeKind::Ptr) {
         bool rv = false;
@@ -744,21 +744,21 @@ Expr* Parser::apply_member_ptr(Expr* obj, bool via_ptr, Expr* pm, SrcLoc loc) {
         bool vobj = cxx() && !(mt->pcv & Type::cv_volatile) && (via_ptr ? points_to_vol(obj) : obj_vol(obj));
         if (vobj && !sfinae_)
             fatal(loc, "cannot call a non-volatile member function through a pointer on a volatile '{}'",
-                  Types::display(mt->mem_of));
+                  Types::display(mt->mem_of()));
         if ((mt->mref == 2 && !rv) || (mt->mref == 1 && rv && (mt->pcv & (Type::cv_const | Type::cv_volatile)) != Type::cv_const)
             || cobj || vobj) {
             if (sfinae_) sfinae_fail_ = true;
             else if (cobj)
                 fatal(loc, "cannot call a non-const member function through a pointer on a const '{}'",
-                      Types::display(mt->mem_of));
+                      Types::display(mt->mem_of()));
             else fatal(loc, "pointer to {}-qualified member function called on an {}", mt->mref == 1 ? "&" : "&&", rv ? "rvalue" : "lvalue");
         }
         Type* bt = node_arena().make<Type>();
         bt->kind = TypeKind::Void;
-        bt->mem_of = mt->mem_of;
+        bt->more().mem_of = mt->mem_of();
         bt->base = mt->base;
         Expr* b = mk(ExprKind::Comma, bt, loc);
-        b->a = cast(op, ptr(mt->mem_of));
+        b->a = cast(op, ptr(mt->mem_of()));
         b->b = pm;
         return b;
     }
@@ -777,8 +777,8 @@ Expr* Parser::apply_member_ptr(Expr* obj, bool via_ptr, Expr* pm, SrcLoc loc) {
 }
 
 Expr* Parser::member_ptr_conversion(Expr* e, Type* to) {
-    Type* from_cls = e->ty->mem_of;
-    Type* to_cls = to->mem_of;
+    Type* from_cls = e->ty->mem_of();
+    Type* to_cls = to->mem_of();
     if ((e->ty->kind == TypeKind::Ptr) != (to->kind == TypeKind::Ptr)) return nullptr;
     u32 off = 0, vo = 0;
     i64 delta;
@@ -1179,7 +1179,7 @@ Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
              && ((c->kind != ExprKind::FuncRef && c->ty->kind == TypeKind::Ptr && c->ty->base->kind == TypeKind::Func
                   && !(same_signature(c->ty->base, fty) && same_type(c->ty->base->base, fty->base)
                        && c->ty->base->nx == fty->nx && !ret_cv_differs(c->ty->base)))
-                 || c->ty->mem_of)) {
+                 || c->ty->mem_of())) {
         if (!fn_) {
             c = lib_call("__ftl_fp_wrap", {c}, loc);
         } else {

@@ -251,7 +251,7 @@ Expr* Parser::steal_temp(Expr* l, Expr* r) {
     if (!rv) return nullptr;
     if (!cxx() || rv->kind != ExprKind::Var || r->ty->kind != l->ty->kind) return nullptr;
     Var* t = rv->var;
-    if (!t->prvalue || t->alias || t->in_return_slot || t->no_dtor || t->global || !same_type(t->ty, l->ty))
+    if (!t->prvalue || t->alias() || t->in_return_slot || t->no_dtor || t->global || !same_type(t->ty, l->ty))
         return nullptr;
     if (std::find(temps_.rbegin(), temps_.rend(), t) == temps_.rend()) return nullptr;
     const Expr* pin = l->kind == ExprKind::Deref ? l->a : nullptr;
@@ -1740,7 +1740,7 @@ Expr* Parser::vector_push(Expr* v, Expr* x, SrcLoc loc, bool ordered, InitKind k
         Expr* last = x;
         for (; last->kind == ExprKind::Comma; last = last->b) pre = comma(pre, last->a);
         Var* tv = last->kind == ExprKind::Var ? last->var : nullptr;
-        if (tv && tv->prvalue && !tv->alias && !tv->at_ptr() && !last->xvalue && last->ty->kind == TypeKind::Struct
+        if (tv && tv->prvalue && !tv->alias() && !tv->at_ptr() && !last->xvalue && last->ty->kind == TypeKind::Struct
             && !inert_push_arg(x, tv)) {
             if (observable() || has_exc_ || last->ty->sd != et->sd) {
                 Expr* xv = var_ref(tv, loc);
@@ -3577,11 +3577,11 @@ Expr* Parser::finish_hooked_call(u32 sym, Vec<Expr*>& a, bool qualified, bool ad
 Expr* Parser::invoke_expand(Vec<Expr*>& a, SrcLoc loc) {
     Expr* f = a[0];
     Vec<Expr*> rest(a.begin() + 1, a.end());
-    if (f->ty->mem_of) {
+    if (f->ty->mem_of()) {
         if (rest.empty()) fatal(loc, "invoke of a member pointer needs an object");
         Expr* obj = rest[0];
         rest.erase(rest.begin());
-        Type* mc = f->ty->mem_of;
+        Type* mc = f->ty->mem_of();
         if (obj->ty->is_class() && obj->ty->sd->tmpl && obj->ty->sd->tmpl->runtime
             && interner().name(obj->ty->sd->tmpl->name) == "reference_wrapper") {
             Vec<Expr*> none;
@@ -3593,7 +3593,7 @@ Expr* Parser::invoke_expand(Vec<Expr*>& a, SrcLoc loc) {
             else if (Expr* d = user_operator("operator*", {obj}, loc)) obj = d;
         }
         Expr* b = apply_member_ptr(obj, obj->ty->kind == TypeKind::Ptr, rvalue(f), loc);
-        if (b->ty->kind != TypeKind::Void || !b->ty->mem_of) {
+        if (b->ty->kind != TypeKind::Void || !b->ty->mem_of()) {
             if (rest.empty()) return b;
             return soft_error(loc, "invoke of a pointer to data member with arguments");
         }

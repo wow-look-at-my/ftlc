@@ -504,10 +504,10 @@ struct Loader {
             case TypeKind::Float:
             case TypeKind::Double: return TC::Float;
             case TypeKind::Ptr:
-                if (plain_char(t->base) && !t->mem_of) return TC::CStr;
+                if (plain_char(t->base) && !t->mem_of()) return TC::CStr;
                 type_fail("a pointer other than 'const char*' cannot be loaded ('" + Types::display(t) + "')");
             case TypeKind::Array:
-                if (t->vla) type_fail("a variable-length array cannot be loaded");
+                if (t->vla()) type_fail("a variable-length array cannot be loaded");
                 return plain_char(Types::unqual(t->base)) ? TC::CharArr : TC::Array;
             case TypeKind::Ref: type_fail("a reference cannot be loaded ('" + Types::display(t) + "')");
             case TypeKind::String:
@@ -604,7 +604,7 @@ struct Loader {
             state.blob = hidden_global(Types::array(Types::qual(Types::char_type, Type::cv_const), 1));
             state.blob->data.clear();
         }
-        Vec<u8>& b = state.blob->data;
+        Vec<u8>& b = state.blob->data.own();
         Vec<u64>& ix = state.blob_index;
         if (2 * (state.blob_count + 1) > ix.size()) blob_reserve(state.blob_count + 1);
         usize h = std::hash<StringView>()(s) & (ix.size() - 1);
@@ -1582,7 +1582,7 @@ Var* Parser::load_variable(u32 name, Type* ty, bool is_auto, bool is_const, SrcL
             std::memcpy(&v, g->data.data(), t->size);
             if (!t->is_unsigned() && t->size < 8) v = (v << (64 - 8 * t->size)) >> (64 - 8 * t->size);
             g->const_init = true;
-            g->const_value = v;
+            g->set_const(v);
         }
     };
     auto new_global = [&](Type* t) {
@@ -1604,7 +1604,7 @@ Var* Parser::load_variable(u32 name, Type* ty, bool is_auto, bool is_const, SrcL
         g->data = prev->data;
         g->relocs = prev->relocs;
         g->has_init = prev->has_init, g->is_const = prev->is_const, g->const_agg = prev->const_agg;
-        g->const_init = prev->const_init, g->const_value = prev->const_value;
+        g->const_init = prev->const_init, g->set_const(prev->const_value());
         return g;
     };
     if (is_load_pattern(rel)) {

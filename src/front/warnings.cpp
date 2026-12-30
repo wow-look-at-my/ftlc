@@ -251,7 +251,7 @@ void Parser::finish_function_warnings(Func* f, Stmt* body, usize body_start, int
         usize lo = SIZE_MAX, end = min(pos_, toks_.size());
         auto named_later = [&](const UnusedCand& c) {
             usize k = c.v->dflt_pos;
-            return c.v->cleanup
+            return c.v->cleanup()
                 || (k >= c.pos && k < end && toks_[k].kind == Tok::Ident && toks_[k].sym == c.v->name);
         };
         Vec<u32> names;
@@ -2063,8 +2063,8 @@ static Func* const sole_user_many = reinterpret_cast<Func*>(uptr{1});
 void Parser::note_user_of(Func* f) {
     if (soft_depth > 0) return;
     Func* by = fn_ && !in_runtime() && fn_ != global_init_ ? fn_ : sole_user_many;
-    if (!f->sole_user) f->sole_user = by;
-    else if (f->sole_user != by) f->sole_user = sole_user_many;
+    if (!f->sole_user()) f->more().sole_user = by;
+    else if (f->sole_user() != by) f->more().sole_user = sole_user_many;
 }
 
 void report_unused_functions(const Program& prog, const UnorderedSet<const Func*>& reached) {
@@ -2073,7 +2073,7 @@ void report_unused_functions(const Program& prog, const UnorderedSet<const Func*
         if (!f || f->runtime || f->constexpr_kind != 1 || (!f->body && !f->lazy) || f == prog.main || !f->loc.line) continue;
         if (f->is_virtual || f->is_ctor || f->defaulted || f->dispatch_of() || f->inst_depth || reached.contains(f))
             continue;
-        if (f->referenced && (!f->sole_user || f->sole_user == sole_user_many)) continue;
+        if (f->referenced && (!f->sole_user() || f->sole_user() == sole_user_many)) continue;
         bool tmpl_member = false;
         for (const Type* c = f->cls; c && c->is_struct() && c->sd && !tmpl_member; c = c->sd->outer)
             tmpl_member = c->sd->tmpl != nullptr;
@@ -2096,7 +2096,7 @@ void report_unused_functions(const Program& prog, const UnorderedSet<const Func*
         changed = false;
         usize w = 0;
         for (const Func* f : dead) {
-            bool keep = !f->referenced || dead_set.contains(f->sole_user);
+            bool keep = !f->referenced || dead_set.contains(f->sole_user());
             if (keep) dead[w++] = f;
             else dead_set.erase(f), changed = true;
         }

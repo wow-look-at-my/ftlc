@@ -57,7 +57,7 @@ Expr* Parser::vph_lit(i64 v, u8 vph, SrcLoc loc) {
 }
 
 Expr* Parser::folded_const(Var* v, SrcLoc loc) {
-    Expr* e = int_lit(v->const_value, unref(v->ty), loc);
+    Expr* e = int_lit(v->const_value(), unref(v->ty), loc);
     e->var = v;
     return e;
 }
@@ -110,7 +110,7 @@ Expr* Parser::var_ref(Var* v, SrcLoc loc) {
     v->referenced |= !unevaluated() && !in_requires_;
     if (v->unused_cand) v->dflt_pos = u32(pos_ - 1);
     if (v->ty->kind == TypeKind::Ref) return ref_var_use(v, loc);
-    if (u8 cv = cxx() && v->ty->kind != TypeKind::Func && !v->ty->vla
+    if (u8 cv = cxx() && v->ty->kind != TypeKind::Func && !v->ty->vla()
             ? u8(((v->cv & Var::obj_const) ? Type::cv_const : 0) | ((v->cv & Var::obj_vol) ? Type::cv_volatile : 0))
             : 0)
         return var_node(v, Types::qual(v->ty, cv), loc);
@@ -739,7 +739,7 @@ Type* Parser::bound_array(Type* at, Expr* init) {
 void Parser::brace_narrowing(Expr* x, const Type* to) {
     if (x->ty == to) return;
     if (x->ty->is_enum) check_scoped_from(x, const_cast<Type*>(to));
-    if (x->ty->kind == TypeKind::Ptr && x->ty->nullp && to->is_arith() && !to->mem_of && to->kind != TypeKind::Bool && cxx()
+    if (x->ty->kind == TypeKind::Ptr && x->ty->nullp && to->is_arith() && !to->mem_of() && to->kind != TypeKind::Bool && cxx()
         && !in_runtime() && x->kind != ExprKind::InitList) {
         if (sfinae_fails()) return;
         fatal(x->loc, "cannot convert 'std::nullptr_t' to '{}' in initialization", Types::display(to));
@@ -782,7 +782,7 @@ __attribute__((noinline)) void Parser::brace_narrowing_check(Expr* x, const Type
 
 bool Parser::distinct_pointees(Type* a, Type* b) {
     if (!cxx() || (in_template_code() && !(soft_depth > 0 && !in_pattern_))) return false;
-    auto plain = [](Type* t) { return t->kind == TypeKind::Ptr && !t->nullp && !t->mem_of && t->base; };
+    auto plain = [](Type* t) { return t->kind == TypeKind::Ptr && !t->nullp && !t->mem_of() && t->base; };
     a = Types::unqual(a), b = Types::unqual(b);
     if (!plain(a) || !plain(b)) return false;
     do a = Types::unqual(a->base), b = Types::unqual(b->base);
@@ -802,10 +802,10 @@ bool Parser::same_type(Type* a, Type* b) {
     if (a->pcv != b->pcv || a->mref != b->mref) return false;
     if (a->is_enum || b->is_enum || a->chr != b->chr || a->alt != b->alt || a->bitw != b->bitw) return false;
     if (a->kind != b->kind) return false;
-    if (a->mem_of != b->mem_of) {
-        if (!a->mem_of || !b->mem_of || a->mem_of->sd != b->mem_of->sd) return false;
+    if (a->mem_of() != b->mem_of()) {
+        if (!a->mem_of() || !b->mem_of() || a->mem_of()->sd != b->mem_of()->sd) return false;
         if (a->kind != TypeKind::Ptr && !same_type_cv(a->base, b->base)) return false;
-    } else if (a->mem_of && a->kind != TypeKind::Ptr && !same_type_cv(a->base, b->base)) {
+    } else if (a->mem_of() && a->kind != TypeKind::Ptr && !same_type_cv(a->base, b->base)) {
         return false;
     }
     if (a->kind == TypeKind::Ptr) return a->nullp == b->nullp && same_type(a->base, b->base);
@@ -821,7 +821,7 @@ bool Parser::same_type(Type* a, Type* b) {
 
 bool Parser::same_type_exact(Type* a, Type* b) {
     if (!same_type_cv(a, b)) return false;
-    while ((a->kind == TypeKind::Ptr || a->kind == TypeKind::Ref) && a->base && !a->mem_of) a = a->base, b = b->base;
+    while ((a->kind == TypeKind::Ptr || a->kind == TypeKind::Ref) && a->base && !a->mem_of()) a = a->base, b = b->base;
     if (a->kind != TypeKind::Func) return true;
     auto referent_cv = [](const Type* p) { return (p->pcv | p->base->cv) & (Type::cv_const | Type::cv_volatile); };
     for (usize i = 0; i < a->params.size(); ++i)
@@ -833,7 +833,7 @@ bool Parser::same_type_exact(Type* a, Type* b) {
 bool Parser::same_or_drops_nx(Type* from, Type* to) {
     if (same_type(from, to)) return true;
     if (from->kind == TypeKind::Ptr && to->kind == TypeKind::Ptr) {
-        if (from->pcv != to->pcv || from->mref != to->mref || from->nullp || to->nullp || !from->mem_of != !to->mem_of)
+        if (from->pcv != to->pcv || from->mref != to->mref || from->nullp || to->nullp || !from->mem_of() != !to->mem_of())
             return false;
         from = from->base, to = to->base;
     }
@@ -844,7 +844,7 @@ bool Parser::same_or_drops_nx(Type* from, Type* to) {
 }
 
 bool Parser::same_but_pcv(Type* a, Type* b) {
-    if (!a->mem_of || !b->mem_of || a->pcv == b->pcv || a->kind != TypeKind::Ptr) return false;
+    if (!a->mem_of() || !b->mem_of() || a->pcv == b->pcv || a->kind != TypeKind::Ptr) return false;
     Type t = *a;
     t.pcv = b->pcv;
     return same_type(&t, b);
@@ -852,8 +852,8 @@ bool Parser::same_but_pcv(Type* a, Type* b) {
 
 bool Parser::similar_ptr(Type* a, Type* b) {
     if (a->kind != TypeKind::Ptr || b->kind != TypeKind::Ptr) return false;
-    while (a->kind == TypeKind::Ptr && b->kind == TypeKind::Ptr && !a->nullp && !b->nullp && !a->mem_of
-           && !b->mem_of)
+    while (a->kind == TypeKind::Ptr && b->kind == TypeKind::Ptr && !a->nullp && !b->nullp && !a->mem_of()
+           && !b->mem_of())
         a = a->base, b = b->base;
     if (a->kind == TypeKind::Array && b->kind == TypeKind::Array) {
         if (b->count == Type::unknown_count) a = a->base, b = b->base;
@@ -862,7 +862,7 @@ bool Parser::similar_ptr(Type* a, Type* b) {
         a = Types::unqual(a), b = Types::unqual(b);
         return a->kind == TypeKind::Ptr && b->kind == TypeKind::Ptr ? similar_ptr(a, b) : same_type(a, b);
     }
-    if (a->mem_of && b->mem_of && a->kind != TypeKind::Ptr && a->kind == b->kind && a->mem_of->sd == b->mem_of->sd)
+    if (a->mem_of() && b->mem_of() && a->kind != TypeKind::Ptr && a->kind == b->kind && a->mem_of()->sd == b->mem_of()->sd)
         return same_type(Types::unqual(a->base), Types::unqual(b->base));
     return same_type(a, b);
 }
@@ -907,7 +907,7 @@ Expr* Parser::elide_into(Expr* dst, Expr* src) {
           && src->b->ty->is_class() && dst->ty->is_class() && src->b->ty->sd == dst->ty->sd))
         return nullptr;
     src->b->var->no_dtor = true;
-    if (cxx() && !src->b->var->alias && dst->is_lvalue() && !trivial_temp_type(dst->ty)) {
+    if (cxx() && !src->b->var->alias() && dst->is_lvalue() && !trivial_temp_type(dst->ty)) {
         Var* tv = src->b->var;
         Var* at = new_temp(ptr(dst->ty), dst->loc);
         tv->more().at_ptr = at;
@@ -1745,12 +1745,12 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         if (Expr* x = binary_class_operands(op, l, r, loc)) return x;
     if (op == ExprKind::LogAnd || op == ExprKind::LogOr) return bin(op, cmp_type(), condition(l), condition(r));
     if (op >= ExprKind::Lt && op <= ExprKind::Ge && cxx()
-        && (l->ty->mem_of || r->ty->mem_of || Types::unqual(l->ty) == nullptr_type || Types::unqual(r->ty) == nullptr_type))
+        && (l->ty->mem_of() || r->ty->mem_of() || Types::unqual(l->ty) == nullptr_type || Types::unqual(r->ty) == nullptr_type))
         [[unlikely]] {
         if (sfinae_) sfinae_fail_ = true;
         fatal(loc, "invalid operands '{}' and '{}' to binary '{}': {} are not ordered", Types::display(l->ty),
               Types::display(r->ty), op_name(op),
-              l->ty->mem_of || r->ty->mem_of ? "pointers to members" : "null pointers");
+              l->ty->mem_of() || r->ty->mem_of() ? "pointers to members" : "null pointers");
     }
     if (cxx() && (l->ty->is_struct() || r->ty->is_struct())) {
         auto conv = [&](Expr* x, Expr* other) {
@@ -1762,11 +1762,11 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
             };
             auto to_other = [&](Type* r) {
                 Type *a = Types::unqual(unref(r)), *b = Types::unqual(other->ty);
-                if (!a->is_ptr() || a->mem_of) return false;
+                if (!a->is_ptr() || a->mem_of()) return false;
                 Type *ap = Types::unqual(a->base), *bp = Types::unqual(b->base);
                 return same_type(ap, bp) || ap->kind == TypeKind::Void || bp->kind == TypeKind::Void;
             };
-            if (other->ty->is_ptr() && !other->ty->mem_of) instantiate_conversion(x->ty, other->ty);
+            if (other->ty->is_ptr() && !other->ty->mem_of()) instantiate_conversion(x->ty, other->ty);
             Func* m = other->ty->is_ptr() ? operand_conversion(x, to_other) : nullptr;
             if (!m) m = arith_conversion(x, op >= ExprKind::Rem && op <= ExprKind::BitXor);
             if (!m) m = operand_conversion(x, scalar);
@@ -1774,7 +1774,7 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         };
         auto both = [&](Expr* x) {
             return x->ty->is_struct() && arith_conversion(x, false)
-                && operand_conversion(x, [&](Type* t) { return unref(t)->is_ptr() && !unref(t)->mem_of; });
+                && operand_conversion(x, [&](Type* t) { return unref(t)->is_ptr() && !unref(t)->mem_of(); });
         };
         if (((op >= ExprKind::Lt && op <= ExprKind::Ge) || op == ExprKind::Sub) && both(l)
             && both(r)) {
@@ -1796,7 +1796,7 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
             fatal(loc, "no match for '{}' (operand types are '{}' and '{}')", op_name(op), shown_type(ul),
                   shown_type(ur));
         }
-        if ((l->ty->mem_of || r->ty->mem_of) && op != ExprKind::Eq && op != ExprKind::Ne) {
+        if ((l->ty->mem_of() || r->ty->mem_of()) && op != ExprKind::Eq && op != ExprKind::Ne) {
             if (sfinae_fails()) return int_lit(0, int_type, loc);
             fatal(loc, "invalid operands '{}' and '{}' to binary '{}'", Types::display(l->ty),
                   Types::display(r->ty), op_name(op));
@@ -1820,7 +1820,7 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
                     lt->is_enum ? "enumeration type" : "floating-point type", Types::display(lt),
                     rt->is_enum ? "enumeration type" : "floating-point type", Types::display(rt));
     }
-    if ((lt->mem_of || rt->mem_of) && op >= ExprKind::Add && op <= ExprKind::BitXor && cxx()) [[unlikely]]
+    if ((lt->mem_of() || rt->mem_of()) && op >= ExprKind::Add && op <= ExprKind::BitXor && cxx()) [[unlikely]]
         return soft_bad_operands(op, l, r, loc);
     if (op == ExprKind::Add || op == ExprKind::Sub) {
         if (lt->is_ptr() && rt->is_integer()) return at_operator(ptr_offset(op, l, r), op, loc);
@@ -1857,7 +1857,7 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     }
     if (op >= ExprKind::Eq && op <= ExprKind::Ge) {
         if (!lt->is_scalar() || !rt->is_scalar()) {
-            auto fn_ptr = [](const Expr* x) { return x->ty->is_ptr() && !x->ty->mem_of && x->ty->base->kind == TypeKind::Func; };
+            auto fn_ptr = [](const Expr* x) { return x->ty->is_ptr() && !x->ty->mem_of() && x->ty->base->kind == TypeKind::Func; };
             Expr* lp = fn_ptr(l) ? l : closure_as_fn_ptr(l, loc);
             Expr* rp = !lp || (op != ExprKind::Eq && op != ExprKind::Ne) ? nullptr : fn_ptr(r) ? r : closure_as_fn_ptr(r, loc);
             if (lp && rp && (lp != l || rp != r)) return binary(op, lp, rp, loc);
@@ -1865,11 +1865,11 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         }
         if (const Expr* o = Types::unqual(lt) == nullptr_type ? r : l;
             cxx() && (Types::unqual(lt) == nullptr_type) != (Types::unqual(rt) == nullptr_type) && !o->ty->is_ptr()
-            && !o->ty->mem_of && !(o->kind == ExprKind::Int && (o->ival == 0 || o->vph()))
+            && !o->ty->mem_of() && !(o->kind == ExprKind::Int && (o->ival == 0 || o->vph()))
             && (!in_template_code() || (soft_depth > 0 && !in_pattern_)))
             return soft_bad_operands(op, l, r, loc);
         if (const Expr* o = lt->is_ptr() ? r : l;
-            cxx() && lt->is_ptr() != rt->is_ptr() && o->ty->is_integer() && !lt->mem_of && !rt->mem_of
+            cxx() && lt->is_ptr() != rt->is_ptr() && o->ty->is_integer() && !lt->mem_of() && !rt->mem_of()
             && Types::unqual(lt) != nullptr_type && Types::unqual(rt) != nullptr_type
             && !(o->kind == ExprKind::Int && ((o->ival == 0 && op <= ExprKind::Ne) || o->vph()))
             && (!in_template_code() || (soft_depth > 0 && !in_pattern_)))
@@ -1878,7 +1878,7 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
             && (!in_template_code() || (soft_depth > 0 && !in_pattern_)))
             return soft_bad_operands(op, l, r, loc);
         if (cxx() && lt->is_ptr() && rt->is_ptr() && lt->base->is_struct() && rt->base->is_struct()
-            && lt->base->sd != rt->base->sd && !lt->mem_of && !rt->mem_of) {
+            && lt->base->sd != rt->base->sd && !lt->mem_of() && !rt->mem_of()) {
             if (is_base_of(rt->base, lt->base, nullptr)) l = upcast(l, rt->base);
             else if (is_base_of(lt->base, rt->base, nullptr)) r = upcast(r, lt->base);
             u32 off;
@@ -2179,7 +2179,7 @@ Expr* Parser::fold_max0(Expr* v, SrcLoc loc) {
 
 Expr* Parser::ub_index(Expr* base, Expr* idx, SrcLoc loc) {
     Type* at = base->ty;
-    if (at->kind != TypeKind::Array || at->count <= 0 || at->vla || !fn_ || fn_->constexpr_kind >= 2 || in_runtime()
+    if (at->kind != TypeKind::Array || at->count <= 0 || at->vla() || !fn_ || fn_->constexpr_kind >= 2 || in_runtime()
         || !idx->ty->is_integer() || idx->kind == ExprKind::Int)
         return idx;
     if (base->kind == ExprKind::Member && base->a->ty->is_struct() && base->a->ty->sd) {
@@ -2199,7 +2199,7 @@ Expr* Parser::ub_index(Expr* base, Expr* idx, SrcLoc loc) {
 
 Expr* Parser::size_expr(Type* t) {
     if (!has_vla(t)) return int_lit(t->size, ulong_type);
-    Expr* n = t->vla ? cast(t->vla, ulong_type) : int_lit(t->count, ulong_type);
+    Expr* n = t->vla() ? cast(t->vla(), ulong_type) : int_lit(t->count, ulong_type);
     return bin(ExprKind::Mul, ulong_type, n, size_expr(t->base));
 }
 
@@ -2595,7 +2595,7 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
         check_qual_drop(r, l->ty);
     Expr* lv = l->kind == ExprKind::Deref ? l->a : l;
     if (l->ty->kind == TypeKind::Ptr && cxx() && soft_depth > 0 && lv->kind == ExprKind::Var && !lv->var->is_temp
-             && r->ty->kind == TypeKind::Ptr && !r->ty->nullp && !l->ty->mem_of && !r->ty->mem_of
+             && r->ty->kind == TypeKind::Ptr && !r->ty->nullp && !l->ty->mem_of() && !r->ty->mem_of()
              && ((similar_ptr(r->ty, l->ty) && !same_type(r->ty, l->ty) && !qual_converts(r->ty, l->ty))
                  || (l->ty->base->is_class() && r->ty->base->is_class() && l->ty->base->sd != r->ty->base->sd
                      && !is_base_of(l->ty->base, r->ty->base, nullptr))
@@ -2798,7 +2798,7 @@ Expr* Parser::incdec(Expr* l, bool inc, bool post, SrcLoc loc) {
         return comma(assign(var_ref(t, loc), l), incdec(var_ref(t, loc), inc, post, loc));
     }
     if (!l->is_lvalue()) fatal(loc, "lvalue required as {} operand", inc ? "increment" : "decrement");
-    if (is_cplx(l->ty) && !l->ty->mem_of) {
+    if (is_cplx(l->ty) && !l->ty->mem_of()) {
         Expr* one = int_lit(inc ? 1 : -1, int_type, loc);
         if (!post) return compound_assign(ExprKind::Add, l, one, loc);
         Var *at = new_temp(ptr(l->ty), loc), *old = new_temp(Types::unqual(l->ty), loc);
@@ -2806,7 +2806,7 @@ Expr* Parser::incdec(Expr* l, bool inc, bool post, SrcLoc loc) {
         Expr* keep = assign(var_ref(old, loc), rvalue(deref(var_ref(at, loc), loc)));
         return comma(comma(comma(set, keep), compound_assign(ExprKind::Add, deref(var_ref(at, loc), loc), one, loc)), var_ref(old, loc));
     }
-    if (!l->ty->is_scalar() || l->ty->mem_of)
+    if (!l->ty->is_scalar() || l->ty->mem_of())
         fatal(loc, "cannot {} a value of type '{}'", inc ? "increment" : "decrement", Types::display(l->ty));
     if (l->ty->atomic && !cxx())
         if (Expr* a = atomic_rmw(inc ? ExprKind::Add : ExprKind::Sub, l, int_lit(1, int_type, loc), post, loc))
@@ -2852,7 +2852,7 @@ Expr* Parser::deref(Expr* e, SrcLoc loc) {
         if (Expr* u = user_operator("operator*", {e}, loc)) return u;
     if (cxx() && e->ty->is_struct()) e = pointer_conversion(e, loc);
     e = rvalue(e);
-    if (e->ty->mem_of) fatal(loc, "indirection requires a pointer operand ('{}' invalid)", Types::display(e->ty));
+    if (e->ty->mem_of()) fatal(loc, "indirection requires a pointer operand ('{}' invalid)", Types::display(e->ty));
     if (e->ty->is_ptr() && e->ty->base->kind == TypeKind::Func) {
         if (e->kind == ExprKind::AddrOf && e->a->ty->kind == TypeKind::Func) return e->a;
         return un(ExprKind::Deref, e->ty->base, e);
@@ -2979,7 +2979,7 @@ Expr* Parser::member(Expr* base, const Field& f, u32 off) {
     e->in_union |= f.in_union;
     e->bit_width = f.bit_width;
     e->bit_offset = f.bit_offset;
-    if (e->in_union && f.ty->kind == TypeKind::Ptr && f.ty->base && f.ty->base->kind == TypeKind::Func && !f.ty->mem_of)
+    if (e->in_union && f.ty->kind == TypeKind::Ptr && f.ty->base && f.ty->base->kind == TypeKind::Func && !f.ty->mem_of())
         [[unlikely]] union_fn_member(base->ty, f);
     return e;
 }
@@ -2988,7 +2988,7 @@ Expr* Parser::member(Expr* base, const Field& f, u32 off) {
     if (in_runtime() || !u->is_struct() || !u->sd) return;
     for (const Field& o : u->sd->fields)
         if (&o != &f && (u->sd->is_union || o.in_union) && !o.bit_width && o.ty
-            && ((o.ty->kind == TypeKind::Ptr && !o.ty->mem_of && !(o.ty->base && o.ty->base->kind == TypeKind::Func))
+            && ((o.ty->kind == TypeKind::Ptr && !o.ty->mem_of() && !(o.ty->base && o.ty->base->kind == TypeKind::Func))
                 || (o.ty->is_integer() && o.ty->size == f.ty->size))) {
             String k = sig_key(f.ty->base);
             fp_inputs_ += fp_cast_from_[String()].insert(k).second;

@@ -34,7 +34,7 @@ inline usize eval_hit_slot(const void* p) { return (reinterpret_cast<uptr>(p) >>
 
 bool bit_cast_opaque(const Type* t) {
     t = t->elem();
-    if ((t->is_ptr() && !t->nullp) || t->mem_of || (t->cv & Type::cv_volatile) || t->vol || t->kind == TypeKind::Ref)
+    if ((t->is_ptr() && !t->nullp) || t->mem_of() || (t->cv & Type::cv_volatile) || t->vol || t->kind == TypeKind::Ref)
         return true;
     if (!t->is_struct() || !t->sd) return false;
     if (t->sd->is_union || t->sd->has_volatile) return true;
@@ -769,7 +769,8 @@ struct ConstEval {
             if (v->fold_only && p->ce_wrap_) {
                 u32 b = new_lasting_block(v->ty->size);
                 if (!ok) return 0;
-                std::memcpy(data(b), &v->const_value, min<usize>(8, v->ty->size));
+                    const i64 x = v->const_value();
+                std::memcpy(data(b), &x, min<usize>(8, v->ty->size));
                 mem[b].written = mem[b].named = true;
                 globals[v] = b;
                 return ptr_of(b, 0);
@@ -795,7 +796,7 @@ struct ConstEval {
             if (!relocate(v, b)) return 0;
             return ptr_of(b, 0);
         }
-        if (!v->alias && !v->in_return_slot)
+        if (!v->alias() && !v->in_return_slot)
             if (u32* slot = env_find(v)) return ptr_of(*slot, 0);
         if (v->at_ptr()) return load(var_addr(v->at_ptr()), v->at_ptr()->ty);
         if (Var* a = elided(v)) return a == v ? ret_slot() : var_addr(a);
@@ -806,7 +807,7 @@ struct ConstEval {
             mem[b].written = true;
             if (!relocate(v, b)) return 0;
         } else if (v->const_init && v->ty->is_integer()) {
-            i64 c = v->const_value;
+            i64 c = v->const_value();
             std::memcpy(data(b), &c, min<usize>(8, v->ty->size));
             mem[b].written = true;
         } else if (v->ty->needs_zero_init() && (depth > 0 || v->is_temp)) {
@@ -832,7 +833,7 @@ struct ConstEval {
 
     static Var* elided(Var* v) {
         Var* a = v;
-        while (a->alias) a = a->alias;
+        while (a->alias()) a = a->alias();
         if (a->in_return_slot) return v;
         return a != v ? a : nullptr;
     }
@@ -1745,7 +1746,7 @@ struct ConstEval {
     }
     bool ptr_to_int(const Expr* e) const {
         return p->ce_no_ptr_int_ && e->ty->is_integer() && e->ty->kind != TypeKind::Bool
-            && e->a->ty->kind == TypeKind::Ptr && !e->a->ty->nullp && !e->a->ty->mem_of;
+            && e->a->ty->kind == TypeKind::Ptr && !e->a->ty->nullp && !e->a->ty->mem_of();
     }
     i64 negated(Expr* e, i64 v) {
         if (e->ty->is_float()) return fval(-dbl(v), e->ty);
@@ -2258,7 +2259,7 @@ bool Parser::const_eval_into(Var* v, Expr* init, Vec<u8>& out, Vec<Var::Reloc>* 
     ce_last_ = {2, init, nullptr, v};
     if (!cxx()) return false;
     Vec<u32> ptrs;
-    bool relocatable = (&out == &v->data || relocs_out) && pointer_offsets(v->ty, 0, ptrs);
+    bool relocatable = (&out == &v->data.own() || relocs_out) && pointer_offsets(v->ty, 0, ptrs);
     if (!relocatable && !plain_data(v->ty)) return false;
     if constexpr (target_ptr_size == 4)
         if (!relocatable && (ptrs.clear(), !pointer_offsets(v->ty, 0, ptrs))) return false;

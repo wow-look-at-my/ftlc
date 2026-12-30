@@ -421,9 +421,9 @@ bool Parser::explicit_reading(Type* c, usize at) {
         own.marks.clear();
         sd->method_index = nullptr, sd->acc_paths = 0;
         for (Func* f : prog_.funcs) {
-            if (f->first_class && f->first_class->sd == sd) f->first_class = nullptr;
-            if ((f->operand_fit[0] & ~FitTags) == reinterpret_cast<uptr>(sd) || (f->operand_fit[1] & ~FitTags) == reinterpret_cast<uptr>(sd))
-                f->operand_fit[0] = f->operand_fit[1] = 0;
+            if (f->first_class() && f->first_class()->sd == sd) f->more().first_class = nullptr;
+            if ((f->operand_fit(0) & ~FitTags) == reinterpret_cast<uptr>(sd) || (f->operand_fit(1) & ~FitTags) == reinterpret_cast<uptr>(sd))
+                f->more().operand_fit[0] = f->more().operand_fit[1] = 0;
         }
     }
     // The first reading lists every member that varies.

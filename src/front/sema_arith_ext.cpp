@@ -981,7 +981,7 @@ Expr* Parser::cast(Expr* e, Type* to, bool expl) {
 
 void Parser::open_punned_fields(const StructDef* a, const StructDef* b) {
     auto fp = [](const Field& f) {
-        return f.ty && f.ty->kind == TypeKind::Ptr && f.ty->base->kind == TypeKind::Func && !f.ty->mem_of;
+        return f.ty && f.ty->kind == TypeKind::Ptr && f.ty->base->kind == TypeKind::Func && !f.ty->mem_of();
     };
     usize k = 0;
     for (const Field& x : a->fields) {
@@ -997,7 +997,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         return e->ty == to ? e : un(ExprKind::Cast, to, e);
     if (e->ty->bf_of() && e->ty != to && same_type(e->ty, to)) [[unlikely]]
         return to->is_scalar() ? un(ExprKind::Cast, to, e) : reinterpret128(e, to);
-    if (e->ty->is_arith() && to->is_arith() && !e->ty->mem_of && !to->mem_of) [[likely]]
+    if (e->ty->is_arith() && to->is_arith() && !e->ty->mem_of() && !to->mem_of()) [[likely]]
         return same_type(e->ty, to) ? e : scalar_cast(e, to);
     if (comma_func_ref(e)) [[unlikely]]
         return comma(e->a, cast_full(e->b, to, expl));
@@ -1005,10 +1005,10 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         Var* t = owned_temp(string_type, e->loc);
         return assign(var_ref(t, e->loc), e);
     }
-    if (to->kind == TypeKind::Ptr && to->base && to->base->kind == TypeKind::Func && !to->mem_of && !in_runtime()
+    if (to->kind == TypeKind::Ptr && to->base && to->base->kind == TypeKind::Func && !to->mem_of() && !in_runtime()
         && e->ty->kind == TypeKind::Ptr && e->ty->base && e->ty->base->kind == TypeKind::Func && e->ty->base != to->base)
         [[unlikely]] {
-        if (!e->ty->mem_of) {
+        if (!e->ty->mem_of()) {
             if (sig_key(e->ty->base) != sig_key(to->base)) fp_open_.insert(sig_key(to->base));
         } else if (cxx() && !expl && !cstyle_cast_ && !mfp_overloads_.contains(e)) {
             if (sfinae_fails()) return int_lit(0, to, e->loc);
@@ -1017,10 +1017,10 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
     }
     if (Type* ft = e->kind == ExprKind::FuncRef && e->fn ? visible_func_type(e->fn)
             : e->ty->kind == TypeKind::Func                 ? e->ty
-            : e->ty->kind == TypeKind::Ptr && e->ty->base && e->ty->base->kind == TypeKind::Func && !e->ty->mem_of
+            : e->ty->kind == TypeKind::Ptr && e->ty->base && e->ty->base->kind == TypeKind::Func && !e->ty->mem_of()
             ? e->ty->base
             : nullptr;
-        ft && !in_runtime() && !to->mem_of && (to->kind == TypeKind::Ptr || (to->is_arith() && to->kind != TypeKind::Bool))
+        ft && !in_runtime() && !to->mem_of() && (to->kind == TypeKind::Ptr || (to->is_arith() && to->kind != TypeKind::Bool))
         && !(to->kind == TypeKind::Ptr && to->base == ft)) [[unlikely]]
         if (String k = sig_key(ft), t = to->kind == TypeKind::Ptr && to->base && to->base->kind == TypeKind::Func
                                             ? sig_key(to->base) : String();
@@ -1042,7 +1042,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
                 fp_inputs_ += fp_cast_from_[std::move(k)].insert(std::move(t)).second;
             }
         }
-    if (to->kind == TypeKind::Ptr && to->base && to->base->kind == TypeKind::Func && !to->mem_of && !in_runtime()
+    if (to->kind == TypeKind::Ptr && to->base && to->base->kind == TypeKind::Func && !to->mem_of() && !in_runtime()
         && e->ty->kind != TypeKind::Func && !(e->ty->kind == TypeKind::Ptr && e->ty->base
                                                && e->ty->base->kind == TypeKind::Func)
         && !null_ptr_const(e)) [[unlikely]] {
@@ -1053,7 +1053,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
             fp_inputs_ += fp_cast_from_[String()].insert(sig_key(to->base)).second;
     }
     if (to->kind == TypeKind::Ptr && e->ty->kind == TypeKind::Ptr && e->ty->base && e->ty->base->kind == TypeKind::Ptr
-        && e->ty->base->base && e->ty->base->base->kind == TypeKind::Func && !e->ty->base->mem_of && !in_runtime()
+        && e->ty->base->base && e->ty->base->base->kind == TypeKind::Func && !e->ty->base->mem_of() && !in_runtime()
         && to->base && to->base->kind == TypeKind::Ptr && to->base->base && to->base->base->kind != TypeKind::Func)
         [[unlikely]] {
         String s = sig_key(e->ty->base->base);
@@ -1068,7 +1068,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
     }
     if (!mfp_overloads_.empty() && to->kind == TypeKind::Ptr && to->base && to->base->kind == TypeKind::Func) [[unlikely]] {
         e = resolve_member_fn_pointer(e, to);
-        if (!to->mem_of && cxx() && !in_runtime() && !expl && !cstyle_cast_)
+        if (!to->mem_of() && cxx() && !in_runtime() && !expl && !cstyle_cast_)
             if (auto it = mfp_overloads_.find(e); it != mfp_overloads_.end()) {
                 if (sfinae_fails()) return int_lit(0, to, e->loc);
                 u32 name = it->second.all.empty() ? it->second.name : it->second.all[0]->method;
@@ -1155,7 +1155,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         && !is_base_of(to, e->ty, nullptr))
         if (Expr* c = class_conversion(e, to)) return c;
     if (cxx() && is_captureless(e->ty) && to->kind == TypeKind::Ptr && to->base->kind == TypeKind::Func
-        && !to->mem_of) {
+        && !to->mem_of()) {
         if (!generic_lambdas_.contains(e->ty->sd) && !in_runtime()
             && none_of(methods_named(e->ty->sd, S_operator_call), [&](Func* m) { return func_has_type(m, to->base); })) {
             if (sfinae_fails()) return int_lit(0, to, e->loc);
@@ -1164,12 +1164,12 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         return comma(cast(e, void_type), closure_to_fn_ptr(e->ty, to->base, e->loc));
     }
     if (cxx() && e->ty->is_struct() && !e->ty->sd->is_closure && to->kind == TypeKind::Ptr
-        && to->base->kind == TypeKind::Func && !to->mem_of)
+        && to->base->kind == TypeKind::Func && !to->mem_of())
         if (Type* b = closure_base_to(e->ty, to->base)) return comma(cast(e, void_type), closure_to_fn_ptr(b, to->base, e->loc));
     if (cxx() && to->kind == TypeKind::Bool && is_captureless(e->ty) && !generic_lambdas_.contains(e->ty->sd))
         return comma(cast(e, void_type), int_lit(1, to, e->loc));
     e = decay(e);
-    if (cxx() && e->ty->mem_of && to->mem_of && e->ty->mem_of->sd != to->mem_of->sd)
+    if (cxx() && e->ty->mem_of() && to->mem_of() && e->ty->mem_of()->sd != to->mem_of()->sd)
         if (Expr* c = member_ptr_conversion(e, to)) return c;
     if (same_type(e->ty, to)) {
         if (!cxx() && to->kind == TypeKind::Ptr && e->ty->kind == TypeKind::Ptr && to != e->ty

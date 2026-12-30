@@ -66,8 +66,8 @@ struct [[nodiscard]] Override {
 };
 
 struct TParamDef {
-    mutable Type* int_ty = nullptr;
     u32 sym;
+    u32 ttp_values = 0;
     bool is_type;
     bool is_pack = false;
     bool is_template = false;
@@ -75,11 +75,11 @@ struct TParamDef {
     mutable bool class_ty_known = false;
     mutable u8 type_names_earlier = 0;
     bool ttp_lone_pack = false;
-    mutable Type* class_ty = nullptr;
     u8 ttp_n = 0;
     u8 ttp_arity = 0;
     u8 dflt_simple = 0, type_simple = 0;
-    u32 ttp_values = 0;
+    mutable Type* int_ty = nullptr;
+    mutable Type* class_ty = nullptr;
     usize dflt_pos = 0;
     const Vec<u32>* dflt_names = nullptr;
     usize type_pos = 0;
@@ -104,6 +104,8 @@ struct LazyMemberSet {
 
 struct LazyMembers {
     using ParserOnly = void;
+    u32 seen = 0;
+    bool has_tmpl = false;
     struct Decl {
         u32 name;
         bool tmpl;
@@ -113,11 +115,9 @@ struct LazyMembers {
     // The body passed the first 'seen' members of the set.
     LazyMemberSet* set = nullptr;
     Vec<u64> done;
-    u32 seen = 0;
-    Vec<Decl> decls;
+    RareVec<Decl> decls;
     struct Type* cls = nullptr;
     usize undeclared = 0;
-    bool has_tmpl = false;
 };
 
 struct PartialPattern {
@@ -166,8 +166,11 @@ struct TemplateDecl {
     u32 fixed_params = 0;
     u32 loose_params = 0;
     u32 seq = 0;
+    mutable u32 seen_unit = 0;
+    u32 inst_unit = 0;
     u16 probe_arr = 0;
     u16 probe_bound = 0;
+    u16 sig_required = 0;
     i8 probe = -1;
     i8 lazy_marked = -1;
     i8 sig_const = -1;
@@ -177,8 +180,6 @@ struct TemplateDecl {
     bool runtime = false;
     bool has_explicit = false;
     bool always_explicit = false;
-    bool static_data = false;
-    bool is_ctor = false, is_static = false;
     bool xobj = false;
     bool lambda_sig = false;
     bool fwd_decl = false;
@@ -186,7 +187,6 @@ struct TemplateDecl {
     bool sig_exact = false;
     bool deleted = false;
     bool unit_bound = false;
-    mutable u32 seen_unit = 0;
     bool is_alias = false;
     u8 alias_simple = 0;
     u8 alias_self = 0;
@@ -194,10 +194,10 @@ struct TemplateDecl {
     bool is_var = false;
     bool class_fwd = false;
     u8 unit_state = 0;
-    u32 inst_unit = 0;
     bool ttp_exact = false;
     bool ttp_pack = false;
-    u16 sig_required = 0;
+    bool static_data = false;
+    bool is_ctor = false, is_static = false;
     usize pos = 0;
     usize guide_ret = 0;
     usize sig_params = 0;
@@ -216,16 +216,16 @@ struct TemplateDecl {
     LazyVec<TemplateDef*> guides;
     LazyVec<Pair<String, usize>> member_specs;
     String sig_shape;
-    Vec<bool> pattern_defaults;
+    RareVec<u8> pattern_defaults;
     LazyVec<TemplateDef*> partials;
     LazyVec<TemplateDef*> nested_defs;
     PartialPattern* pattern_memo = nullptr;
     Type* shape_of = nullptr;
-    Vec<Type*> param_ids;
-    Vec<i32> value_type_of;
-    Vec<bool> value_packs;
+    RareVec<Type*> param_ids;
+    RareVec<i32> value_type_of;
+    RareVec<u8> value_packs;
     LazyVec<TemplateDef*> member_partials;
-    Vec<Type*> pending;
+    RareVec<Type*> pending;
     int constraints() const {
         int n = (head_req_pos != 0) + (trailing_req_pos != 0);
         for (const TParamDef& p : params) n += p.constraint_pos != 0;
@@ -240,27 +240,33 @@ struct TemplateDecl {
         return true;
     }
 };
-template <class V>
-class LazyStringMap {
-    using Map = StringMap<V>;
+// A map that is empty in most of its owners: an empty one takes one pointer.
+template <class Map>
+class LazyMap {
+    using V = typename Map::mapped_type;
     Map* m_ = nullptr;
     inline static Map empty_table;
     Map& map() { return m_ ? *m_ : *(m_ = new Map); }
     Map& view() const { return m_ ? *m_ : empty_table; }
 
    public:
-    LazyStringMap() = default;
-    LazyStringMap(const LazyStringMap& o) : m_(o.m_ ? new Map(*o.m_) : nullptr) {}
-    LazyStringMap& operator=(const LazyStringMap& o) {
+    LazyMap() = default;
+    LazyMap(const LazyMap& o) : m_(o.m_ ? new Map(*o.m_) : nullptr) {}
+    LazyMap& operator=(const LazyMap& o) {
         if (this != &o) delete m_, m_ = o.m_ ? new Map(*o.m_) : nullptr;
         return *this;
     }
-    ~LazyStringMap() { delete m_; }
+    ~LazyMap() { delete m_; }
     auto begin() const { return view().begin(); }
     auto end() const { return view().end(); }
     usize size() const { return m_ ? m_->size() : 0; }
-    auto find(StringView k) const { return m_ ? m_->find(k) : empty_table.end(); }
-    V& operator[](const String& k) { return map()[k]; }
+    template <class K>
+    auto find(const K& k) const { return m_ ? m_->find(k) : empty_table.end(); }
+    template <class K>
+    bool contains(const K& k) const { return m_ && m_->contains(k); }
+    template <class... A>
+    auto try_emplace(A&&... a) { return map().try_emplace(std::forward<A>(a)...); }
+    V& operator[](const typename Map::key_type& k) { return map()[k]; }
     template <class... A>
     auto emplace(A&&... a) {
         return map().emplace(std::forward<A>(a)...);
@@ -270,23 +276,25 @@ class LazyStringMap {
         if (m_) m_->clear();
     }
 };
+template <class V> using LazyStringMap = LazyMap<StringMap<V>>;
+template <class K, class V> using LazyTable = LazyMap<UnorderedMap<K, V>>;
 struct TemplateDef : TemplateDecl {
+    // The number of the `explicit` reading that the memos belong to.
+    u32 memo_epoch = 0;
+    bool program_spec = false;
+    mutable u8 may_fail = 0;
+    u8 tree_state = 0;
     TemplateDef() = default;
     explicit TemplateDef(const TemplateDecl& d) : TemplateDecl(d) {}
     LazyStringMap<Type*> class_inst;
-    bool program_spec = false;
-    mutable u8 may_fail = 0;
     LazyStringMap<Type*> alias_inst;
     Type* tree = nullptr;
-    u8 tree_state = 0;
     struct SubstMemo {
         bool ok;
         TArg arg;
     };
     LazyStringMap<SubstMemo> subst_memo;
-    UnorderedMap<String, Vec<TArg>> dflt_memo;
-    // The number of the `explicit` reading that the memos belong to.
-    u32 memo_epoch = 0;
+    LazyStringMap<Vec<TArg>> dflt_memo;
     struct SatMemo {
         bool ok;
         u8 why_kind;
@@ -300,7 +308,7 @@ struct TemplateDef : TemplateDecl {
         u64 shape;
         bool ok;
     };
-    Vec<ConvertsMemo> converts_memo;
+    RareVec<ConvertsMemo> converts_memo;
 };
 struct ConceptDef {
     using ParserOnly = void;
@@ -312,7 +320,7 @@ struct ConceptDef {
 };
 
 struct NameSlots {
-    UnorderedMap<u32, u32> at;
+    LazyTable<u32, u32> at;
     u32 n = 0;
 };
 template <class L, class Name>
@@ -329,25 +337,25 @@ i64 first_named(NameSlots& ix, const L& list, u32 sym, Name name) {
 
 struct MethodIndex {
     using ParserOnly = void;
-    UnorderedMap<u32, Vec<Func*>> by_name;
+    bool closed = false, own_conversions = false;
+    bool all_known = false, all_conversions = false;
+    LazyTable<u32, Vec<Func*>> by_name;
     usize n = 0;
     Func* last = nullptr;
     bool covers(const Vec<Func*>& ms) const { return n == ms.size() && (!n || ms[n - 1] == last); }
-    Vec<Func*> conversions;
-    Vec<Func*> deleted_conversions;
-    UnorderedMap<u32, Vec<TemplateDef*>> tmpl_by_name;
+    RareVec<Func*> conversions;
+    RareVec<Func*> deleted_conversions;
+    LazyTable<u32, Vec<TemplateDef*>> tmpl_by_name;
     usize nt = 0;
     TemplateDef* last_t = nullptr;
     usize bits_n = 0, bits_nt = 0;
     Func* bits_last = nullptr;
     TemplateDef* bits_last_t = nullptr;
-    bool closed = false, own_conversions = false;
-    bool all_known = false, all_conversions = false;
     NameSlots statics, enumerators;
     // The constructors that convert one argument of another type. An instance of a constructor template takes one type of argument.
-    Vec<Func*> ctors;
-    UnorderedMap<u64, Vec<Func*>> ctor_instances;
-    Vec<TemplateDef*> ctor_templates;
+    RareVec<Func*> ctors;
+    LazyTable<u64, Vec<Func*>> ctor_instances;
+    RareVec<TemplateDef*> ctor_templates;
     usize ctors_n = 0, ctors_nt = 0;
     Func* ctors_last = nullptr;
     TemplateDef* ctors_last_t = nullptr;
@@ -372,7 +380,7 @@ struct LazyBody {
     using ParserOnly = void;
     usize pos;
     Vec<Var*> params;
-    Vec<Pair<u32, TArg>> bindings;
+    RareVec<Pair<u32, TArg>> bindings;
     LazyBody(usize p, const Vec<Var*>& ps) : pos(p), params(ps) {}
     LazyBody(usize p, Vec<Var*>&& ps) : pos(p), params(std::move(ps)) {}
     LazyBody(usize p, const Vec<Var*>& ps, Vec<Pair<u32, TArg>>&& b) : pos(p), params(ps), bindings(std::move(b)) {}
@@ -625,7 +633,7 @@ class Parser {
     struct BlockDefaults {
         int depth;
         Func* f;
-        Vec<u32> outer;
+        RareVec<u32> outer;
     };
     Vec<BlockDefaults> block_defaults_;
     bool block_defaults_out_ = false;
@@ -2789,7 +2797,7 @@ class Parser {
         Type* t = unref(src->ty);
         if (is_function_wrapper(Types::unqual(t))) return function_wrapper(t->base);
         if (src->kind == ExprKind::FuncRef) sig = visible_func_type(src->fn);
-        else if (t->kind == TypeKind::Ptr && !t->mem_of && t->base->kind == TypeKind::Func) sig = t->base;
+        else if (t->kind == TypeKind::Ptr && !t->mem_of() && t->base->kind == TypeKind::Func) sig = t->base;
         else if (t->kind == TypeKind::Func) sig = t;
         else if (t->is_struct() && t->sd) {
             Vec<Func*> ops;
@@ -4823,7 +4831,7 @@ class Parser {
     Expr* ub_check_expr(Expr* bad, u32 kind, u32 check, SrcLoc loc, const String& type, Expr* v, bool is_unsigned);
     Expr* fold_max0(Expr* v, SrcLoc loc);
     Expr* ub_index(Expr* base, Expr* idx, SrcLoc loc);
-    static bool has_vla(Type* t) { return t->kind == TypeKind::Array && (t->vla || has_vla(t->base)); }
+    static bool has_vla(Type* t) { return t->kind == TypeKind::Array && (t->vla() || has_vla(t->base)); }
     Expr* freeze_vla_bounds(Type* ty, SrcLoc loc);
     Expr* size_expr(Type* t);
     static Expr* unchecked(Expr* e);

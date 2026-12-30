@@ -266,7 +266,7 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
         if (vtmpl_any_extern_ && !g->undefined)
             if (auto it = var_tmpl_objects_.find(tkey("extern:")); it != var_tmpl_objects_.end() && it->second->undefined) {
                 Var* ev = it->second;
-                ev->alias = g, ev->undefined = false;
+                ev->more().alias = g, ev->undefined = false;
                 std::erase(prog_.globals, ev);
                 prog_.global_aliases.push_back(ev);
             }
@@ -425,12 +425,12 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
             if (is_ctor_class_array(vt, list)) {
                 Override sv_fn(fn_, global_init_func());
                 Expr* c = class_array_init(var_ref(g, loc), list, loc, list->args().empty());
-                if ((dyn = !const_eval_into(g, c, g->data)))
+                if ((dyn = !const_eval_into(g, c, g->data.own())))
                     global_init_->body->list().push_back(
                         expr_stmt(register_static_dtor(g, constinit_dynamic(g, c, loc), loc), loc));
             } else if (Expr* chk = check_init(vt, list); constant_init(chk)) {
                 write_const(g, vt, chk, 0);
-            } else if (Expr* seq = elementwise_init(var_ref(g, loc), chk, loc); !seq || !const_eval_into(g, seq, g->data))
+            } else if (Expr* seq = elementwise_init(var_ref(g, loc), chk, loc); !seq || !const_eval_into(g, seq, g->data.own()))
                 fatal(loc, "a variable template array's initializer must be constant");
             g->has_init = true;
             g->is_const = declared_constexpr || vds.is_constexpr || vds.is_const;
@@ -490,7 +490,7 @@ parse_init:
             g->ty = Types::qual(g->ty, Type::cv_const);
             g->is_const = true;
         }
-        if (!g->ty->is_owning() && const_eval_into(g, c, g->data)) {
+        if (!g->ty->is_owning() && const_eval_into(g, c, g->data.own())) {
             g->has_init = true;
             g->const_agg = g->is_const = !mutable_var
                 && (declared_constexpr || (vds.is_constexpr && !vds.is_constinit) || vds.is_const
@@ -515,7 +515,7 @@ parse_init:
             iv = wrap_int(iv, vt);
             write_const(g, vt, int_lit(iv, vt, loc), 0);
             g->has_init = g->is_const = g->const_init = g->ro_image = true;
-            g->const_value = iv;
+            g->set_const(iv);
             var_tmpl_objects_[once_key] = g;
             return done(g);
         }
@@ -566,7 +566,7 @@ Expr* Parser::vtmpl_object(Expr* e, SrcLoc loc) {
     if (!g) {
         Var* v = new_global("__vtmpl" + std::to_string(var_tmpl_objects_.size()), Types::qual(e->ty, Type::cv_const));
         v->loc = loc;
-        if (!const_eval_into(v, assign(var_ref(v, loc), e), v->data)) {
+        if (!const_eval_into(v, assign(var_ref(v, loc), e), v->data.own())) {
             if (x87_ld() || !e->ty->is_float() || const_value(e).kind != ConstVal::Float) return nullptr;
             v->data.assign(e->ty->size, 0);
             write_const(v, e->ty, e, 0);
@@ -2520,7 +2520,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                         auto find = [&](auto& self, Type* b) -> Type* {
                             if (!b->is_struct()) return nullptr;
                             if (b->sd->tmpl == ct) {
-                                const auto& pa = b->sd->primary_args.empty() ? b->sd->bindings : b->sd->primary_args;
+                                const auto& pa = b->sd->primary_args.empty() ? b->sd->bindings : b->sd->primary_args.all();
                                 Vec<TArg> have;
                                 for (usize i = 0; i < pa.size() && i < want.size(); ++i) have.push_back(pa[i].second);
                                 if (targ_key(have) == key) return b;
@@ -3298,7 +3298,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     fn_ = sv_fn;
                     Type* et = ft->elem();
                     if ((is_constexpr || ds.is_constexpr) && !(full_dtor(et) && et->sd->dtor_observable)
-                        && const_eval_into(g, c, g->data)) {
+                        && const_eval_into(g, c, g->data.own())) {
                         g->has_init = true;
                         g->const_agg = true;
                     } else {
@@ -3351,8 +3351,8 @@ Type* Parser::class_body(Type* st, u32 name) {
                     if (!lit && !constant_init(init)) {
                         if ((ft->is_integer() || (ft->is_float() && !is_sf(ft))) && (is_constexpr || ds.is_constexpr))
                             constexpr_dyn_.push_back({init, g, dloc, fname, lazy_inst});
-                        if (ft->is_ptr() && !ft->mem_of && (is_constexpr || ds.is_constexpr)
-                            && const_eval_into(g, assign(var_ref(g, dloc), init), g->data)) {
+                        if (ft->is_ptr() && !ft->mem_of() && (is_constexpr || ds.is_constexpr)
+                            && const_eval_into(g, assign(var_ref(g, dloc), init), g->data.own())) {
                             g->has_init = g->const_agg = true;
                             add_static();
                             continue;
@@ -3423,7 +3423,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     if ((ds.is_const || is_constexpr) && ft->is_integer()
                         && (c->kind == ExprKind::Int || const_eval(c, &cv))) {
                         g->const_init = true;
-                        g->const_value = c->kind == ExprKind::Int ? c->ival : wrap_int(cv, ft);
+                        g->set_const(c->kind == ExprKind::Int ? c->ival : wrap_int(cv, ft));
                     }
                 }
                 add_static();
@@ -3752,7 +3752,7 @@ Type* Parser::class_body(Type* st, u32 name) {
     if (sd->is_union && !in_runtime()) {
         Vec<String> sigs;
         for (const Field& f : sd->fields)
-            if (f.ty->kind == TypeKind::Ptr && f.ty->base->kind == TypeKind::Func && !f.ty->mem_of)
+            if (f.ty->kind == TypeKind::Ptr && f.ty->base->kind == TypeKind::Func && !f.ty->mem_of())
                 if (String k = sig_key(f.ty->base); !std::ranges::contains(sigs, k)) sigs.push_back(k);
         if (sigs.size() > 1) fp_open_.insert(sigs.begin(), sigs.end());
     }
@@ -3840,7 +3840,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             g->has_init = true;
             if (si.is_const && g->ty->is_integer() && (init->kind == ExprKind::Int || const_eval(init, &cv))) {
                 g->const_init = true;
-                g->const_value = init->kind == ExprKind::Int ? init->ival : wrap_int(cv, g->ty);
+                g->set_const(init->kind == ExprKind::Int ? init->ival : wrap_int(cv, g->ty));
             }
         } else {
             push_static_init(g, assign(var_ref(g, g->loc), init), g->loc, implicit_instance(sd), false);
@@ -8323,14 +8323,14 @@ String Parser::mangle_plain(Type* t) {
                 return parts.size() > (in_std ? 2u : 1u) ? "N" + r + "E" : r;
             }
         }
-    if (t->mem_of && !t->nullp && t->mem_of->is_class()) {
-        if (t->kind != TypeKind::Ptr) return "M" + mangle_plain(t->mem_of) + mangle_plain(t->base);
+    if (t->mem_of() && !t->nullp && t->mem_of()->is_class()) {
+        if (t->kind != TypeKind::Ptr) return "M" + mangle_plain(t->mem_of()) + mangle_plain(t->base);
         const Type* f = t->base;
         if (f->kind == TypeKind::Func) {
             String r = String(t->pcv & Type::cv_volatile ? "V" : "") + (t->pcv & Type::cv_const ? "K" : "")
                 + (f->nx ? "DoF" : "F") + mangle_plain(f->base);
             for (usize i = 1; i < f->params.size(); ++i) r += mangle_plain(f->params[i]);
-            return "M" + mangle_plain(t->mem_of) + r + (f->variadic ? "z" : f->params.size() <= 1 ? "v" : "") + "E";
+            return "M" + mangle_plain(t->mem_of()) + r + (f->variadic ? "z" : f->params.size() <= 1 ? "v" : "") + "E";
         }
     }
     switch (t->vkind()) {
@@ -8476,7 +8476,7 @@ String Parser::mangle_plain(Type* t) {
                     else l += (value < 0 ? "n" : "") + std::to_string(value < 0 ? 0 - u64(value) : u64(value));
                     return l + "E";
                 };
-                for (auto& b : t->sd->primary_args.empty() ? t->sd->bindings : t->sd->primary_args) {
+                for (auto& b : t->sd->primary_args.empty() ? t->sd->bindings : t->sd->primary_args.all()) {
                     const TArg& a = b.second;
                     if (a.ty && a.ty->kind == TypeKind::TParam && a.ty->pack && a.ty->count == Type::unknown_count) {
                         r += "J";
@@ -9091,7 +9091,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
         }
     } drop{live_, live_.size(), guard};
     if (cxx() && !tls) {
-        guard->cleanup = rt("__ftl_guard_abort");
+        guard->more().cleanup = rt("__ftl_guard_abort");
         live_.push_back({guard, depth(), false, true});
     }
     Expr* init = nullptr;
@@ -9120,7 +9120,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     auto image = [&] {
         Type* e = ty->elem();
         g->has_init = true;
-        g->ro_image = is_const && e->kind != TypeKind::Ptr && e->kind != TypeKind::Ref && !e->mem_of && !e->vol
+        g->ro_image = is_const && e->kind != TypeKind::Ptr && e->kind != TypeKind::Ref && !e->mem_of() && !e->vol
             && !e->atomic && !(e->cv & Type::cv_volatile) && !(e->is_struct() && e->sd && e->sd->has_volatile);
         return mk_stmt(StmtKind::Block, loc);
     };
@@ -9138,7 +9138,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
             if (is_const) {
                 g->is_const = true;
                 g->const_init = true;
-                g->const_value = cv;
+                g->set_const(cv);
             }
             return image();
         }
@@ -9239,8 +9239,8 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     if (in_runtime() && et->is_class() && derives_from_named(et, "basic_streambuf")) observable_dtor = false;
     bool constexpr_obj = is_const && !no_ptr_int && et == ty;
     if (c && ty->kind != TypeKind::Ref) constinit_dynamic(g, c, loc);
-    if (c && (et->is_class() || (ty->is_ptr() && !ty->mem_of && !in_runtime())) && (!observable_dtor || constexpr_obj)
-        && temps_.size() == tm && const_eval_into(g, c, g->data)) {
+    if (c && (et->is_class() || (ty->is_ptr() && !ty->mem_of() && !in_runtime())) && (!observable_dtor || constexpr_obj)
+        && temps_.size() == tm && const_eval_into(g, c, g->data.own())) {
         if (is_const) g->const_agg = true;
         return image();
     }
@@ -9459,7 +9459,7 @@ bool Parser::sole_defaulted_eq(Type* t, int depth) {
         Type* ft = Types::unqual(f.ty);
         while (ft->kind == TypeKind::Array) ft = Types::unqual(ft->base);
         if (ft->is_vector() || (ft->is_struct() && !ft->is_string() && !sole_defaulted_eq(ft, depth + 1))) return false;
-        if (ft->kind == TypeKind::Ref || ft->mem_of) return false;
+        if (ft->kind == TypeKind::Ref || ft->mem_of()) return false;
     }
     return depth > 0 || (!user_function_named(sym_eq) && !user_function_named(sym_ne));
 }

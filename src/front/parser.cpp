@@ -239,7 +239,7 @@ Program Parser::run() {
         tls_flag_->data.assign(int_type->size, 0);
         tls_flag_->data[0] = 1;
         tls_flag_->has_init = tls_flag_->is_const = tls_flag_->const_init = tls_flag_->ro_image = true;
-        tls_flag_->const_value = 1;
+        tls_flag_->set_const(1);
     }
     if (Func* f = runtime_func(HookId::rt_tls_fini); f && !f->body) {
         Override in_fini(fn_, f);

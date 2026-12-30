@@ -168,7 +168,7 @@ Type* Parser::vla_in_lambda(Type* t, usize level, SrcLoc loc) {
     Type* c = node_arena().make<Type>();
     *c = *t;
     c->base = vla_in_lambda(t->base, level, loc);
-    if (t->vla && t->vla->kind == ExprKind::Var && !t->vla->var->global) c->vla = captured_ref(t->vla->var, level, loc);
+    if (t->vla() && t->vla()->kind == ExprKind::Var && !t->vla()->var->global) c->more().vla = captured_ref(t->vla()->var, level, loc);
     return c;
 }
 
@@ -1362,7 +1362,7 @@ void Parser::lambda_body(GenericLambda* g, Type* cls, Func* f, Vec<Var*>& params
         if (c.by_ref ? (fd.ty->pcv & Type::cv_const) != 0 : fd.is_const || !own) r->cv |= Var::obj_const;
         if (!c.by_ref && !fd.is_const && !own) r->cv |= Var::closure_const;
         if (c.by_ref ? (Types::pointee_cv(fd.ty) & Type::cv_volatile) != 0 : fd.is_volatile) r->cv |= Var::obj_vol;
-        if (c.var && c.var->const_init) r->const_init = true, r->const_value = c.var->const_value;
+        if (c.var && c.var->const_init) r->const_init = true, r->set_const(c.var->const_value());
         if (c.var && !c.var->is_temp && (c.var->sb_decl_ty() || (c.var->ty->kind == TypeKind::Ref && !c.var->ty->copy_in)))
             r->more().sb_decl_ty = c.var->sb_decl_ty() ? c.var->sb_decl_ty() : c.var->ty;
         else if (c.var && !c.var->is_temp && !c.var->bf())
@@ -1446,7 +1446,7 @@ void Parser::deduce_return(Expr* e, bool parens, Var* id_var) {
         t = ptr(rcv && cxx() ? Types::qual(t->base, t->base->cv | Type::cv_const) : t->base);
     if (t->kind == TypeKind::Ref) t = t->base;
     if (t->kind == TypeKind::Func) t = ptr(e && e->kind == ExprKind::FuncRef ? visible_func_type(e->fn) : t);
-    if ((f->ret_cv & Var::pointee_const) && cxx() && t->kind == TypeKind::Ptr && !t->mem_of && !t->nullp
+    if ((f->ret_cv & Var::pointee_const) && cxx() && t->kind == TypeKind::Ptr && !t->mem_of() && !t->nullp
         && !(t->pcv & Type::cv_const) && t->base->kind != TypeKind::Func)
         t = ptr(Types::qual(t->base, t->pcv | Type::cv_const));
     f->ty->base = Types::unqual(t);

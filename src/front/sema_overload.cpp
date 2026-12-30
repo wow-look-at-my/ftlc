@@ -375,7 +375,7 @@ ParamCv Parser::param_cv(Type* fty, const Vec<Var*>& params) {
         Type* pt = fty->params[i];
         bool r = pt->kind == TypeKind::Ref && !pt->copy_in;
         u8 c = params[i]->cv & (r ? Var::obj_const : pt->kind == TypeKind::Ptr ? Var::pointee_const : 0);
-        if (params[i]->name != sym_ret_ && pt->kind == TypeKind::Ptr && !pt->mem_of && (Types::pointee_cv(pt) & Type::cv_const))
+        if (params[i]->name != sym_ret_ && pt->kind == TypeKind::Ptr && !pt->mem_of() && (Types::pointee_cv(pt) & Type::cv_const))
             c |= Var::pointee_const;
         if (r && ((pt->pcv | pt->base->cv) & Type::cv_const)) c |= Var::obj_const;
         if (r && ((pt->pcv | pt->base->cv) & Type::cv_volatile)) c |= Var::obj_vol;
@@ -527,7 +527,7 @@ u32 Parser::signature_key(const Type* fn) {
     auto mix = [&](u64 v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull, h ^= h >> 32; };
     for (const Type* p : fn->params) {
         if (p->kind == TypeKind::Ref) mix(1), p = p->base;
-        for (p = Types::unqual(const_cast<Type*>(p)); p->kind == TypeKind::Ptr && !p->mem_of && !p->nullp; p = Types::unqual(p->base)) mix(2);
+        for (p = Types::unqual(const_cast<Type*>(p)); p->kind == TypeKind::Ptr && !p->mem_of() && !p->nullp; p = Types::unqual(p->base)) mix(2);
         if (p->is_enum) mix(reinterpret_cast<uptr>(p));
         else if (p->kind == TypeKind::Struct && !p->is_vector() && !p->is_string()) mix(reinterpret_cast<uptr>(p->sd));
         else mix(u64(p->kind) + 3);
@@ -904,10 +904,10 @@ bool Parser::qual_converts(Type* from, Type* to) {
     bool above_const = true, first = true;
     for (;;) {
         bool was_const = above_const;
-        bool member = from->mem_of && to->mem_of && from->kind != TypeKind::Ptr && from->kind == to->kind
-            && from->mem_of->sd == to->mem_of->sd;
+        bool member = from->mem_of() && to->mem_of() && from->kind != TypeKind::Ptr && from->kind == to->kind
+            && from->mem_of()->sd == to->mem_of()->sd;
         if (!member && (from->kind != TypeKind::Ptr || to->kind != TypeKind::Ptr || from->nullp || to->nullp
-                        || from->mem_of || to->mem_of))
+                        || from->mem_of() || to->mem_of()))
             return same_type(from, to);
         u8 fcv = member ? from->base->cv : Types::pointee_cv(from), tcv = member ? to->base->cv : Types::pointee_cv(to);
         if (fcv & ~tcv) return false;
@@ -936,7 +936,7 @@ bool Parser::qual_converts(Type* from, Type* to) {
             continue;
         }
         if ((from->kind != TypeKind::Ptr || to->kind != TypeKind::Ptr)
-            && !(from->mem_of && to->mem_of && from->kind == to->kind))
+            && !(from->mem_of() && to->mem_of() && from->kind == to->kind))
             return first ? same_or_drops_nx(from, to) : same_type(from, to);
         first = false;
     }
@@ -997,7 +997,7 @@ usize Parser::rvalue_for_lvalue_ref(Func* f, const Vec<Expr*>& args, usize skip)
 bool Parser::points_to_const(const Expr* p) const {
     if (p->kind == ExprKind::Var && p->var->ty->kind == TypeKind::Ref)
         return ((p->var->ty->pcv | p->var->ty->base->cv) & Type::cv_const) || (p->var->cv & Var::obj_const);
-    if (p->ty->kind == TypeKind::Ptr) return !p->ty->mem_of && !p->ty->nullp && (Types::pointee_cv(p->ty) & Type::cv_const);
+    if (p->ty->kind == TypeKind::Ptr) return !p->ty->mem_of() && !p->ty->nullp && (Types::pointee_cv(p->ty) & Type::cv_const);
     if (p->kind == ExprKind::Member && p->ty->kind == TypeKind::Ref)
         return (p->ty->pcv | (p->ty->base ? p->ty->base->cv : 0)) & Type::cv_const;
     switch (p->kind) {
@@ -1347,7 +1347,7 @@ u8 Parser::arg_obj_cv(const Expr* a) const {
 bool Parser::object_cv_dropped(const Func* f, const Expr* a) const {
     if (f->is_ctor || f->method == S_dtor) return false;
     const Type* at = unref(a->ty);
-    u8 cv = !at->is_ptr() ? arg_obj_cv(a) : !at->mem_of && !at->nullp ? Types::pointee_cv(at) : 0;
+    u8 cv = !at->is_ptr() ? arg_obj_cv(a) : !at->mem_of() && !at->nullp ? Types::pointee_cv(at) : 0;
     return (!f->const_method && !(f->cls->sd->is_closure && !f->mutable_lambda) && (cv & Type::cv_const))
         || (!f->vol_method && !f->runtime && (cv & Type::cv_volatile));
 }
@@ -1436,7 +1436,7 @@ u64 Parser::ctor_memo_key(StructDef* sd, Expr* a) {
     if (conv_ctor_depth_ || a->kind == ExprKind::InitList || a->kind == ExprKind::FuncRef || a->kind == ExprKind::Str
         || a->kind == ExprKind::Desig || verifying_unrelated_ || sd->lazy || !sd->complete || explicit_readings_.contains(sd)
         || (t->is_class() ? t->sd->lazy || !t->sd->complete || explicit_readings_.contains(t->sd)
-            : t->is_ptr() ? t->nullp || t->mem_of != nullptr : !t->is_arith() || t->mem_of || zero_literal(a) || a->bit_width))
+            : t->is_ptr() ? t->nullp || t->mem_of() != nullptr : !t->is_arith() || t->mem_of() || zero_literal(a) || a->bit_width))
         return 0;
     u64 shape = u64{in_runtime()} | u64{decltype_depth_ != 0} << 1 | u64{is_rvalue(a)} << 2 | u64{a->xvalue} << 3
         | u64{a->is_lvalue()} << 4 | u64{plain_rvalue(a)} << 5 | u64{obj_const(a)} << 6 | u64{obj_vol(a)} << 7
@@ -1508,8 +1508,8 @@ ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only,
     Type *ua = Types::unqual(uat), *ut = Types::unqual(t);
     if (Expr* x = a->kind == ExprKind::InitList ? list_ref_elem(p, a) : nullptr)
         return conv_seq(f, p, x, is_this, std_only, strict);
-    if (a->kind != ExprKind::InitList && a->kind != ExprKind::FuncRef && a->kind != ExprKind::Desig && !p->mem_of
-        && !a->ty->mem_of && Types::unqual(a->ty) == p
+    if (a->kind != ExprKind::InitList && a->kind != ExprKind::FuncRef && a->kind != ExprKind::Desig && !p->mem_of()
+        && !a->ty->mem_of() && Types::unqual(a->ty) == p
         && (p->is_arith() ? ordering_kind(p) < 0
                           : p->is_ptr() && !p->nullp && a->kind != ExprKind::Str && !string_literal_type(a)))
     {
@@ -1678,8 +1678,8 @@ ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only,
             if (strict && byref && (s.ref_cv & Type::cv_volatile) && (!same || (s.arg_rvalue && !s.rref))) return bad;
             if (strict && byref && same && !s.arg_rvalue && !(s.ref_cv & Type::cv_volatile) && (obj_cv & Type::cv_volatile)) return bad;
             if (byref && !same) s.arg_rvalue = true;
-            if (ua->mem_of && ut->mem_of && ua->mem_of != ut->mem_of && ua->mem_of->is_class() && ut->mem_of->is_class())
-                s.rank = ConvSeq::Conversion, s.derived_to_base = s.mem_ptr = true, s.from = ua->mem_of, s.to = ut->mem_of;
+            if (ua->mem_of() && ut->mem_of() && ua->mem_of() != ut->mem_of() && ua->mem_of()->is_class() && ut->mem_of()->is_class())
+                s.rank = ConvSeq::Conversion, s.derived_to_base = s.mem_ptr = true, s.from = ua->mem_of(), s.to = ut->mem_of();
             return s;
         }
         if (step == ToBool) {
@@ -1694,13 +1694,13 @@ ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only,
                 else if (strict && s.rref && !s.arg_rvalue) return bad;
             }
             u8 ac = 0, tc = Types::pointee_cv(ut);
-            if (!src->nullp && !src->mem_of) {
+            if (!src->nullp && !src->mem_of()) {
                 bool arr = ua->kind == TypeKind::Array;
                 ac = Types::pointee_cv(src) | (arr ? ua->base->cv : 0);
                 ac |= (arr ? obj_cv : 0) | (a->kind == ExprKind::Str ? Type::cv_const : 0);
                 ac &= Type::cv_const | Type::cv_volatile;
-                if (strict && (ac & ~tc) && !ut->mem_of && !string_to_mutable(a, ut)) return bad;
-            } else if (src->mem_of) {
+                if (strict && (ac & ~tc) && !ut->mem_of() && !string_to_mutable(a, ut)) return bad;
+            } else if (src->mem_of()) {
                 ac = Types::pointee_cv(src) & (Type::cv_const | Type::cv_volatile);
             }
             tc &= Type::cv_const | Type::cv_volatile;
@@ -1714,10 +1714,10 @@ ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only,
                 return s;
             }
             s.rank = ConvSeq::Conversion;
-            if (!src->nullp && !src->mem_of && !ut->mem_of) s.qual = (tc & ~ac) != 0, s.qual_cv = u8(tc & ~ac);
-            if (src->mem_of && ut->mem_of && src->mem_of != ut->mem_of && src->mem_of->is_class() && ut->mem_of->is_class())
-                s.derived_to_base = s.mem_ptr = true, s.from = src->mem_of, s.to = ut->mem_of;
-            if (src->nullp || ut->mem_of || src->mem_of) return s;
+            if (!src->nullp && !src->mem_of() && !ut->mem_of()) s.qual = (tc & ~ac) != 0, s.qual_cv = u8(tc & ~ac);
+            if (src->mem_of() && ut->mem_of() && src->mem_of() != ut->mem_of() && src->mem_of()->is_class() && ut->mem_of()->is_class())
+                s.derived_to_base = s.mem_ptr = true, s.from = src->mem_of(), s.to = ut->mem_of();
+            if (src->nullp || ut->mem_of() || src->mem_of()) return s;
             Type *sb = Types::unqual(src->base), *tb = Types::unqual(ut->base);
             if (tb->kind == TypeKind::Void && sb->is_class()) s.to_void_ptr = true, s.from = sb;
             else if (sb->is_class() && tb->is_class() && sb->sd != tb->sd) s.derived_to_base = true, s.from = sb, s.to = tb;
@@ -1740,7 +1740,7 @@ ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only,
 classify:
     Type* at = a->ty;
     if (q->kind == TypeKind::Ref && at->is_class() && q->base->is_class() && cxx() && a->kind != ExprKind::InitList
-        && a->kind != ExprKind::FuncRef && a->kind != ExprKind::Desig && !at->mem_of && !is_function_wrapper(q->base)
+        && a->kind != ExprKind::FuncRef && a->kind != ExprKind::Desig && !at->mem_of() && !is_function_wrapper(q->base)
         && !is_rt_scalar(at) && !is_rt_scalar(q->base))
         goto class_ref;
     if (q->kind == TypeKind::Ref && q->base->kind == TypeKind::Func && at->is_class() && cxx())
@@ -1758,7 +1758,7 @@ classify:
     }
     if (at->kind == TypeKind::Func && a->kind != ExprKind::FuncRef) {
         Type* pt = unref(q);
-        if (pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func && !pt->mem_of)
+        if (pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func && !pt->mem_of())
             return same_or_drops_nx(at, pt->base) ? seq(ConvSeq::Standard, ConvSeq::Exact, Pointer) : bad;
         if (is_function_wrapper(pt)) return wrapper_callable(at, pt->base) ? seq(ConvSeq::User, ConvSeq::Exact) : bad;
         if (pt->kind == TypeKind::Bool) return seq(ConvSeq::Standard, ConvSeq::Conversion, ToBool);
@@ -1780,16 +1780,16 @@ classify:
         complete_lazy(pt);
         if (!pt->is_class() || !pt->sd->user_class || !cxx()) return bad;
     }
-    if (!mfp_overloads_.empty() && a->kind == ExprKind::Int && at->mem_of && mfp_overloads_.contains(a)) [[unlikely]] {
+    if (!mfp_overloads_.empty() && a->kind == ExprKind::Int && at->mem_of() && mfp_overloads_.contains(a)) [[unlikely]] {
         Type* pt = unref(q);
-        if (pt->mem_of && pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func)
+        if (pt->mem_of() && pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func)
             return member_fn_overload_for(a, pt) ? seq(ConvSeq::Standard, ConvSeq::Exact, Pointer) : bad;
         // The set also holds static member functions.
-        if (!pt->mem_of && pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func && resolve_member_fn_pointer(a, pt) != a)
+        if (!pt->mem_of() && pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func && resolve_member_fn_pointer(a, pt) != a)
             return seq(ConvSeq::Standard, ConvSeq::Exact, Pointer);
     }
     if (Type* fp = q->kind == TypeKind::Ref && ((q->pcv & Type::cv_const) || q->rref) ? q->base : q;
-        cxx() && fp->kind == TypeKind::Ptr && fp->base->kind == TypeKind::Func && !fp->mem_of && is_captureless(at)) {
+        cxx() && fp->kind == TypeKind::Ptr && fp->base->kind == TypeKind::Func && !fp->mem_of() && is_captureless(at)) {
         if (!generic_lambdas_.contains(at->sd)) {
             Vec<Func*> ops;
             collect_methods(at, S_operator_call, ops);
@@ -1799,7 +1799,7 @@ classify:
         }
         return seq(ConvSeq::User, ConvSeq::Exact);
     }
-    if (cxx() && q->kind == TypeKind::Ptr && q->base->kind == TypeKind::Func && !q->mem_of && at->is_struct()
+    if (cxx() && q->kind == TypeKind::Ptr && q->base->kind == TypeKind::Func && !q->mem_of() && at->is_struct()
         && !at->sd->is_closure && !at->sd->bases.empty() && closure_base_to(at, q->base))
         return seq(ConvSeq::User, ConvSeq::Exact);
     if (cxx() && at->kind == TypeKind::Ptr && at->nullp && is_function_wrapper(unref(q)))
@@ -1808,7 +1808,7 @@ classify:
         && !(at->is_struct() && (at->sd == q->base->sd || (!q->copy_in && public_base(q->base, at))))
         && a->kind != ExprKind::InitList) {
         Type* callee = at->kind == TypeKind::Ptr ? at->base : is_function_wrapper(at) ? at->base : nullptr;
-        if (callee && !wrapper_callable(callee, q->base->base, at->mem_of ? at : nullptr)) return bad;
+        if (callee && !wrapper_callable(callee, q->base->base, at->mem_of() ? at : nullptr)) return bad;
         auto converts = [&](auto& self, const StructDef* sd) -> bool {
             if (any_of(sd->methods, [](const Func* f) {
                     Type* r = conversion_fn(f) ? unref(f->ty->base) : nullptr;
@@ -2150,15 +2150,15 @@ class_ref:
     if (at->cv && !at->is_class()) at = Types::unqual(at);
     if (at->kind == TypeKind::Array)
         at = ptr(cxx() && obj_vol(a) ? Types::qual(at->base, at->base->cv | Type::cv_volatile) : at->base);
-    if (cxx() && q->mem_of && q->kind != TypeKind::Ptr) {
-        if (at->nullp || (zero_literal(a) && !at->mem_of)) return seq(ConvSeq::Standard, ConvSeq::Conversion, at->is_arith() ? Arith : Plain);
+    if (cxx() && q->mem_of() && q->kind != TypeKind::Ptr) {
+        if (at->nullp || (zero_literal(a) && !at->mem_of())) return seq(ConvSeq::Standard, ConvSeq::Conversion, at->is_arith() ? Arith : Plain);
         if (at->is_class()) return !std_only && has_conversions(at) ? seq(ConvSeq::User, ConvSeq::Exact, ConvFn) : bad;
-        if (!at->mem_of || at->kind == TypeKind::Ptr) return bad;
+        if (!at->mem_of() || at->kind == TypeKind::Ptr) return bad;
         if (!same_type(at->base, q->base))
-            return at->mem_of->sd == q->mem_of->sd && qual_converts(at, q) ? seq(ConvSeq::Standard, ConvSeq::Exact) : bad;
-        return at->mem_of->sd == q->mem_of->sd || mem_ptr_base(at->mem_of, q->mem_of) ? seq(ConvSeq::Standard, ConvSeq::Exact, Arith) : bad;
+            return at->mem_of()->sd == q->mem_of()->sd && qual_converts(at, q) ? seq(ConvSeq::Standard, ConvSeq::Exact) : bad;
+        return at->mem_of()->sd == q->mem_of()->sd || mem_ptr_base(at->mem_of(), q->mem_of()) ? seq(ConvSeq::Standard, ConvSeq::Exact, Arith) : bad;
     }
-    if (cxx() && at->mem_of && at->kind != TypeKind::Ptr && q->is_arith())
+    if (cxx() && at->mem_of() && at->kind != TypeKind::Ptr && q->is_arith())
         return q->kind == TypeKind::Bool && !q->is_enum ? seq(ConvSeq::Standard, ConvSeq::Conversion, ToBool) : bad;
     if (q->is_arith()) {
         if (q->kind == TypeKind::Bool && is_captureless(at) && !generic_lambdas_.contains(at->sd)) return seq(ConvSeq::User, ConvSeq::Exact);
@@ -2183,9 +2183,9 @@ class_ref:
         if (at->is_ptr()) {
             if (same_type(at, q)) return seq(ConvSeq::Standard, ConvSeq::Exact, Pointer);
             if (at->nullp) return seq(ConvSeq::Standard, ConvSeq::Conversion, Pointer);
-            if (cxx() && at->mem_of && q->mem_of && same_or_drops_nx(at, q)) return seq(ConvSeq::Standard, ConvSeq::Exact, Pointer);
-            if (cxx() && at->mem_of && q->mem_of && at->mem_of->is_class() && q->mem_of->is_class()
-                && at->mem_of->sd != q->mem_of->sd && mem_ptr_base(at->mem_of, q->mem_of)
+            if (cxx() && at->mem_of() && q->mem_of() && same_or_drops_nx(at, q)) return seq(ConvSeq::Standard, ConvSeq::Exact, Pointer);
+            if (cxx() && at->mem_of() && q->mem_of() && at->mem_of()->is_class() && q->mem_of()->is_class()
+                && at->mem_of()->sd != q->mem_of()->sd && mem_ptr_base(at->mem_of(), q->mem_of())
                 && at->base->kind == TypeKind::Func && q->base->kind == TypeKind::Func
                 && at->base->params.size() == q->base->params.size() && !at->base->params.empty()
                 && same_type(at->base->base, q->base->base)
@@ -2195,7 +2195,7 @@ class_ref:
                        return true;
                    }())
                 return seq(ConvSeq::Standard, ConvSeq::Conversion, Pointer);
-            if (cxx() && !q->mem_of && !at->mem_of) {
+            if (cxx() && !q->mem_of() && !at->mem_of()) {
                 if (qual_converts(at, q)) return seq(ConvSeq::Standard, ConvSeq::Exact, Pointer);
                 if (string_to_mutable(a, q)) return seq(ConvSeq::Standard, ConvSeq::Exact, Pointer);
                 if (at->pcv & ~q->pcv) return bad;
@@ -2203,7 +2203,7 @@ class_ref:
             if (q->base->kind == TypeKind::Char && at->base->kind == TypeKind::Char)
                 return seq(ConvSeq::Standard, !cxx() || q->base->alt == at->base->alt ? ConvSeq::Exact : ConvSeq::Conversion, Pointer);
             if (q->base->kind == TypeKind::Void)
-                return cxx() && !at->nullp && (at->mem_of || at->base->kind == TypeKind::Func) ? bad : seq(ConvSeq::Standard, ConvSeq::Conversion, Pointer);
+                return cxx() && !at->nullp && (at->mem_of() || at->base->kind == TypeKind::Func) ? bad : seq(ConvSeq::Standard, ConvSeq::Conversion, Pointer);
             if (at->base->kind == TypeKind::Void && a->kind == ExprKind::Int) return seq(ConvSeq::Standard, ConvSeq::Conversion, Pointer);
             if (cxx() && q->base->is_class() && at->base->is_class() && q->base->sd != at->base->sd)
                 complete_lazy(at->base);
@@ -2510,7 +2510,7 @@ bool Parser::pick_memo_key(const Vec<Func*>& cands, const Vec<Expr*>& args, cons
             return false;
         Type* t = unref(a->ty);
         if (t->is_struct() ? !t->sd || t->sd->lazy || !t->sd->complete
-                           : !(t->is_ptr() || t->is_arith()) || t->nullp || t->mem_of)
+                           : !(t->is_ptr() || t->is_arith()) || t->nullp || t->mem_of())
             return false;
         u64 v[2] = {reinterpret_cast<uptr>(a->ty),
                     u64{is_rvalue(a)} | u64{a->xvalue} << 1 | u64{a->is_lvalue()} << 2 | u64{plain_rvalue(a)} << 3
@@ -2524,17 +2524,17 @@ bool Parser::pick_memo_key(const Vec<Func*>& cands, const Vec<Expr*>& args, cons
 }
 
 uptr Parser::operand_fit(Func* f, usize i) {
-    if (f->operand_fit[i]) return f->operand_fit[i];
+    if (f->operand_fit(i)) return f->operand_fit(i);
     usize at = sret_count(f) + i;
     Type* p = has_this(f) || f->runtime || at >= f->ty->params.size() ? nullptr : f->ty->params[at];
-    if (!p || p->mem_of || p->nullp) return f->operand_fit[i] = FitAny;
+    if (!p || p->mem_of() || p->nullp) return f->more().operand_fit[i] = FitAny;
     Type* t = Types::unqual(unref(p));
-    if (t->is_enum) return f->operand_fit[i] = reinterpret_cast<uptr>(t) | FitEnum;
-    if (!t->is_class() || !t->sd->user_class || is_rt_scalar(t) || is_function_wrapper(t)) return f->operand_fit[i] = FitAny;
+    if (t->is_enum) return f->more().operand_fit[i] = reinterpret_cast<uptr>(t) | FitEnum;
+    if (!t->is_class() || !t->sd->user_class || is_rt_scalar(t) || is_function_wrapper(t)) return f->more().operand_fit[i] = FitAny;
     const MethodIndex* bits = conversion_bits(t->sd);
     // An incomplete class can get a converting constructor later.
     if (!bits) return FitAny;
-    return f->operand_fit[i] = reinterpret_cast<uptr>(t->sd) | (bits->closed ? 0 : FitOpen);
+    return f->more().operand_fit[i] = reinterpret_cast<uptr>(t->sd) | (bits->closed ? 0 : FitOpen);
 }
 
 // A name can have thousands of overloads: a miss reads the function only, not its types.
@@ -2604,15 +2604,15 @@ bool Parser::narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& ar
     static Type any_tag;
     Type* any = &any_tag;
     for (Func* f : cands) {
-        if (!f->first_class) {
+        if (!f->first_class()) {
             usize first = sret_count(f);
             Type* p = f->ty->params.size() > first && !has_this(f) ? f->ty->params[first] : nullptr;
-            Type* c = p && !p->mem_of && !p->nullp ? unref(p) : nullptr;
+            Type* c = p && !p->mem_of() && !p->nullp ? unref(p) : nullptr;
             const MethodIndex* bits = c && c->is_struct() ? conversion_bits(c->sd) : nullptr;
-            f->first_class = bits && bits->closed && !is_rt_scalar(c) && !is_function_wrapper(c) ? c : any;
+            f->more().first_class = bits && bits->closed && !is_rt_scalar(c) && !is_function_wrapper(c) ? c : any;
         }
-        if (f->first_class == any || one_class(f->first_class->sd, a->sd)
-            || (!a->sd->bases.empty() && is_base_of(f->first_class, a, nullptr))
+        if (f->first_class() == any || one_class(f->first_class()->sd, a->sd)
+            || (!a->sd->bases.empty() && is_base_of(f->first_class(), a, nullptr))
             || (f->is_static && f->cls && (a->sd == f->cls->sd || is_base_of(f->cls, a, nullptr))))
             out.push_back(f);
     }
@@ -2706,7 +2706,7 @@ Func* Parser::pick_ranked(const Vec<Func*>& cands, Vec<Expr*>& args, SrcLoc loc,
     Optional<UnorderedMap<u64, ConvSeq>> ranked;
     auto arg_seq = [&](Func* f, usize j, Type* p) {
         if (cands.size() < 8 || j >= 128) return conv_seq(f, p, args[j], false);
-        bool by_ref = p->kind == TypeKind::Ref && !p->mem_of && !p->cv && !p->nullp && !p->vol && !p->const_pointee && !p->ntv;
+        bool by_ref = p->kind == TypeKind::Ref && !p->mem_of() && !p->cv && !p->nullp && !p->vol && !p->const_pointee && !p->ntv;
         u64 flags = by_ref ? 1 | p->copy_in << 1 | p->rref << 2 | u64{p->pcv} << 3 : 0;
         u64 key = (reinterpret_cast<uintptr_t>(by_ref ? p->base : p) >> 3) << 20 | flags << 8 | j << 1;
         auto [it, fresh] = (ranked ? *ranked : ranked.emplace()).try_emplace(key);
@@ -3730,15 +3730,15 @@ const Parser::AdlSet& Parser::adl_set(const Vec<Expr*>& args) {
     Vec<Type*> enum_classes;
     Vec<Type*> seen;
     auto add = [&](auto& self, Type* t) -> void {
-        while (t && (t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr || t->kind == TypeKind::Array) && !t->mem_of)
+        while (t && (t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr || t->kind == TypeKind::Array) && !t->mem_of())
             t = t->base;
         if (!t) return;
-        if (t->mem_of || t->kind == TypeKind::Func || is_arg_pack(t) || t->is_vector()) {
+        if (t->mem_of() || t->kind == TypeKind::Func || is_arg_pack(t) || t->is_vector()) {
             if (contains(seen, t)) return;
             seen.push_back(t);
         }
-        if (t->mem_of) {
-            if (t->mem_of->is_class() && t->mem_of->sd) push_class(t->mem_of);
+        if (t->mem_of()) {
+            if (t->mem_of()->is_class() && t->mem_of()->sd) push_class(t->mem_of());
             if (t->kind == TypeKind::Ptr) self(self, t->base);
             else if (t->base) self(self, t->base);
             return;
@@ -5160,7 +5160,7 @@ bool Parser::converts_memoized(TemplateDef* td, usize i, Expr* a, Type* p) {
     auto unstable = [](Type* c) { return !c->sd || c->sd->lazy || !c->sd->complete; };
     if (conv_ctor_depth_ || td->converts_memo.size() >= 64 || a->kind == ExprKind::InitList
         || a->kind == ExprKind::FuncRef || a->kind == ExprKind::Str || a->kind == ExprKind::Desig
-        || (t->is_class() ? unstable(t) : !t->is_ptr() || t->nullp || t->mem_of) || (up->is_class() && unstable(up)))
+        || (t->is_class() ? unstable(t) : !t->is_ptr() || t->nullp || t->mem_of()) || (up->is_class() && unstable(up)))
         return converts(a, p);
     u64 shape = i | u64{in_runtime()} << 32 | u64{decltype_depth_ != 0} << 33 | u64{is_rvalue(a)} << 34
         | u64{a->xvalue} << 35 | u64{a->is_lvalue()} << 36 | u64{plain_rvalue(a)} << 37 | u64{obj_const(a)} << 38

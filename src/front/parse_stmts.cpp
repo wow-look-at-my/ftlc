@@ -1132,7 +1132,7 @@ Expr* Parser::if_flag(Var* flag, Expr* d, SrcLoc loc) {
 }
 
 Expr* Parser::temp_destroy(Var* t) {
-    if (t->alias || t->in_return_slot || t->no_dtor) return nullptr;
+    if (t->alias() || t->in_return_slot || t->no_dtor) return nullptr;
     Expr* d = t->ty->kind == TypeKind::Array ? destroy_var(t)->expr : destroy_any(var_ref(t, t->loc));
     if (d && t->dtor_flag()) d = if_flag(t->dtor_flag(), d, t->loc);
     return d;
@@ -1386,9 +1386,9 @@ Stmt* Parser::destroy_live(const LiveObj& o) {
     }
     if (!o.cleanup) return destroy_var(o.v);
     if (!vla_types_.contains(o.v))
-        return expr_stmt(call(o.v->cleanup, {addr_of(var_ref(o.v, o.v->loc))}, o.v->loc), o.v->loc);
+        return expr_stmt(call(o.v->cleanup(), {addr_of(var_ref(o.v, o.v->loc))}, o.v->loc), o.v->loc);
     Expr* c = nullptr;
-    if (Func* f = o.v->cleanup; f && !f->ty->params.empty())
+    if (Func* f = o.v->cleanup(); f && !f->ty->params.empty())
         c = call(f, {cast(var_ref(o.v, o.v->loc), f->ty->params[0])}, o.v->loc);
     if (cxx() && elem_needs_dtor(vla_types_[o.v]->elem())) {
         Expr* d = vla_elems_call(o.v, true, o.v->loc);
@@ -1715,11 +1715,11 @@ Expr* Parser::sb_array_copy(Var* hidden, Expr* init, bool copy_init, SrcLoc loc)
 Expr* Parser::freeze_vla_bounds(Type* ty, SrcLoc loc) {
     Expr* pre = nullptr;
     for (Type* t = ty; t->is_ptr() || t->kind == TypeKind::Array; t = t->base)
-        if (t->kind == TypeKind::Array && t->vla && t->vla->kind != ExprKind::Int
-            && !(t->vla->kind == ExprKind::Var && t->vla->var->is_temp)) {
+        if (t->kind == TypeKind::Array && t->vla() && t->vla()->kind != ExprKind::Int
+            && !(t->vla()->kind == ExprKind::Var && t->vla()->var->is_temp)) {
             Var* b = new_temp(long_type, loc);
-            pre = comma(pre, assign(var_ref(b, loc), cast(t->vla, long_type)));
-            t->vla = var_ref(b, loc);
+            pre = comma(pre, assign(var_ref(b, loc), cast(t->vla(), long_type)));
+            t->more().vla = var_ref(b, loc);
         }
     return pre;
 }
@@ -1989,7 +1989,7 @@ Stmt* Parser::local_decl() {
                     && constant_int(checked, &cv)) {
                     g->is_const = true;
                     g->const_init = true;
-                    g->const_value = cv;
+                    g->set_const(cv);
                 }
                 if (cxx() && ds.is_constexpr) g->is_const = true;
             }
@@ -2017,18 +2017,18 @@ Stmt* Parser::local_decl() {
             if (has_vla(ty)) {
                 Expr* pre = nullptr;
                 for (Type* t = ty; t->kind == TypeKind::Array; t = t->base)
-                    if (t->vla && t->vla->kind != ExprKind::Int
-                        && !(t->vla->kind == ExprKind::Var && t->vla->var->is_temp)) {
+                    if (t->vla() && t->vla()->kind != ExprKind::Int
+                        && !(t->vla()->kind == ExprKind::Var && t->vla()->var->is_temp)) {
                         Var* b = new_temp(long_type, dloc);
-                        bool u = t->vla->ty->is_unsigned();
-                        pre = comma(pre, assign(var_ref(b, dloc), cast(t->vla, long_type)));
+                        bool u = t->vla()->ty->is_unsigned();
+                        pre = comma(pre, assign(var_ref(b, dloc), cast(t->vla(), long_type)));
                         if ((sanitize.checks & SanVlaBound) && !in_runtime()) [[unlikely]]
                             pre = comma(pre, ub_check_expr(bin(u ? ExprKind::Eq : ExprKind::Le, cmp_type(), var_ref(b, dloc),
                                                                int_lit(0, long_type, dloc)),
                                                            13, SanVlaBound, dloc, "", var_ref(b, dloc), u));
                         if ((sanitize.checks & SanVlaBound) && !in_runtime() && !u) [[unlikely]]
                             pre = comma(pre, assign(var_ref(b, dloc), fold_max0(var_ref(b, dloc), dloc)));
-                        t->vla = var_ref(b, dloc);
+                        t->more().vla = var_ref(b, dloc);
                     }
                 Expr* bytes = size_expr(ty);
                 Type* pt = ptr(ty->base);
@@ -2059,7 +2059,7 @@ Stmt* Parser::local_decl() {
                 if (build && !built) d->expr = comma(d->expr, vla_elems_call(v, false, dloc));
                 group->list().push_back(d);
                 if (!in_runtime()) {
-                    v->cleanup = ds.cleanup;
+                    v->more().cleanup = ds.cleanup;
                     v->more().dtor_flag = built;
                     live_.push_back({v, depth(), false, true});
                 }
@@ -2140,8 +2140,8 @@ Stmt* Parser::local_decl() {
                 Var* v = static_cast<Var*>(e->p);
                 if (set_cv) v->cv = dcv;
                 if (ds.align) v->align = u16(max<u32>(v->align, ds.align));
-                if (set_cleanup && !v->global && !v->cleanup) {
-                    v->cleanup = ds.cleanup;
+                if (set_cleanup && !v->global && !v->cleanup()) {
+                    v->more().cleanup = ds.cleanup;
                     live_.push_back({v, depth(), false, true});
                 }
             }
@@ -2211,7 +2211,7 @@ void Parser::declared_type(const DeclSpec& ds, Type*& ty, u8& dcv, Expr*& init, 
             if (cxx() && ty->kind == TypeKind::Ref && t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func
                 && (src->kind == ExprKind::FuncRef || src->ty->kind == TypeKind::Func))
                 t = t->base;
-            if (cxx() && t->kind == TypeKind::Ptr && !t->pcv && !t->nullp && !t->mem_of
+            if (cxx() && t->kind == TypeKind::Ptr && !t->pcv && !t->nullp && !t->mem_of()
                 && t->base->kind != TypeKind::Func && (src->kind == ExprKind::AddrOf || src->kind == ExprKind::Var)
                 && !in_runtime() && points_to_const(src))
                 t = ptr(Types::qual(t->base, Type::cv_const));
@@ -2227,7 +2227,7 @@ void Parser::declared_type(const DeclSpec& ds, Type*& ty, u8& dcv, Expr*& init, 
                     u8 add = d->base->cv & (Type::cv_const | Type::cv_volatile) & ~b->cv;
                     return b == x->base && !add ? x : array(Types::qual(b, b->cv | add), x->count);
                 }
-                if (d->kind != TypeKind::Ptr || x->kind != TypeKind::Ptr || d->mem_of || x->mem_of || x->nullp
+                if (d->kind != TypeKind::Ptr || x->kind != TypeKind::Ptr || d->mem_of() || x->mem_of() || x->nullp
                     || x->base->kind == TypeKind::Func)
                     return x;
                 Type* b = self(self, d->base, x->base);
@@ -2355,7 +2355,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
         && !in_runtime()) [[unlikely]]
         diag_kind(DiagKind::IncompleteType, {{DiagEntity::Type, ty}}),
             fatal(dloc, "variable has incomplete type '{}'", Types::display(ty));
-    if (ty->kind == TypeKind::Array && ty->count == Type::unknown_count && !ty->vla && !init && !paren
+    if (ty->kind == TypeKind::Array && ty->count == Type::unknown_count && !ty->vla() && !init && !paren
         && !in_runtime()) [[unlikely]] {
         StringView vn = interner().name(name);
         fatal(dloc, "array size missing in '{}'", vn);
@@ -2486,7 +2486,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
         d->var = v;
         Expr* ve = var_node(v, ty, dloc);
         d->expr = bin(ExprKind::Assign, ty, ve, p);
-        if (ds.is_constexpr && cxx()) const_eval_into(v, d->expr, v->data) ? void(v->const_agg = true) : constexpr_failed(name, dloc);
+        if (ds.is_constexpr && cxx()) const_eval_into(v, d->expr, v->data.own()) ? void(v->const_agg = true) : constexpr_failed(name, dloc);
         group->list().push_back(d);
     } else if (cxx() && ty->is_class()) {
         Var* v = add_local(name, ty, dloc);
@@ -2532,7 +2532,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
             temp_ctor_access(ty, dloc);
         }
         if (ds.is_constexpr && d->expr) {
-            if (const_eval_into(v, d->expr, v->data)) {
+            if (const_eval_into(v, d->expr, v->data.own())) {
                 v->const_agg = true;
                 v->is_const = true;
                 if (!ty->sd->polymorphic && ty->sd->vbases.empty() && (!full_dtor(ty) || v->relocs.empty())) {
@@ -2619,7 +2619,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
         if (given && i64(given) < ty->count && needs_construction(et))
             track_constructed(seq, index(var_ref(v, dloc), int_lit(i64(given - 1), long_type), dloc), et, dloc);
         if (ds.is_constexpr && seq) {
-            bool ok = i64(given) == ty->count && const_eval_into(v, seq, v->data);
+            bool ok = i64(given) == ty->count && const_eval_into(v, seq, v->data.own());
             ok ? void(v->const_agg = true) : constexpr_failed(name, dloc);
             if (ok && v->relocs.empty() && !et->sd->polymorphic && et->sd->vbases.empty())
                 seq = bin(ExprKind::Assign, ty, var_ref(v, dloc), var_ref(constant_object(ty, v->data, {}, dloc), dloc));
@@ -2707,7 +2707,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
             if (ds.is_const && !(ds.cv & Type::cv_volatile) && !ty->vol && ty->is_integer() && checked
                 && checked->kind == ExprKind::Int) {
                 v->const_init = true;
-                v->const_value = checked->ival;
+                v->set_const(checked->ival);
             } else if (Vec<u64> l; !cxx() && ds.is_constexpr && (is_i128(ty) || ty->bitw > 64) && init && bigint_const_limbs(init, ty, &l)) {
                 v->data.assign(reinterpret_cast<u8*>(l.data()), reinterpret_cast<u8*>(l.data() + l.size()));
                 v->const_agg = true;
@@ -2733,12 +2733,12 @@ void Parser::finish_local(const LocalDeclarator& ld) {
                     constexpr_failed(name, dloc);
                 }
             }
-            if (ds.is_constexpr && checked && checked->kind != ExprKind::InitList && !ty->mem_of
+            if (ds.is_constexpr && checked && checked->kind != ExprKind::InitList && !ty->mem_of()
                 && (ty->is_ptr() || (ty->is_float() && ty->size > 8 && x87_ld()))
-                && const_eval_into(v, bin(ExprKind::Assign, ty, var_ref(v, dloc), checked), v->data))
+                && const_eval_into(v, bin(ExprKind::Assign, ty, var_ref(v, dloc), checked), v->data.own()))
                 image = constexpr_image_of_[v] = constant_object(ty, v->data, v->relocs, dloc);
             if (ds.is_constexpr && checked && ty->is_aggregate()) {
-                if (const_eval_data(checked, ty, v->data)) {
+                if (const_eval_data(checked, ty, v->data.own())) {
                     v->const_agg = true;
                     auto numbers = [](auto& self, const Type* t) -> bool {
                         if (t->kind == TypeKind::Array) return self(self, t->base);
@@ -2747,7 +2747,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
                                 if (!self(self, f.ty)) return false;
                             return t->sd->bases.empty();
                         }
-                        return t->is_arith() && !t->mem_of;
+                        return t->is_arith() && !t->mem_of();
                     };
                     if (numbers(numbers, ty)) image = constexpr_image_of_[v] = constant_object(ty, v->data, {}, dloc);
                 } else {
@@ -2759,9 +2759,9 @@ void Parser::finish_local(const LocalDeclarator& ld) {
                     && checked->b->kind == ExprKind::Var && !v->global
                 ? checked->b->var
                 : nullptr;
-            if (pt && pt != v && pt->prvalue && !pt->alias && !pt->in_return_slot && !pt->no_dtor && !pt->global
+            if (pt && pt != v && pt->prvalue && !pt->alias() && !pt->in_return_slot && !pt->no_dtor && !pt->global
                 && same_type(pt->ty, ty) && std::find(temps_.begin() + tmark, temps_.end(), pt) != temps_.end()) {
-                pt->alias = v;
+                pt->more().alias = v;
                 pt->no_dtor = true;
                 d->expr = checked;
             } else if (checked && ty->is_vector()) d->expr = assign(var_ref(v, dloc), checked);
@@ -2772,8 +2772,8 @@ void Parser::finish_local(const LocalDeclarator& ld) {
                 d->expr = checked;
             if (image)
                 d->expr = bin(ExprKind::Assign, ty, var_ref(v, dloc), var_ref(image, dloc));
-            if (ds.is_constexpr && cxx() && ty->kind == TypeKind::Ptr && !ty->mem_of && d->expr)
-                const_eval_into(v, d->expr, v->data) ? void(v->const_agg = true) : constexpr_failed(name, dloc);
+            if (ds.is_constexpr && cxx() && ty->kind == TypeKind::Ptr && !ty->mem_of() && d->expr)
+                const_eval_into(v, d->expr, v->data.own()) ? void(v->const_agg = true) : constexpr_failed(name, dloc);
             group->list().push_back(d);
             if (ty->is_vector() || ty->is_string() || ty->kind == TypeKind::Array) register_live(v);
         }
@@ -4552,7 +4552,7 @@ Stmt* Parser::range_for_over(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, Src
     auto extend_temps = [&] {
         Vec<usize> ext;
         for (usize i = tmark; i < temps_.size(); ++i)
-            if (Var* t = temps_[i]; !t->no_dtor && !t->alias && !t->in_return_slot) register_live(t), ext.push_back(i);
+            if (Var* t = temps_[i]; !t->no_dtor && !t->alias() && !t->in_return_slot) register_live(t), ext.push_back(i);
         for (usize k = fn_exc_from(exc_calls_.size()); k < exc_calls_.size(); ++k)
             if (ExcCall& r = exc_calls_[k]; r.fn == fn_) {
                 usize below = 0;
@@ -4638,11 +4638,11 @@ Stmt* Parser::range_for_over(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, Src
     if (rt->kind == TypeKind::Array) {
         elem = rt->base;
         data = decay(range);
-        count = rt->vla ? cast(rt->vla, long_type) : int_lit(rt->count, long_type);
+        count = rt->vla() ? cast(rt->vla(), long_type) : int_lit(rt->count, long_type);
     } else if (Type* vt = vla_type_of(range)) {
         elem = vt->base;
         data = rvalue(range);
-        count = vt->vla ? cast(vt->vla, long_type) : int_lit(vt->count, long_type);
+        count = vt->vla() ? cast(vt->vla(), long_type) : int_lit(vt->count, long_type);
     } else if (rt->is_vector() || rt->is_string()) {
         Expr* pre;
         if (!range->is_lvalue()) extend_temp(range = materialize(range), 0);
@@ -4695,7 +4695,7 @@ Stmt* Parser::range_for_body(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, Exp
     if (ds.is_auto && cxx() && (is_ref ? decl_ty->base : decl_ty)->kind == TypeKind::Ptr && !vt->is_ptr()
         && !is_dependent(vt) && !in_runtime())
         fatal(loc, "unable to deduce 'auto*' from '{}'", Types::display(vt));
-    if (ds.is_auto && !is_ref && cxx() && decl_ty->kind == TypeKind::Ptr && vt->kind == TypeKind::Ptr && !vt->mem_of
+    if (ds.is_auto && !is_ref && cxx() && decl_ty->kind == TypeKind::Ptr && vt->kind == TypeKind::Ptr && !vt->mem_of()
         && !vt->nullp && vt->base->kind != TypeKind::Func) {
         u8 add = (decl_ty->base->cv | decl_ty->pcv) & (Type::cv_const | Type::cv_volatile) & ~(vt->base->cv | vt->pcv);
         if (add) vt = ptr(Types::qual(vt->base, vt->base->cv | vt->pcv | add));

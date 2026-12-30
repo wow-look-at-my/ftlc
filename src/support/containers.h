@@ -121,7 +121,8 @@ class RareVec {
         static const Vec<T> none;
         return v_ ? *v_ : none;
     }
-    operator const Vec<T>&() const { return all(); }
+    operator const Vec<T>&() const& { return all(); }
+    operator Vec<T>() && { return take(); }
     Vec<T>& own() { return v_ ? *v_ : *(v_ = new Vec<T>); }
     Vec<T> take() {
         Vec<T> r;
@@ -149,6 +150,7 @@ class RareVec {
         Vec<T>& v = own();
         v.insert(v.begin() + k, a...);
     }
+    void reserve(usize n) { if (n) own().reserve(n); }
     void clear() { delete std::exchange(v_, nullptr); }
     bool operator==(const RareVec& o) const { return all() == o.all(); }
 

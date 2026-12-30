@@ -23,8 +23,8 @@ struct Deduction {
     bool nondeduced = false;
     bool ordering = false;
     u64 given = 0;
-    const Vec<i32>* value_type_of = nullptr;
-    const Vec<bool>* value_packs = nullptr;
+    const RareVec<i32>* value_type_of = nullptr;
+    const RareVec<u8>* value_packs = nullptr;
     usize conflict = SIZE_MAX;
     Type *conflict_a = nullptr, *conflict_b = nullptr;
     struct Cur {
@@ -51,7 +51,7 @@ struct Deduction {
     }
     static bool participates(const Type* t, int depth = 0) {
         if (!t || depth > 32) return false;
-        if (t->mem_of && (participates(t->mem_of, depth + 1) || participates(t->base, depth + 1))) return true;
+        if (t->mem_of() && (participates(t->mem_of(), depth + 1) || participates(t->base, depth + 1))) return true;
         switch (t->kind) {
             case TypeKind::TParam: return t->count >= 0 || is_arg_pack(t);
             case TypeKind::Void: return (t->copy_in && t->vph == 1) || (t->tmpl && t->tmpl->ttp_index >= 0);
@@ -110,10 +110,10 @@ struct Deduction {
         if (is_value(x) || is_value(y))
             return is_value(x) && is_value(y) && x->count == y->count && x->vph == y->vph && x->nt_fn() == y->nt_fn()
                 && x->nt_obj() == y->nt_obj();
-        if (x->kind != y->kind || x->pcv != y->pcv || x->rref != y->rref || !x->mem_of != !y->mem_of || x->mref != y->mref)
+        if (x->kind != y->kind || x->pcv != y->pcv || x->rref != y->rref || !x->mem_of() != !y->mem_of() || x->mref != y->mref)
             return false;
-        if (x->mem_of && !same(x->mem_of, y->mem_of)) return false;
-        if (x->mem_of && x->kind != TypeKind::Ptr) return same(x->base, y->base);
+        if (x->mem_of() && !same(x->mem_of(), y->mem_of())) return false;
+        if (x->mem_of() && x->kind != TypeKind::Ptr) return same(x->base, y->base);
         switch (x->kind) {
             case TypeKind::TParam:
                 if (is_arg_pack(x) || is_arg_pack(y))
@@ -281,10 +281,10 @@ struct Deduction {
             if (p->count == Parser::pattern_pack_marker) return false;
             return nondeduced = true;
         }
-        if (p->mem_of && p->kind != TypeKind::Ptr
-            && (Parser::is_dependent(p->mem_of) || (p->base && Parser::is_dependent(p->base)))) {
+        if (p->mem_of() && p->kind != TypeKind::Ptr
+            && (Parser::is_dependent(p->mem_of()) || (p->base && Parser::is_dependent(p->base)))) {
             Type* m = a->kind == TypeKind::Ptr ? ps.member_fn_type(a) : a->base;
-            return a->mem_of && m && p->base && type(p->mem_of, a->mem_of) && type(p->base, m);
+            return a->mem_of() && m && p->base && type(p->mem_of(), a->mem_of()) && type(p->base, m);
         }
         if (p->kind == TypeKind::Struct) {
             if (ps.is_function_wrapper(p) && p->base && Parser::is_dependent(p->base))
@@ -295,15 +295,15 @@ struct Deduction {
             return Parser::same_type(p, a);
         }
         if (!Parser::is_dependent(p) && !participates(p)) return same(p, a);
-        if (p->mem_of && p->kind == TypeKind::Ptr && p->mref != a->mref) return false;
+        if (p->mem_of() && p->kind == TypeKind::Ptr && p->mref != a->mref) return false;
         switch (p->kind) {
             case TypeKind::Ptr:
             case TypeKind::Ref:
                 if (a->kind != p->kind || (p->kind == TypeKind::Ref && a->rref != p->rref) || a->nullp != p->nullp)
                     return false;
-                if ((p->mem_of || a->mem_of) && p->pcv != a->pcv) return false;
-                if (!p->mem_of != !a->mem_of) return false;
-                if (p->mem_of && !type(p->mem_of, a->mem_of)) return false;
+                if ((p->mem_of() || a->mem_of()) && p->pcv != a->pcv) return false;
+                if (!p->mem_of() != !a->mem_of()) return false;
+                if (p->mem_of() && !type(p->mem_of(), a->mem_of())) return false;
                 return deduce(p->base, p->pcv, a->base, a->pcv);
             case TypeKind::Array:
                 if (a->kind != TypeKind::Array) return false;
@@ -398,7 +398,7 @@ struct Deduction {
         if (p->tmpl->ttp_index < 0 && t != p->tmpl && a->sd->tmpl != p->tmpl) return false;
         if (!t) return false;
         *tt = p->tmpl->ttp_index < 0 ? p->tmpl : t;
-        auto& bs = a->sd->primary_args.empty() ? a->sd->bindings : a->sd->primary_args;
+        const auto& bs = a->sd->primary_args.empty() ? a->sd->bindings : a->sd->primary_args.all();
         own.reserve(bs.size());
         for (usize j = 0; j < bs.size(); ++j) {
             const TArg& b = bs[j].second;
@@ -566,7 +566,7 @@ struct Deduction {
         if (t->unq && t->unq != t) return packs_in(t->unq, out);
         if (t->kind == TypeKind::Func || t->kind == TypeKind::Dep)
             for (Type* p : t->params) packs_in(p, out);
-        if (t->mem_of) packs_in(t->mem_of, out);
+        if (t->mem_of()) packs_in(t->mem_of(), out);
         if (t->kind != TypeKind::Struct || t->is_vector()) packs_in(t->base, out);
     }
 };
@@ -663,7 +663,7 @@ Type* Parser::value_type_pat(TemplateDef* td, usize at) {
     for (auto& [k, p] : value_type_pats_[td])
         if (k == at) return p;
     Type* p = value_type_pattern(td, at);
-    if (p && !p->mem_of && p->kind != TypeKind::Ptr && p->kind != TypeKind::Ref && p->kind != TypeKind::Func
+    if (p && !p->mem_of() && p->kind != TypeKind::Ptr && p->kind != TypeKind::Ref && p->kind != TypeKind::Func
         && p->kind != TypeKind::Array)
         p = nullptr;
     value_type_pats_[td].push_back({at, p});
@@ -776,12 +776,12 @@ static bool tparams_given(const Type* t, u64 n) {
         case TypeKind::Array:
             return (!is_value_param(t->count) || given_bit(n, value_param_index(t->count))) && tparams_given(t->base, n);
         case TypeKind::Ptr:
-        case TypeKind::Ref: return tparams_given(t->base, n) && (!t->mem_of || tparams_given(t->mem_of, n));
+        case TypeKind::Ref: return tparams_given(t->base, n) && (!t->mem_of() || tparams_given(t->mem_of(), n));
         case TypeKind::Func:
             for (const Type* p : t->params)
                 if (!tparams_given(p, n)) return false;
             return tparams_given(t->base, n);
-        default: return !t->mem_of || (tparams_given(t->mem_of, n) && tparams_given(t->base, n));
+        default: return !t->mem_of() || (tparams_given(t->mem_of(), n) && tparams_given(t->base, n));
     }
 }
 
@@ -799,7 +799,7 @@ bool Parser::class_arg_mismatch(TemplateDef* td, const Vec<Expr*>& args) {
             if (find_pack(pp)) break;
             if (pp->kind == TypeKind::Ref && pp->copy_in) pp = pp->base;
             Type* bp = Types::unqual(unref(pp));
-            bool x = !pp->mem_of && !bp->mem_of && bp->kind == TypeKind::Dep && bp->tmpl && bp->tmpl->ttp_index < 0
+            bool x = !pp->mem_of() && !bp->mem_of() && bp->kind == TypeKind::Dep && bp->tmpl && bp->tmpl->ttp_index < 0
                 && !bp->tmpl->is_alias && Deduction::participates(pp) && !tparams_given(pp, 0);
             td->param_ids.push_back(x ? bp : nullptr);
             any |= x;
@@ -811,7 +811,7 @@ bool Parser::class_arg_mismatch(TemplateDef* td, const Vec<Expr*>& args) {
         if (a->kind == ExprKind::InitList || a->kind == ExprKind::FuncRef || !a->ty) return false;
         Type* at = Types::unqual(unref(a->ty));
         Type* p = td->param_ids[i];
-        if (p && at->kind >= TypeKind::Bool && at->kind <= TypeKind::Double && !at->mem_of) return true;
+        if (p && at->kind >= TypeKind::Bool && at->kind <= TypeKind::Double && !at->mem_of()) return true;
         if (at->kind != TypeKind::Struct || !at->sd) continue;
         if (at->sd->lazy) return false;
         if (p && p->tmpl->runtime) {
@@ -881,7 +881,7 @@ Type* Parser::ctad_subst(Type* t, const Vec<TArg>& a) {
         Type* r = usize(t->count) < a.size() ? a[t->count].ty : nullptr;
         return r && t->cv ? Types::qual(r, u8(r->cv | t->cv)) : r;
     }
-    if (t->kind == TypeKind::Ptr && !t->mem_of) {
+    if (t->kind == TypeKind::Ptr && !t->mem_of()) {
         Type* e = ctad_subst(t->base, a);
         return e ? Types::qual(ptr(t->pcv ? Types::qual(e, u8(e->cv | t->pcv)) : e), t->cv) : nullptr;
     }
@@ -889,7 +889,7 @@ Type* Parser::ctad_subst(Type* t, const Vec<TArg>& a) {
         Type* e = ctad_subst(t->base, a);
         return e ? instantiate_class(t->sd->tmpl, {{e, 0}}) : nullptr;
     }
-    if (t->kind != TypeKind::Dep || !t->tmpl || t->dep || !t->tmpl->is_class) return is_dependent(t) ? nullptr : t;
+    if (t->kind != TypeKind::Dep || !t->tmpl || t->dep() || !t->tmpl->is_class) return is_dependent(t) ? nullptr : t;
     Type* c = node_arena().make<Type>(*t);
     c->ptr_cache = c->unq = c->quals = nullptr;
     Vec<TArg> xs;

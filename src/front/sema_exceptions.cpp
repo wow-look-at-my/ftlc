@@ -74,7 +74,7 @@ Expr* Parser::exc_unref(Expr* obj, Expr* ty, SrcLoc loc) {
 
 bool Parser::class_ptr_catch(Type* thrown, Type* caught) {
     if (!thrown->is_ptr() || !caught->is_ptr() || !thrown->base || !caught->base) return false;
-    if (thrown->nullp || caught->nullp || thrown->mem_of || caught->mem_of || (thrown->pcv & ~caught->pcv)) return false;
+    if (thrown->nullp || caught->nullp || thrown->mem_of() || caught->mem_of() || (thrown->pcv & ~caught->pcv)) return false;
     if (caught->base->kind == TypeKind::Void) return thrown->base->kind != TypeKind::Func;
     return thrown->base->is_struct() && caught->base->is_struct() && thrown->base->sd != caught->base->sd
         && catchable_base(caught->base, thrown->base);
@@ -253,7 +253,7 @@ Stmt* Parser::try_stmt(SrcLoc loc, Vec<Stmt*>* prefix, bool rethrow, const TryPa
         Stmt* rec_init = nullptr;
         {
             Var* rec = new_temp(array(long_type, 7), hl);
-            rec->cleanup = exc_end_;
+            rec->more().cleanup = exc_end_;
             Expr* ri = nullptr;
             Var* from[] = {exc_obj_, exc_type_, outer_obj, outer_type, outer_active, exc_hobj_, exc_htype_};
             for (usize k = 0; k < 7; ++k)
@@ -351,7 +351,7 @@ Stmt* Parser::try_stmt(SrcLoc loc, Vec<Stmt*>* prefix, bool rethrow, const TryPa
                     d->var = v;
                     d->expr = copy_owning(var_ref(v, hl), deref(objp, hl), hl, true);
                     if (base->is_owning()) register_live(v);
-                    if (base->mem_of && !base->is_ptr()) {
+                    if (base->mem_of() && !base->is_ptr()) {
                         Expr* c = bin(ExprKind::Eq, int_type, var_ref(exc_type_, hl),
                                       int_lit(exc_type_id(nullptr_type), int_type, hl));
                         d->expr = comma(d->expr, when(c, assign(var_ref(v, hl), int_lit(0, nullptr_type, hl)), hl));
@@ -547,8 +547,8 @@ void Parser::finish_exceptions() {
         return a == b
             || (tb->is_struct() && ta->is_struct() && catchable_base(tb, ta))
             || (ptrs && ta->nullp)
-            || (ta->is_ptr() && ta->nullp && tb->mem_of)
-            || (ta->mem_of && tb->mem_of && !ta->is_ptr() && qual_converts(ta, tb))
+            || (ta->is_ptr() && ta->nullp && tb->mem_of())
+            || (ta->mem_of() && tb->mem_of() && !ta->is_ptr() && qual_converts(ta, tb))
             || (ptrs && !ta->nullp && qual_converts(ta, tb))
             || class_ptr_catch(ta, tb)
             || (ptrs && fnptr_conv(ta->base, tb->base));

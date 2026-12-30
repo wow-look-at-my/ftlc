@@ -146,7 +146,7 @@ bool points_to_vol(const Expr* p) {
     if (p->kind == ExprKind::Var && p->var->ty->kind == TypeKind::Ref)
         return ((p->var->ty->pcv | p->var->ty->base->cv) & Type::cv_volatile) || (p->var->cv & Var::obj_vol);
     if (p->ty->kind == TypeKind::Ref) return (p->ty->pcv | p->ty->base->cv) & Type::cv_volatile;
-    if (p->ty->kind == TypeKind::Ptr) return !p->ty->mem_of && !p->ty->nullp && (Types::pointee_cv(p->ty) & Type::cv_volatile);
+    if (p->ty->kind == TypeKind::Ptr) return !p->ty->mem_of() && !p->ty->nullp && (Types::pointee_cv(p->ty) & Type::cv_volatile);
     switch (p->kind) {
         case ExprKind::Var: return p->var->ty->kind == TypeKind::Array && (p->var->cv & Var::obj_vol);
         case ExprKind::Comma: return points_to_vol(p->b);
@@ -487,8 +487,8 @@ static String gxx_type(const Type* t, u8 cv = 0) {
     cv |= t->cv;
     if (t->cv) t = t->unq;
     const char* q = cv == 3 ? "const volatile " : cv == 1 ? "const " : cv ? "volatile " : "";
-    if (t->mem_of && t->mem_of->is_struct() && t->base) {
-        String cls = display(t->mem_of) + "::*";
+    if (t->mem_of() && t->mem_of()->is_struct() && t->base) {
+        String cls = display(t->mem_of()) + "::*";
         if (t->kind != TypeKind::Ptr) return gxx_type(t->base) + " " + cls + cv_suffix(cv);
         const Type* fn = t->base;
         if (fn->kind != TypeKind::Func || fn->params.empty()) return display(t);
@@ -662,10 +662,10 @@ String display(const Type* t) {
     if (t->chr) return str(t);
     if (t->bitw && t->is_integer())
         return String(t->is_unsigned() ? "unsigned " : "") + "_BitInt(" + std::to_string(t->bitw) + ")";
-    if (t->mem_of && t->kind != TypeKind::Ptr && t->base && t->mem_of->is_struct())
-        return display(t->base) + " " + display(t->mem_of) + "::*";
-    if (t->mem_of && t->kind == TypeKind::Ptr && t->base && t->base->kind == TypeKind::Func && !t->base->params.empty()
-        && t->mem_of->is_struct())
+    if (t->mem_of() && t->kind != TypeKind::Ptr && t->base && t->mem_of()->is_struct())
+        return display(t->base) + " " + display(t->mem_of()) + "::*";
+    if (t->mem_of() && t->kind == TypeKind::Ptr && t->base && t->base->kind == TypeKind::Func && !t->base->params.empty()
+        && t->mem_of()->is_struct())
         return gxx_type(t);
     switch (t->vkind()) {
         case TypeKind::Ptr:
@@ -682,7 +682,7 @@ String display(const Type* t) {
                 return at == String::npos ? s + "*" : s.substr(0, at) + " (*)" + s.substr(at);
             }
             String s = display(b);
-            if (usize at = s.find("(*"); b->kind == TypeKind::Ptr && !b->mem_of && at != String::npos
+            if (usize at = s.find("(*"); b->kind == TypeKind::Ptr && !b->mem_of() && at != String::npos
                 && (b->base->kind == TypeKind::Array || b->base->kind == TypeKind::Func))
                 return s.insert(at + 2, cv_suffix(cv) + "*");
             return with_cv(b, cv, s) + "*";

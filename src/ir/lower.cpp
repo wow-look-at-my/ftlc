@@ -416,8 +416,8 @@ class Lowerer {
         mod.large = prog.funcs.size() > large_program;
         for (usize k = 0; k < prog.globals.size(); ++k) prog.globals[k]->id = i32(k);
         for (Var* v : prog.global_aliases) {
-            Var* t = v->alias;
-            while (t->alias) t = t->alias;
+            Var* t = v->alias();
+            while (t->alias()) t = t->alias();
             v->id = t->id;
         }
         auto weak_undef = [](const Func* f) {
@@ -433,7 +433,7 @@ class Lowerer {
         for (Var* g : prog.globals) {
             Global& gl = mod.globals.emplace_back();
             gl.name = String(interner().name(g->name));
-            gl.data = std::move(g->data);
+            gl.data = g->data.take();
             gl.size = u32(max<usize>(g->ty->size, gl.data.size()));
             u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1;
             gl.align = max<u32>(max<u32>(g->ty->align, g->align), by_size);
@@ -1185,7 +1185,7 @@ class Lowerer {
         for (Var* v : src->locals) v->id = id++;
         slots_.resize(id, nullptr);
         for (Var* v : src->locals)
-            if (!v->alias && !v->in_return_slot && !v->at_ptr()) {
+            if (!v->alias() && !v->in_return_slot && !v->at_ptr()) {
                 slots_[v->id] = new_alloca(v->ty->size, max<u32>(v->ty->align, v->align));
                 if (v->is_temp == Var::call_copy) [[unlikely]] slots_[v->id]->call_copy = true;
             }
@@ -1207,7 +1207,7 @@ class Lowerer {
             if (a->ty == Ty::F32) a = emit(Op::FExt, Ty::F64, {a});
         for (Var* v : src->locals) {
             Var* a = v;
-            while (a->alias) a = a->alias;
+            while (a->alias()) a = a->alias();
             if (a != v && a->global) {
                 slots_[v->id] = var_addr(a);
             } else if (a != v && !a->in_return_slot) {
@@ -1263,7 +1263,7 @@ class Lowerer {
         Block* last = cur_;
         Vec<Var*> zeroed;
         for (Var* v : src->locals)
-            if (v->ty->needs_zero_init() && !v->alias && !v->in_return_slot && !v->at_ptr()
+            if (v->ty->needs_zero_init() && !v->alias() && !v->in_return_slot && !v->at_ptr()
                 && (saw_goto_ || !decl_lowered_[v->id])
                 && !contains(src->params, v))
                 zeroed.push_back(v);
@@ -2625,7 +2625,7 @@ class Lowerer {
                   String(interner().name(v->name)), String(interner().name(src_->name)));
 #endif
         Var* a = v;
-        while (a->alias) a = a->alias;
+        while (a->alias()) a = a->alias();
         if (a->at_ptr()) return load(a->at_ptr()->ty, slots_[a->at_ptr()->id]);
         return slots_[v->id];
     }
