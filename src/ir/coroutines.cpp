@@ -521,7 +521,7 @@ void forward_invariant_locals(Function& f) {
     if (!any) return;
     if (!inserts.empty()) {
         usize at = 0;
-        Vec<Inst*> out;
+        InstList out;
         for (Block* b : f.blocks) {
             if (at == inserts.size() || inserts[at].first->block != b) continue;
             out.clear();
@@ -530,7 +530,7 @@ void forward_invariant_locals(Function& f) {
                     for (; at < inserts.size() && inserts[at].first == i; ++at) out.push_back(inserts[at].second);
                 out.push_back(i);
             }
-            b->edit_insts([&](Vec<Inst*>& v) { swap(v, out); });
+            b->edit_insts([&](InstList& v) { v.swap(out); });
         }
     }
     rep.apply(f, true);
@@ -567,7 +567,7 @@ bool split_coroutines(Module& m, int level) {
         if (!(f->lowered_scan & scan_taken))
             for (const Inst* i : insts_of(*f))
                 if (i->op == Op::Call && i->callee) callees[k].push_back(i->callee);
-        for (const Function* g : f->lowered_scan & scan_taken ? f->lowered_callees : callees[k])
+        for (const Function* g : f->lowered_scan & scan_taken ? f->lowered_callees.all() : callees[k])
             if (g) callers[g].push_back(f);
     }
     UnorderedMap<const Function*, bool> suspends;
@@ -588,6 +588,8 @@ bool split_coroutines(Module& m, int level) {
             if (calls.empty()) break;
             if (round == 64) fatal("internal: {}: a recursive suspend point", f.name);
             for (const Inst* i : calls) f.calls_setjmp |= i->callee->calls_setjmp;
+            for (const Inst* i : calls)
+                if (i->callee->cleaned && suspends[i->callee]) fatal("internal: {}: {} lost its locals before the split", f.name, i->callee->name);
             inline_call_sites(f, calls);
         }
         forward_invariant_locals(f);

@@ -95,7 +95,7 @@ private:
         return n;
     }
     [[gnu::always_inline]] Inst* place(Inst* n) {
-        const Vec<Inst*>& v = b_->insts;
+        const auto& v = b_->insts;
         switch (where_) {
         case Where::End: b_->append(n); break;
         case Where::BeforeTerm:

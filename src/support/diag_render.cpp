@@ -585,8 +585,10 @@ bool macro_spelling(StringView name, u32 before, StringView word, int depth, Src
     return false;
 }
 
+// The search for the text of a macro reads the program for each word. In a large program that takes minutes.
+constexpr usize macro_search_max = usize{1} << 27;
 void macro_origin(Diagnostic& g, SrcLoc loc) {
-    if (!macro_start_at(loc)) return;
+    if (diag_state().src_len > macro_search_max || !macro_start_at(loc)) return;
     StringView ln;
     if (!source_line(loc.line, &ln) || loc.col == 0 || loc.col > ln.size()) return;
     usize e = loc.col - 1;
@@ -850,6 +852,7 @@ void diag_driver_message(bool error, StringView text) {
         json_str(out, text);
         out += ",\"notes\":[],\"fixits\":[]}\n";
     } else out = String(error ? "ftlc: error: " : "ftlc: warning: ") + String(text) + "\n";
+    Cold::use(out.data(), out.size());
     std::fwrite(out.data(), 1, out.size(), stderr);
 }
 bool diag_json() { return diag_state().format == DiagFormat::Json; }

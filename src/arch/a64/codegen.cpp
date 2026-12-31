@@ -301,7 +301,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
 
     bool tail_call(const Inst* c) const {
         if (c->op != Op::Call || !may_tail_ || !c->block) return false;
-        const Vec<Inst*>& v = c->block->insts;
+        const auto& v = c->block->insts;
         usize k = v.size();
         while (k > 0 && v[k - 1]->dead) --k;
         if (k < 2 || v[k - 1]->op != Op::Ret) return false;
@@ -852,7 +852,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return (is_fp(second->ty) ? V : 0) + (same ? 1 : 0);
     }
     Inst* next_inst(const Inst* i) const {
-        const Vec<Inst*>& v = i->block->insts;
+        const auto& v = i->block->insts;
         if (at_ >= v.size() || v[at_] != i) fatal("internal: a64: next_inst of an instruction not being emitted");
         auto at = v.begin() + at_ + 1;
         while (at != v.end() && (*at)->dead) ++at;
@@ -1457,7 +1457,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return {nullptr, 0};
     }
     Inst* next_emitted(const Inst* i) const {
-        const Vec<Inst*>& v = i->block->insts;
+        const auto& v = i->block->insts;
         if (at_ >= v.size() || v[at_] != i) fatal("internal: a64: next_emitted of an instruction not being emitted");
         for (usize k = at_ + 1; k < v.size(); ++k) {
             Inst* j = v[k];

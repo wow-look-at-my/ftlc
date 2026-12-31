@@ -252,7 +252,7 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
     {"SYS_epoll_pwait2", 441}, {"O_DIRECTORY", 0200000}, {"O_NOFOLLOW", 0400000}, {"O_DIRECT", 040000},
     {"SYS_pidfd_open", 434}, {"O_TMPFILE", 020200000}, {"SYS_sched_setaffinity", 203}, {"__NR_sched_setaffinity", 203},
     {"__NR_sched_getaffinity", 204}, {"MINSIGSTKSZ", 2048}, {"SIGSTKSZ", 8192}, {"SYS_getcpu", 309},
-    {"__NR_getcpu", 309}, {"SYS_waitid", 247}, {"__NR_waitid", 247}, {"SYS_pidfd_send_signal", 424},
+    {"__NR_getcpu", 309}, {"SYS_waitid", 247}, {"SYS_rt_tgsigqueueinfo", 297}, {"__NR_rt_tgsigqueueinfo", 297}, {"__NR_waitid", 247}, {"SYS_pidfd_send_signal", 424},
     {"__NR_pidfd_send_signal", 424}, {"__NR_clone", 56}, {"__NR_futex", 202},
     {"SYS_perf_event_open", 298}, {"__NR_perf_event_open", 298}, {"SYS_personality", 135}, {"__NR_personality", 135}};
 #elif defined(FTL_ARCH_A64)
@@ -279,7 +279,7 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
     {"SYS_ioprio_set", 30}, {"SYS_ioprio_get", 31}, {"SYS_epoll_pwait2", 441}, {"O_DIRECTORY", 040000},
     {"O_NOFOLLOW", 0100000}, {"O_DIRECT", 0200000}, {"SYS_pidfd_open", 434}, {"O_TMPFILE", 020040000},
     {"SYS_sched_setaffinity", 122}, {"__NR_sched_setaffinity", 122}, {"__NR_sched_getaffinity", 123},
-    {"SYS_getcpu", 168}, {"__NR_getcpu", 168}, {"SYS_waitid", 95}, {"__NR_waitid", 95},
+    {"SYS_getcpu", 168}, {"__NR_getcpu", 168}, {"SYS_waitid", 95}, {"SYS_rt_tgsigqueueinfo", 240}, {"__NR_rt_tgsigqueueinfo", 240}, {"__NR_waitid", 95},
     {"SYS_pidfd_send_signal", 424}, {"__NR_pidfd_send_signal", 424}, {"__NR_clone", 220}, {"__NR_futex", 98},
     {"SYS_perf_event_open", 241}, {"__NR_perf_event_open", 241}, {"SYS_personality", 92}, {"__NR_personality", 92},
 #if defined(FTL_OS_MACOS)
@@ -454,6 +454,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"LOG_LOCAL3", 152}, {"LOG_LOCAL4", 160}, {"LOG_LOCAL5", 168}, {"LOG_LOCAL6", 176}, {"LOG_LOCAL7", 184},
         {"LOG_PID", 1}, {"LOG_CONS", 2}, {"LOG_ODELAY", 4}, {"LOG_NDELAY", 8}, {"LOG_NOWAIT", 16}, {"LOG_PERROR", 32},
         {"LOCK_SH", 1}, {"LOCK_EX", 2}, {"LOCK_NB", 4}, {"LOCK_UN", 8}, {"RTLD_LAZY", 1}, {"RTLD_NOW", 2},
+        {"RTLD_DI_LMID", 1}, {"RTLD_DI_LINKMAP", 2}, {"RTLD_DI_SERINFO", 4}, {"RTLD_DI_SERINFOSIZE", 5}, {"RTLD_DI_ORIGIN", 6},
         {"RTLD_NOLOAD", 4}, {"RTLD_GLOBAL", 256}, {"RTLD_LOCAL", 0}, {"RTLD_NODELETE", 4096}, {"SI_USER", 0},
         {"SI_KERNEL", 128}, {"SI_QUEUE", -1}, {"SIGTTIN", 21}, {"SIGTTOU", 22}, {"NSIG", 65}, {"S_ISUID", 04000},
         {"S_ISGID", 02000}, {"S_ISVTX", 01000}, {"NI_NUMERICHOST", 1}, {"NI_NUMERICSERV", 2}, {"NI_NOFQDN", 4},
@@ -473,7 +474,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"ENOSR", 63}, {"EMULTIHOP", 72}, {"ENOLINK", 67}, {"EPROTO", 71}, {"EBADMSG", 74}, {"ENOTSOCK", 88}, {"EDESTADDRREQ", 89},
         {"EMSGSIZE", 90}, {"EPROTOTYPE", 91}, {"ENOPROTOOPT", 92}, {"EPROTONOSUPPORT", 93}, {"EOPNOTSUPP", 95},
         {"EAFNOSUPPORT", 97}, {"EADDRINUSE", 98}, {"EADDRNOTAVAIL", 99}, {"ENETDOWN", 100}, {"ENETUNREACH", 101},
-        {"ENETRESET", 102}, {"ECONNABORTED", 103}, {"ECONNRESET", 104}, {"ENOBUFS", 105}, {"EISCONN", 106},
+        {"ETOOMANYREFS", 109}, {"EUSERS", 87}, {"EREMOTE", 66}, {"ENETRESET", 102}, {"ECONNABORTED", 103}, {"ECONNRESET", 104}, {"ENOBUFS", 105}, {"EISCONN", 106},
         {"ENOTCONN", 107}, {"ESHUTDOWN", 108}, {"ECONNREFUSED", 111}, {"EHOSTDOWN", 112}, {"EHOSTUNREACH", 113},
         {"EALREADY", 114}, {"EINPROGRESS", 115}, {"ECANCELED", 125}, {"EOWNERDEAD", 130}, {"ENOTRECOVERABLE", 131},
         {"FP_NAN", 0}, {"FP_INFINITE", 1}, {"FP_ZERO", 2}, {"FP_SUBNORMAL", 3}, {"FP_NORMAL", 4},
@@ -552,13 +553,16 @@ const HeaderInt* find_header_int(StringView name) {
         {"MAP_NORESERVE", 0x4000}, {"MAP_HUGETLB", 0x40000}, {"MAP_LOCKED", 0x2000}, {"MAP_GROWSDOWN", 0x100}, {"MAP_POPULATE", 0x8000}, {"MAP_STACK", 0x20000}, {"MAP_FIXED_NOREPLACE", 0x100000},
         {"MADV_NORMAL", 0}, {"MADV_RANDOM", 1}, {"MADV_SEQUENTIAL", 2}, {"MADV_WILLNEED", 3}, {"MADV_DONTNEED", 4},
         {"MS_ASYNC", 1}, {"MS_INVALIDATE", 2}, {"MS_SYNC", 4}, {"MADV_FREE", 8}, {"MADV_HUGEPAGE", 14},
-        {"MADV_NOHUGEPAGE", 15}, {"FD_SETSIZE", 1024}, {"CPU_SETSIZE", 1024}, {"FUTEX_WAIT", 0}, {"FUTEX_WAKE", 1},
+        {"MADV_NOHUGEPAGE", 15}, {"MADV_REMOVE", 9}, {"MADV_MERGEABLE", 12}, {"MADV_UNMERGEABLE", 13},
+        {"MADV_DONTDUMP", 16}, {"MADV_DODUMP", 17}, {"MADV_COLD", 20}, {"MADV_PAGEOUT", 21}, {"FUTEX_CLOCK_REALTIME", 256},
+        {"FD_SETSIZE", 1024}, {"CPU_SETSIZE", 1024}, {"FUTEX_WAIT", 0}, {"FUTEX_WAKE", 1},
         {"MADV_DONTFORK", 10}, {"MADV_DOFORK", 11}, {"PROT_GROWSDOWN", 0x01000000}, {"PROT_GROWSUP", 0x02000000},
         {"FUTEX_PRIVATE_FLAG", 128}, {"FUTEX_WAIT_PRIVATE", 128}, {"FUTEX_WAKE_PRIVATE", 129},
         {"FUTEX_WAIT_BITSET", 9}, {"FUTEX_WAKE_BITSET", 10}, {"FUTEX_WAIT_BITSET_PRIVATE", 137},
         {"FUTEX_WAKE_BITSET_PRIVATE", 138}, {"FUTEX_BITSET_MATCH_ANY", 0xffffffffLL, 'u'}, {"PR_SET_PDEATHSIG", 1},
         {"PR_GET_PDEATHSIG", 2}, {"PR_GET_DUMPABLE", 3}, {"PR_SET_DUMPABLE", 4}, {"PR_SET_NAME", 15},
         {"PR_GET_NAME", 16}, {"PR_GET_TIMERSLACK", 30}, {"PR_SET_TIMERSLACK", 29}, {"PR_SET_NO_NEW_PRIVS", 38},
+        {"PR_GET_SECCOMP", 21}, {"PR_SET_SECCOMP", 22},
         {"PR_GET_NO_NEW_PRIVS", 39}, {"PR_SET_THP_DISABLE", 41}, {"PR_GET_THP_DISABLE", 42},
         {"PR_SET_VMA", 0x53564d41}, {"PR_SET_VMA_ANON_NAME", 0}, {"AT_NULL", 0}, {"AT_PHDR", 3}, {"AT_PHENT", 4},
         {"AT_PHNUM", 5}, {"AT_PAGESZ", 6}, {"AT_BASE", 7}, {"AT_FLAGS", 8}, {"AT_ENTRY", 9}, {"AT_UID", 11},
@@ -592,7 +596,8 @@ const HeaderInt* find_header_int(StringView name) {
         {"SO_ERROR", 4}, {"SO_DONTROUTE", 5}, {"SO_BROADCAST", 6}, {"SO_SNDBUF", 7}, {"SO_RCVBUF", 8},
         {"SO_KEEPALIVE", 9}, {"SO_OOBINLINE", 10}, {"SO_LINGER", 13}, {"SO_REUSEPORT", 15}, {"SO_PEERCRED", 17},
         {"SO_RCVLOWAT", 18}, {"SO_SNDLOWAT", 19}, {"SO_RCVTIMEO", 20}, {"SO_SNDTIMEO", 21}, {"SO_BUSY_POLL", 46},
-        {"SO_INCOMING_CPU", 49}, {"SO_ZEROCOPY", 60}, {"SOMAXCONN", 4096}, {"IPPROTO_IP", 0}, {"IPPROTO_ICMP", 1},
+        {"SO_TIMESTAMP", 29}, {"SCM_TIMESTAMP", 29}, {"SO_TIMESTAMPNS", 35}, {"SCM_TIMESTAMPNS", 35}, {"SO_TIMESTAMPING", 37},
+        {"SCM_TIMESTAMPING", 37}, {"SO_INCOMING_CPU", 49}, {"SO_ZEROCOPY", 60}, {"SOMAXCONN", 4096}, {"IPPROTO_IP", 0}, {"IPPROTO_ICMP", 1},
         {"IPPROTO_TCP", 6}, {"IPPROTO_UDP", 17}, {"IPPROTO_IPV6", 41}, {"IPPROTO_RAW", 255}, {"IPV6_V6ONLY", 26},
         {"IPV6_UNICAST_HOPS", 16}, {"IPV6_MULTICAST_IF", 17}, {"IPV6_MULTICAST_HOPS", 18}, {"IPV6_MULTICAST_LOOP", 19},
         {"IPV6_ADD_MEMBERSHIP", 20}, {"IPV6_DROP_MEMBERSHIP", 21}, {"IPV6_JOIN_GROUP", 20}, {"IPV6_LEAVE_GROUP", 21},
@@ -608,7 +613,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"AI_NUMERICHOST", 4}, {"AI_V4MAPPED", 8}, {"AI_ALL", 16}, {"AI_ADDRCONFIG", 32}, {"AI_NUMERICSERV", 1024},
         {"HOST_NOT_FOUND", 1}, {"TRY_AGAIN", 2}, {"NO_RECOVERY", 3}, {"NO_DATA", 4}, {"NO_ADDRESS", 4},
         {"EAI_BADFLAGS", -1}, {"MSG_EOR", 128}, {"EAI_NONAME", -2}, {"EAI_AGAIN", -3}, {"EAI_FAIL", -4}, {"EAI_FAMILY", -6}, {"EAI_SOCKTYPE", -7},
-        {"EAI_SERVICE", -8}, {"EAI_MEMORY", -10}, {"EPOLLIN", 1}, {"EPOLLPRI", 2}, {"EPOLLOUT", 4}, {"EPOLLERR", 8},
+        {"EAI_SERVICE", -8}, {"EAI_MEMORY", -10}, {"EAI_NODATA", -5}, {"EAI_ADDRFAMILY", -9}, {"EAI_SYSTEM", -11}, {"EPOLLIN", 1}, {"EPOLLPRI", 2}, {"EPOLLOUT", 4}, {"EPOLLERR", 8},
         {"EPOLLHUP", 16}, {"EPOLLRDNORM", 64}, {"EPOLLRDBAND", 128}, {"EPOLLWRNORM", 256}, {"EPOLLWRBAND", 512},
         {"EPOLLMSG", 1024}, {"EPOLLRDHUP", 8192}, {"EPOLLEXCLUSIVE", 268435456}, {"EPOLLWAKEUP", 536870912},
         {"EPOLLONESHOT", 1073741824}, {"EPOLL_CTL_ADD", 1}, {"EPOLL_CTL_DEL", 2}, {"EPOLL_CTL_MOD", 3},
@@ -626,7 +631,12 @@ const HeaderInt* find_header_int(StringView name) {
         {"SA_RESETHAND", 0x80000000u, 'u'}, {"INADDR_ANY", 0, 'u'}, {"INADDR_LOOPBACK", 0x7f000001, 'u'},
         {"INADDR_BROADCAST", 0xffffffffu, 'u'}, {"INADDR_NONE", 0xffffffffu, 'u'}, {"POLLNVAL", 32},
         {"POSIX_SPAWN_RESETIDS", 1}, {"POSIX_SPAWN_SETPGROUP", 2}, {"POSIX_SPAWN_SETSIGDEF", 4},
-        {"POSIX_SPAWN_SETSIGMASK", 8}, {"POSIX_SPAWN_SETSID", 128}, {"RUSAGE_SELF", 0}, {"_SC_ARG_MAX", 0},
+        {"POSIX_SPAWN_SETSIGMASK", 8}, {"POSIX_SPAWN_SETSID", 128}, {"POSIX_SPAWN_USEVFORK", 64}, {"LOGIN_NAME_MAX", 256},
+        {"TRAP_BRKPT", 1}, {"TRAP_TRACE", 2}, {"P_ALL", 0}, {"P_PID", 1}, {"P_PGID", 2}, {"SIOCGIFHWADDR", 0x8927},
+        {"ARPHRD_ETHER", 1}, {"ARPHRD_LOOPBACK", 772}, {"NETLINK_ROUTE", 0}, {"RTMGRP_LINK", 1},
+        {"RTMGRP_IPV4_IFADDR", 0x10}, {"RTMGRP_IPV6_IFADDR", 0x100}, {"IFF_UP", 1}, {"IFF_BROADCAST", 2},
+        {"IFF_LOOPBACK", 8}, {"IFF_POINTOPOINT", 16}, {"IFF_RUNNING", 64}, {"IFF_NOARP", 128}, {"IFF_PROMISC", 256},
+        {"IFF_MULTICAST", 4096}, {"RUSAGE_SELF", 0}, {"_SC_ARG_MAX", 0},
         {"_SC_CLK_TCK", 2}, {"_SC_OPEN_MAX", 4}, {"_SC_PAGESIZE", 30}, {"_SC_PAGE_SIZE", 30},
         {"_SC_NPROCESSORS_CONF", 83}, {"_SC_NPROCESSORS_ONLN", 84}, {"_SC_PHYS_PAGES", 85}, {"_SC_AVPHYS_PAGES", 86},
         {"_SC_MINSIGSTKSZ", 249}, {"_SC_SIGSTKSZ", 250},
@@ -1258,13 +1268,15 @@ struct Preprocessor {
         static Vec<Pair<String, String>> v[2] = {list({"d", "i", "u", "x", "X", "o"}), list({"b", "B"})};
         return v[binary];
     }
+    static bool includes_per_unit() { return lex_options.files && !lex_options.files->units.empty(); }
+    const Vec<String>& includes() const { return includes_per_unit() ? unit_includes : lx.includes; }
     const HeaderInt* limit(u32 sym) const {
         static const u32 eval = interner().intern("FLT_EVAL_METHOD");
-        if (sym == eval && !lex_options.cxx && !std::ranges::contains(lx.includes, "float.h")) return nullptr;
+        if (sym == eval && !lex_options.cxx && !std::ranges::contains(includes(), "float.h")) return nullptr;
         const HeaderInt* c = pp_limit(sym);
         if (!c) return c;
         auto any_included = [&](InitList<StringView> hs) {
-            return any_of(hs, [&](StringView h) { return std::ranges::contains(lx.includes, h); });
+            return any_of(hs, [&](StringView h) { return std::ranges::contains(includes(), h); });
         };
         StringView n = c->n;
         if (n.starts_with("LOG_")) return any_included({"syslog.h", "sys/syslog.h"}) ? c : nullptr;
@@ -1328,6 +1340,8 @@ struct Preprocessor {
         }();
         return set.contains(sym);
     }
+    UnorderedMap<u32, Macro>* collect_to = nullptr;
+    Macro& slot(u32 sym) { return collect_to ? (*collect_to)[sym] : macros[sym]; }
     void int_macro(const char* n, i64 v, bool long_lit = false) {
         Macro m;
         Token t{};
@@ -1335,16 +1349,18 @@ struct Preprocessor {
         t.ival = v;
         t.suffix = long_lit || v > 0x7fffffff ? SufLong : 0;
         m.body.push_back(t);
-        macros[interner().intern(n)] = std::move(m);
+        u32 sym = interner().intern(n);
+        slot(sym) = std::move(m);
+        note_macro(sym);
     }
     void gnu_source(u32 name) {
         static const u32 want = interner().intern("_GNU_SOURCE");
-        if (name == want && !lex_options.cxx && std::ranges::contains(lx.includes, "string.h"))
-            text_macros("strerror_r __ftl_strerror_gnu\n", true);
+        if (name == want && !lex_options.cxx && std::ranges::contains(includes(), "string.h"))
+            define_now([&] { text_macros("strerror_r __ftl_strerror_gnu\n"); });
     }
     void floatn_limits(u32 name) {
         static const u32 want = interner().intern("__STDC_WANT_IEC_60559_TYPES_EXT__");
-        if (name != want || lex_options.cxx || !std::ranges::contains(lx.includes, "float.h")) return;
+        if (name != want || lex_options.cxx || !std::ranges::contains(includes(), "float.h")) return;
         String text;
         static const char* const fields[][2] = {{"MANT_DIG", "MANT_DIG"}, {"DIG", "DIG"}, {"MIN_EXP", "MIN_EXP"},
             {"MIN_10_EXP", "MIN_10_EXP"}, {"MAX_EXP", "MAX_EXP"}, {"MAX_10_EXP", "MAX_10_EXP"}, {"MAX", "MAX"},
@@ -1357,7 +1373,7 @@ struct Preprocessor {
             for (const auto& f : fields) text += String(t[0]) + f[0] + " " + t[1] + f[1] + "__\n";
             if (c_stdc_version > 201710) text += String(t[0]) + "SNAN (__builtin_nans" + t[2] + " (\"\"))\n";
         }
-        text_macros(text.c_str(), true);
+        define_now([&] { text_macros(text.c_str()); });
     }
     void fn_macros(StringView text) {
         for (usize at = 0; at < text.size();) {
@@ -1378,11 +1394,13 @@ struct Preprocessor {
             for (const Token& t : raw)
                 if (t.kind != Tok::Eof) m.body.push_back(t);
             if (!m.body.empty()) m.body[0].line_start = false;
-            macros[interner().intern(text.substr(at, open - at))] = std::move(m);
+            u32 sym = interner().intern(text.substr(at, open - at));
+            slot(sym) = std::move(m);
+            note_macro(sym);
             at = nl + 1;
         }
     }
-    void text_macros(const char* text, bool note = false) {
+    void text_macros(const char* text) {
         Vec<Token> raw;
         RawLexer rl(StringView(text), lx, raw);
         rl.run();
@@ -1390,9 +1408,9 @@ struct Preprocessor {
         for (const Token& t : raw) {
             if (t.kind == Tok::Eof) break;
             if (t.line_start) {
-                m = &macros[t.sym];
+                m = &slot(name_sym(t));
                 *m = Macro{};
-                if (note) note_macro(t.sym);
+                note_macro(name_sym(t));
             } else {
                 m->body.push_back(t);
             }
@@ -1406,7 +1424,9 @@ struct Preprocessor {
             t.str = u32(lx.strings.size());
             lx.strings.push_back(v);
             m.body.push_back(t);
-            macros[interner().intern(n)] = std::move(m);
+            u32 sym = interner().intern(n);
+            slot(sym) = std::move(m);
+            note_macro(sym);
         }
     }
     static constexpr const char* avx512_imm_macros =
@@ -1445,8 +1465,17 @@ struct Preprocessor {
     "_mm512_permutex_pd(a, n) __ftl_vk1(__m512d, __m512d, __FTL_Z | __FTL_W | __FTL_E3A(0x01) | __FTL_EIMM((int)(n)), a)\n";
     static constexpr const char* alt_token_macros =
         "and &&\nand_eq &=\nbitand &\nbitor |\ncompl ~\nnot !\nnot_eq !=\nor ||\nor_eq |=\nxor ^\nxor_eq ^=\n";
+    static constexpr const char* pthread_macros =
+        "PTHREAD_MUTEX_INITIALIZER {0}\nPTHREAD_COND_INITIALIZER {0}\nPTHREAD_RWLOCK_INITIALIZER {0}\n";
+    void int_constant_macros(const String& pre) {
+        fn_macros(pre + "INT8_C(__x) __x\n" + pre + "INT16_C(__x) __x\n" + pre + "INT32_C(__x) __x\n" + pre
+                  + "INT64_C(__x) __x ## L\n" + pre + "INTMAX_C(__x) __x ## L\n" + pre + "UINT8_C(__x) __x\n" + pre
+                  + "UINT16_C(__x) __x\n" + pre + "UINT32_C(__x) __x ## U\n" + pre + "UINT64_C(__x) __x ## UL\n" + pre
+                  + "UINTMAX_C(__x) __x ## UL\n");
+    }
     void predefine_core() {
         if constexpr (target_has_x86_vector_ops) fn_macros(avx512_imm_macros);
+        if constexpr (target_is_x64) fn_macros("__builtin_readcyclecounter() __builtin_ia32_rdtsc()\n");
         fn_macros("CMSG_ALIGN(len) (((len) + 7) & ~7ul)\n"
                       "CMSG_SPACE(len) (CMSG_ALIGN(len) + CMSG_ALIGN(sizeof(struct cmsghdr)))\n"
                       "CMSG_LEN(len) (CMSG_ALIGN(sizeof(struct cmsghdr)) + (len))\n"
@@ -1459,12 +1488,8 @@ struct Preprocessor {
         if (lex_options.cxx) text_macros(alt_token_macros);
         text_macros("__restrict __ftl_restrict\n__restrict__ __ftl_restrict\n");
         if (!lex_options.cxx) text_macros("restrict __ftl_restrict\n");
-        text_macros("PTHREAD_MUTEX_INITIALIZER {0}\nPTHREAD_COND_INITIALIZER {0}\nPTHREAD_RWLOCK_INITIALIZER {0}\n");
-        for (const char* pre : {"", "__"})
-            fn_macros(String(pre) + "INT8_C(__x) __x\n" + pre + "INT16_C(__x) __x\n" + pre + "INT32_C(__x) __x\n" + pre
-                + "INT64_C(__x) __x ## L\n" + pre + "INTMAX_C(__x) __x ## L\n" + pre + "UINT8_C(__x) __x\n" + pre
-                + "UINT16_C(__x) __x\n" + pre + "UINT32_C(__x) __x ## U\n" + pre + "UINT64_C(__x) __x ## UL\n" + pre
-                + "UINTMAX_C(__x) __x ## UL\n");
+        text_macros(pthread_macros);
+        for (const char* pre : {"", "__"}) int_constant_macros(pre);
         int_macro("__STDC_HOSTED__", 1);
         int_macro("__STDC_EMBED_NOT_FOUND__", 0);
         int_macro("__STDC_EMBED_FOUND__", 1);
@@ -1473,6 +1498,9 @@ struct Preprocessor {
         int_macro("__FTLC_LOAD__", 1);
         int_macro(arch_int_macro, 1);
         int_macro(os_int_macro, 1);
+#if defined(FTL_OS_LINUX)
+        if (lex_options.cxx) int_macro("_GNU_SOURCE", 1);
+#endif
         int_macro("FLT_EVAL_METHOD", 0);
         int_macro("__ORDER_LITTLE_ENDIAN__", 1234);
         if (!lex_options.cxx) {
@@ -1594,21 +1622,9 @@ struct Preprocessor {
         if (lex_options.optimize_size) int_macro("__OPTIMIZE_SIZE__", 1);
         if (!lex_options.optimize) int_macro("__NO_INLINE__", 1);
         if (macros.ldbl != ldbl_kind()) text_macros(x87_long_double ? gnu_ldbl_x87 : gnu_ldbl_double());
-        auto included = [&](const char* h) { return std::ranges::contains(lx.includes, h); };
-        if (!lex_options.cxx && included("iso646.h")) text_macros(alt_token_macros);
-        if (lex_options.cxx && (included("stdbool.h") || included("cstdbool")))
-            int_macro("__bool_true_false_are_defined", 1);
-        if (lex_options.cxx && (included("signal.h") || included("csignal")))
-            text_macros("SIGSTKSZ " "sysconf(250)\n" "MINSIGSTKSZ SIGSTKSZ\n");
-        if (lex_options.cxx && (included("inttypes.h") || included("cinttypes"))) define_inttypes_macros(true);
-        if (lex_options.cxx && included("stdatomic.h"))
-            fn_macros("_Atomic(__x)std::atomic<__x>\n");
-        if (included("netdb.h")) text_macros("h_addr h_addr_list[0]\n");
-        if (included("netinet/in.h") || included("arpa/inet.h") || included("netdb.h"))
-            text_macros("IN6ADDR_ANY_INIT { { 0 } }\nIN6ADDR_LOOPBACK_INIT { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } }\n");
+        auto included = [&](const char* h) { return !includes_per_unit() && std::ranges::contains(lx.includes, h); };
         if (!lex_options.cxx) {
             auto hide = [&](const char* n) { macros.erase(interner().intern(n)); };
-            if (included("inttypes.h")) define_inttypes_macros(), define_inttypes_macros(true);
             if (!included("stdint.h") && !included("inttypes.h"))
                 for (const char* n : {"INT8_C", "INT16_C", "INT32_C", "INT64_C", "INTMAX_C", "UINT8_C", "UINT16_C",
                                       "UINT32_C", "UINT64_C", "UINTMAX_C"})
@@ -1618,25 +1634,129 @@ struct Preprocessor {
             if (!included("pthread.h"))
                 for (const char* n : {"PTHREAD_MUTEX_INITIALIZER", "PTHREAD_COND_INITIALIZER", "PTHREAD_RWLOCK_INITIALIZER"})
                     hide(n);
-            if (included("stdckdint.h")) int_macro("__STDC_VERSION_STDCKDINT_H__", 202311);
-            if (included("stdbit.h")) int_macro("__STDC_VERSION_STDBIT_H__", 202311);
-            if (included("stdnoreturn.h")) text_macros("noreturn _Noreturn\n");
-            if (c_before_c23 && included("stdalign.h"))
-                text_macros("alignas _Alignas\nalignof _Alignof\n__alignas_is_defined 1\n__alignof_is_defined 1\n");
-            if (c_before_c23 && included("threads.h")) text_macros("thread_local _Thread_local\n");
-            if (included("stdatomic.h"))
-                text_macros(
-                    "atomic_int_least8_t _Atomic signed char\natomic_uint_least8_t _Atomic unsigned char\n"
-                    "atomic_int_least16_t _Atomic short\natomic_uint_least16_t _Atomic unsigned short\n"
-                    "atomic_int_least32_t _Atomic int\natomic_uint_least32_t _Atomic unsigned int\n"
-                    "atomic_int_least64_t _Atomic long\natomic_uint_least64_t _Atomic unsigned long\n"
-                    "atomic_int_fast8_t _Atomic signed char\natomic_uint_fast8_t _Atomic unsigned char\n"
-                    "atomic_int_fast16_t _Atomic long\natomic_uint_fast16_t _Atomic unsigned long\n"
-                    "atomic_int_fast64_t _Atomic long\natomic_uint_fast64_t _Atomic unsigned long\n"
-                    "atomic_uint_fast32_t _Atomic unsigned long\n");
+            c_header_macros(included);
         }
+        if (includes_per_unit()) return;
+        define_gated_macros(0);
+    }
+    template <class I> void c_header_macros(I&& included) {
+        if (included("inttypes.h")) define_inttypes_macros(), define_inttypes_macros(true);
+        if (included("stdckdint.h")) int_macro("__STDC_VERSION_STDCKDINT_H__", 202311);
+        if (included("stdbit.h")) int_macro("__STDC_VERSION_STDBIT_H__", 202311);
+        if (included("stdnoreturn.h")) text_macros("noreturn _Noreturn\n");
+        if (c_before_c23 && included("stdalign.h"))
+            text_macros("alignas _Alignas\nalignof _Alignof\n__alignas_is_defined 1\n__alignof_is_defined 1\n");
+        if (c_before_c23 && included("threads.h")) text_macros("thread_local _Thread_local\n");
+        if (included("stdatomic.h"))
+            text_macros(
+                "atomic_int_least8_t _Atomic signed char\natomic_uint_least8_t _Atomic unsigned char\n"
+                "atomic_int_least16_t _Atomic short\natomic_uint_least16_t _Atomic unsigned short\n"
+                "atomic_int_least32_t _Atomic int\natomic_uint_least32_t _Atomic unsigned int\n"
+                "atomic_int_least64_t _Atomic long\natomic_uint_least64_t _Atomic unsigned long\n"
+                "atomic_int_fast8_t _Atomic signed char\natomic_uint_fast8_t _Atomic unsigned char\n"
+                "atomic_int_fast16_t _Atomic long\natomic_uint_fast16_t _Atomic unsigned long\n"
+                "atomic_int_fast64_t _Atomic long\natomic_uint_fast64_t _Atomic unsigned long\n"
+                "atomic_uint_fast32_t _Atomic unsigned long\n");
+    }
+    // The macros of the headers in lx.includes from `from` on. A file reached through a computed #include is lexed
+    // only when it is entered, so its headers are not yet listed when predefine_flags runs.
+    void define_gated_macros(usize from) {
+        gated_includes = lx.includes.size();
+        header_macros([&](const char* h) {
+            return std::find(lx.includes.begin() + isize(from), lx.includes.end(), h) != lx.includes.end();
+        });
+    }
+    // Runs `define` so that the unit, or the open header, owns the macros it makes.
+    template <class F> void define_now(F&& define) {
+        if (!includes_per_unit() || collect_to) return define();
+        UnorderedMap<u32, Macro> made;
+        collect_to = &made;
+        define();
+        collect_to = nullptr;
+        apply_macros(made, false);
+    }
+    void apply_macros(const UnorderedMap<u32, Macro>& made, bool again) {
+        // A toolchain header for an older C library may define the constant itself.
+        static const u32 stack_size = interner().intern("SIGSTKSZ"), min_stack = interner().intern("MINSIGSTKSZ");
+        bool has_stack = macros.contains(stack_size);
+        for (const auto& [sym, m] : made) {
+            if (share) note_define(sym);
+            if (!again && !(has_stack && (sym == stack_size || sym == min_stack))) {
+                unit_change(sym);
+                if (sym < first_non_keyword_sym() && !kw_macros) kw_macros = true, macros[kw_marker] = Macro{};
+                macros[sym] = m;
+                note_macro(sym);
+            }
+            log_change(sym);
+        }
+    }
+    Vec<String> unit_includes, target_includes;
+    struct HeaderMacros {
+        bool ready = false;
+        UnorderedMap<u32, Macro> made;
+    };
+    UnorderedMap<u32, HeaderMacros> made_by_header[3];
+    void unit_include(u32 header) {
+        StringView h = interner().name(header).substr(1);
+        bool again = std::ranges::contains(unit_includes, h);
+        if (!again) {
+            unit_includes.emplace_back(h);
+            if (saving_target) target_includes.emplace_back(h);
+        }
+        if (!open_reads.empty() && !replaying) read_log.push_back({header, 0, 6, {}});
+        if (replaying) return;
+        auto& [ready, made] = made_by_header[lex_options.cxx ? 0 : c_before_c23 ? 1 : 2][header];
+        if (!exchange(ready, true)) {
+            collect_to = &made;
+            auto included = [&](const char* n) { return h == n; };
+            header_macros(included);
+            if (!lex_options.cxx) {
+                c_header_macros(included);
+                if (h == "stdint.h" || h == "inttypes.h") int_constant_macros("");
+                if (h == "float.h") int_macro("FLT_EVAL_METHOD", 0);
+                if (h == "stdbool.h") int_macro("__bool_true_false_are_defined", 1);
+                if (h == "stdbool.h" && c_before_c23) text_macros("bool _Bool\ntrue 1\nfalse 0\n");
+                if (h == "pthread.h") text_macros(pthread_macros);
+            }
+            collect_to = nullptr;
+        }
+        if (!made.empty()) apply_macros(made, again);
+        static const u32 gnu = interner().intern("_GNU_SOURCE"), types = interner().intern("__STDC_WANT_IEC_60559_TYPES_EXT__");
+        if (!again && h == "string.h" && macros.contains(gnu)) gnu_source(gnu);
+        if (!again && h == "float.h" && macros.contains(types)) floatn_limits(types);
+    }
+    template <class I> void header_macros(I&& included) {
+        if (!lex_options.cxx && included("iso646.h")) text_macros(alt_token_macros);
+        if (lex_options.cxx && (included("stdbool.h") || included("cstdbool")))
+            int_macro("__bool_true_false_are_defined", 1);
+        if (lex_options.cxx && (included("signal.h") || included("csignal"))
+            && (collect_to || !macros.contains(interner().intern("SIGSTKSZ"))))
+            text_macros("SIGSTKSZ " "sysconf(250)\n" "MINSIGSTKSZ SIGSTKSZ\n");
+        if (lex_options.cxx && (included("inttypes.h") || included("cinttypes"))) define_inttypes_macros(true);
+        if (lex_options.cxx && included("stdatomic.h"))
+            fn_macros("_Atomic(__x)std::atomic<__x>\n");
+        if (included("netdb.h")) text_macros("h_addr h_addr_list[0]\n");
+        if (included("netinet/in.h") || included("arpa/inet.h") || included("netdb.h"))
+            text_macros("IN6ADDR_ANY_INIT { { { 0 } } }\nIN6ADDR_LOOPBACK_INIT { { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } } }\n");
+        if (included("netinet/ip.h"))
+            text_macros("IPVERSION 4\nIP_MAXPACKET 65535\nIP_RF 0x8000\nIP_DF 0x4000\nIP_MF 0x2000\nIP_OFFMASK 0x1fff\n"
+                        "MAXTTL 255\nIPDEFTTL 64\n");
+        if (included("netinet/ip_icmp.h"))
+            text_macros("ICMP_ECHOREPLY 0\nICMP_DEST_UNREACH 3\nICMP_SOURCE_QUENCH 4\nICMP_REDIRECT 5\nICMP_ECHO 8\n"
+                        "ICMP_TIME_EXCEEDED 11\nICMP_PARAMETERPROB 12\nICMP_TIMESTAMP 13\nICMP_TIMESTAMPREPLY 14\n"
+                        "ICMP_INFO_REQUEST 15\nICMP_INFO_REPLY 16\nICMP_ADDRESS 17\nICMP_ADDRESSREPLY 18\n"
+                        "ICMP_NET_UNREACH 0\nICMP_HOST_UNREACH 1\nICMP_PROT_UNREACH 2\nICMP_PORT_UNREACH 3\n"
+                        "ICMP_FRAG_NEEDED 4\nICMP_SR_FAILED 5\nICMP_EXC_TTL 0\nICMP_EXC_FRAGTIME 1\n"
+                        "ICMP_MINLEN 8\nICMP_UNREACH 3\nICMP_SOURCEQUENCH 4\nICMP_TIMXCEED 11\nICMP_PARAMPROB 12\n"
+                        "ICMP_TSTAMP 13\nICMP_TSTAMPREPLY 14\nICMP_IREQ 15\nICMP_IREQREPLY 16\nICMP_MASKREQ 17\n"
+                        "ICMP_MASKREPLY 18\nICMP_UNREACH_NET 0\nICMP_UNREACH_HOST 1\nICMP_UNREACH_PROTOCOL 2\n"
+                        "ICMP_UNREACH_PORT 3\nICMP_UNREACH_NEEDFRAG 4\nICMP_UNREACH_SRCFAIL 5\n");
         header_gated_macros(included, [&](const char* t) { text_macros(t); }, [&](StringView t) { fn_macros(t); },
                             [&](const char* n, i64 v) { int_macro(n, v); });
+    }
+    usize gated_includes = 0;
+    void define_late_gated_macros() {
+        if (!includes_per_unit() && lx.includes.size() > gated_includes) define_gated_macros(gated_includes);
     }
 
     bool at_line_end() const { return in[i].kind == Tok::Eof || in[i].line_start; }
@@ -1677,6 +1797,7 @@ struct Preprocessor {
     Token stringify(const Vec<Token>& arg, const Token& at) {
         String s;
         for (usize k = 0; k < arg.size(); ++k) {
+            if (from_counter(arg[k])) pin_counter();
             bool suffix = udl_suffix_of(arg, k);
             if (k > 0 && !suffix && arg[k].space) s += ' ';
             if (suffix) {
@@ -1739,6 +1860,14 @@ struct Preprocessor {
         return true;
     }
     Token paste(const Token& a, const Token& b) {
+        Token t = pasted(a, b);
+        if (from_counter(a) || from_counter(b)) {
+            if (t.kind == Tok::Ident) counter_made.insert(t.sym), counter_seen = true;
+            else pin_counter();
+        }
+        return t;
+    }
+    Token pasted(const Token& a, const Token& b) {
         if (b.kind == Tok::StrLit && b.suffix == 0 && a.kind == Tok::Ident) {
             StringView n = interner().name(a.sym);
             if (n == "L" || n == "u" || n == "U" || n == "u8") {
@@ -1757,6 +1886,8 @@ struct Preprocessor {
         String s = spell(a) + spell(b);
         Token t = a;
         t.spelling = 0;
+        auto counted = [](const Token& x) { return (x.kind == Tok::Ident || x.kind == Tok::IntLit) && (x.suffix & SufCounter); };
+        bool counter = counted(a) || counted(b);
         if (ucn_ident(a) || ucn_ident(b) || (!s.empty() && u8(s[0]) >= 0x80)) {
             Vec<Token> toks;
             lex_code(s, t.loc(), lx, toks);
@@ -1779,7 +1910,8 @@ struct Preprocessor {
             else {
                 t.kind = Tok::Ident;
                 t.sym = sym;
-                t.suffix &= u8(~SufPainted);
+                t.suffix &= u8(~SufPainted & ~SufCounter);
+                if (counter) t.suffix |= SufCounter;
             }
         } else if (!s.empty() && (is_digit(s[0]) || (s[0] == '.' && s.size() > 1 && is_digit(s[1]))) && pp_number(s)) {
             t.kind = Tok::PPNumber;
@@ -1904,7 +2036,7 @@ struct Preprocessor {
                 return v;
             }
             case Tok::KwTrue:
-                return {!c_before_c23 || lex_options.cxx || std::ranges::contains(lx.includes, "stdbool.h"), false};
+                return {!c_before_c23 || lex_options.cxx || std::ranges::contains(includes(), "stdbool.h"), false};
             case Tok::Ident:
                 if (const HeaderInt* h = limit(t.sym)) return {h->v, h->t == 'u' || h->t == 'L' || h->t == 'y'};
                 return {0, false};
@@ -2062,7 +2194,7 @@ struct Preprocessor {
                     && none_of(lacks_prefix, [&](const char* x) { return arg.starts_with(x); })
                     && (arg.starts_with("__builtin_ia32_") ? interner().in_base(interner().intern(arg))
                                                            : !fp_class_form(arg) && !unsupported_name(arg)))
-                || atomic_builtin_name(arg) || (lex_options.cxx && (arg == "__underlying_type" || gnu_type_trait_name(arg)));
+                || atomic_builtin_name(arg) || (target_is_x64 && arg == "__builtin_readcyclecounter") || (lex_options.cxx && (arg == "__underlying_type" || gnu_type_trait_name(arg)));
         } else if (q == "__has_feature" || q == "__has_extension") {
             static const char* const cxx_features[] = {"cxx_access_control_sfinae", "cxx_alias_templates",
                 "cxx_alignas", "cxx_alignof", "cxx_attributes", "cxx_auto_type", "cxx_binary_literals",
@@ -2692,7 +2824,7 @@ struct Preprocessor {
         } else if (d == "pragma") {
             static const u32 sym_once = interner().intern("once");
             if (program_files && !at_line_end() && in[i].kind == Tok::Ident && in[i].sym == sym_once)
-                once[program_files->id[cur_file]] = 1;
+                note_once();
             auto pragma_operator = [&](Token t, String text) {
                 t.line_start = false;
                 t.kind = Tok::Ident;
@@ -2847,8 +2979,9 @@ struct Preprocessor {
                       need);
         }
         static const u32 sym_strict = interner().intern("__STRICT_ANSI__");
+        static const u32 sym_clang = interner().intern("__clang__");
         const bool va_absent = m.variadic && args.size() < m.params.size()
-            && !(m.params.size() == 1 && macros.contains(sym_strict));
+            && !(m.params.size() == 1 && macros.contains(sym_strict) && !(lex_options.cxx && macros.contains(sym_clang)));
         bool va_lead_space = false;
         if (m.variadic && !va_absent && m.params.size() >= 2 && arg_commas.size() + 1 == args.size()
             && !args[m.params.size() - 1].empty()) {
@@ -3238,7 +3371,7 @@ struct Preprocessor {
             return true;
         }
         if (program_files && s == "once") {
-            once[program_files->id[cur_file]] = 1;
+            note_once();
             k += 3;
             return true;
         }
@@ -3281,8 +3414,26 @@ struct Preprocessor {
         tail_space = false;
         if (in_condition && t.sym == sym_defined && t.kind == Tok::Ident) [[unlikely]]
             return defined_from(t, seq, k);
-        if (t.sym == builtin_syms[BPragma] && t.kind == Tok::Ident) [[unlikely]]
-            return pragma_push_pop(seq, k);
+        if (t.sym == builtin_syms[BPragma] && t.kind == Tok::Ident) [[unlikely]] {
+            if (pragma_push_pop(seq, k)) return true;
+            // A macro that makes the string takes effect here too, not when the text is read again.
+            if (k + 3 >= seq.size() || seq[k + 1].kind != Tok::LParen || seq[k + 2].kind != Tok::Ident) return false;
+            usize r = k + 1;
+            Vec<Token> arg;
+            for (int depth = 0; r < seq.size() && seq[r].kind != Tok::Eof; ++r) {
+                depth += seq[r].kind == Tok::LParen ? 1 : seq[r].kind == Tok::RParen ? -1 : 0;
+                if (depth == 0) break;
+                if (r > k + 1) arg.push_back(seq[r]);
+            }
+            if (r >= seq.size() || seq[r].kind != Tok::RParen || !is_macro_or_builtin(arg[0].sym)) return false;
+            Vec<Token> str = expand_tokens(arg);
+            if (str.size() != 1 || str[0].kind != Tok::StrLit) return false;
+            Vec<Token> whole{t, seq[k + 1], str[0], seq[r]};
+            usize at = 0;
+            if (!pragma_push_pop(whole, at)) return false;
+            k = r;
+            return true;
+        }
         if (!needs_expansion_check(t.sym)) return false;
         if (t.kind == Tok::Ident && (t.suffix & SufPainted)) return false;
         if ((t.sym == builtin_syms[BHasCAttr] || t.sym == builtin_syms[BHasCppAttr] || t.sym == builtin_syms[BHasAttr]
@@ -3309,7 +3460,7 @@ struct Preprocessor {
             && it->body[0].kind == Tok::Ident && it->body[0].sym == builtin_syms[BAssert])
             it = nullptr, builtin_assert = true;
         if (builtin_assert && !open_reads.empty()) [[unlikely]]
-            note_dep(sym_ndebug, macros.contains(sym_ndebug) ? "\x02" : "\x01");
+            note_dep(sym_ndebug, macros.contains(sym_ndebug) ? Defined : Undefined);
         if (!it && t.sym == sym_line) {
             Token l = t;
             l.kind = Tok::IntLit;
@@ -3324,14 +3475,15 @@ struct Preprocessor {
             if (t.sym == builtin_syms[BCounter] || t.sym == builtin_syms[BIncludeLevel]) {
                 Token c = t;
                 c.kind = Tok::IntLit;
-                c.suffix = 0;
+                c.suffix = t.sym == builtin_syms[BCounter] ? SufCounter : 0;
                 c.ival = t.sym == builtin_syms[BCounter] ? next_counter++
                     : program_files                  ? i64(frames.size())
                                               : include_level(use_line(t));
                 if (t.sym == builtin_syms[BCounter] && !open_reads.empty() && !replaying) {
                     read_log.push_back({0, 0, 4, {}});
-                    if (share) note_dep(t.sym, {});
+                    if (in_condition) pin_counter();
                 }
+                if (t.sym == builtin_syms[BCounter]) counter_seen = true;
                 dst->push_back(c);
                 return true;
             }
@@ -3550,6 +3702,10 @@ struct Preprocessor {
                 }
             if (kind == Tok::LParen) ++depth;
             if (kind == Tok::RParen && depth-- == 0) {
+                // Clang counts __LINE__ from the closing parenthesis, GCC from the macro name.
+                static const u32 sym_clang = interner().intern("__clang__");
+                if constexpr (std::is_same_v<Seq, TokenSpan>)
+                    if (seq[k].line > expansion_line && macros.contains(sym_clang)) expansion_line = seq[k].line;
                 ++k;
                 args_closed = true;
                 break;
@@ -3668,6 +3824,7 @@ struct Preprocessor {
                 }
                 for (const Token& x : v)
                     if (x.kind == Tok::Ident) lx.pasted_syms.push_back(x.sym);
+                if (!name_files.empty()) note_name_files(TokenSpan(v), program_files->id[f]);
                 late[f - n] = std::move(v);
             }
             return TokenSpan(late[f - n]);
@@ -3714,10 +3871,10 @@ struct Preprocessor {
                 unit_files.insert(program_files->id[f]);
         Vec<u8>& ml = *program_files->main_lines;
         ml.resize(base, 0);
-        ml.resize(program_files->next_line, share && !unit_langs ? 0 : 2);
+        ml.resize(program_files->next_line, sharing() ? 0 : 2);
         if (f == program_files->units[unit_at].root)
             std::fill(ml.begin() + base + (program_files->units[unit_at].main_line - first),
-                      ml.end() - (share && !unit_langs ? 2 : 0), u8{1});
+                      ml.end() - (sharing() ? 2 : 0), u8{1});
         return TokenSpan(own);
     }
     Vec<Pair<u32, SrcLoc>> copied_strings;
@@ -3769,9 +3926,11 @@ struct Preprocessor {
     void begin_unit() {
         const ProgramFiles::UnitFiles& u = program_files->units[unit_at];
         std::ranges::fill(once, 0);
-        ns_open.clear(), ns_scanned = dst->size();
+        ns_open.clear(), ns_scanned = ns_from = dst->size();
+        statics = {}, statics.at = dst->size(), static_prototypes.clear();
         expansion_line = 0;
         line_states.clear(), open_ifs.clear();
+        unit_includes = u.target == cur_target ? target_includes : Vec<String>{};
         unit_base_files.push_back({program_files->next_line, u.base});
         program_files->unit_lines.push_back(program_files->next_line);
         diag_set_unit_lines(&program_files->unit_lines);
@@ -3782,6 +3941,7 @@ struct Preprocessor {
         in = reading(u.root), i = 0, cur_file = u.root;
         if (u.target != cur_target) {
             restore(target_saved);
+            target_includes.clear();
             cur_target = u.target;
             if (u.target != ~0u) {
                 frames.push_back({in, 0, u.root, 0, std::move(own)});
@@ -3796,14 +3956,21 @@ struct Preprocessor {
         if (!open_ifs.empty()) end_of_input_in_group(open_ifs.back());
         restore(unit_saved);
         next_counter = 0, pushed_macros.clear(), user_macros.clear(), poisoned.clear();
+        program_files->unit_includes.push_back(std::move(unit_includes));
         if (share) note_unit_reads();
+#if defined(__FTLC__)
+        // The room of a large output is reserved: the buffer does not move.
+        if (dst->size() >> 24) Cold::add_range(dst->data(), dst->size() * sizeof(Token), Cold::Kind::Tokens);
+#endif
         if (++unit_at == program_files->units.size()) return false;
         static const u32 sym_tu_end = interner().intern("__ftl_tu_end");
         Token end = in[i];
         end.kind = Tok::Ident, end.sym = sym_tu_end, end.line_start = true, end.space = false;
         dst->push_back(end);
+        types_from = dst->size();
         if (unit_langs && (*unit_langs)[unit] != (*unit_langs)[unit + 1]) end_sharing();
-        if (unit_langs) switch_language((*unit_langs)[++unit]);
+        ++unit;
+        switch_language(unit_langs ? (*unit_langs)[unit] : lex_options.cxx, unit);
         begin_unit();
         return true;
     }
@@ -3821,7 +3988,13 @@ struct Preprocessor {
         TokenSpan s = file_span(f);
         guards[f] = 0;
         usize lead = 0;
-        while (lead + 1 < s.size() && s[lead].kind == Tok::Hash && s[lead + 1].line_start) ++lead;
+        // An empty directive, or the #include of a library header.
+        auto passes = [&](usize k) -> usize {
+            if (k + 1 >= s.size() || s[k].kind != Tok::Hash) return 0;
+            if (s[k + 1].line_start) return 1;
+            return s[k + 1].kind == Tok::EmbedLit && s[k + 1].ival == ProgramFiles::Builtin ? 3 : 0;
+        };
+        while (usize n = passes(lead)) lead += n;
         s = TokenSpan(&s[lead], s.size() - lead);
         if (s.size() < 4 || s[0].kind != Tok::Hash || name_sym(s[1]) != s_ifndef || s[2].kind != Tok::Ident
             || !(s[3].line_start || s[3].kind == Tok::Eof))
@@ -3836,6 +4009,7 @@ struct Preprocessor {
             else if (depth == 1 && (n == s_else || n == s_elif || n == s_elifdef || n == s_elifndef)) return 0;
         }
         for (k += 2; k < s.size() && s[k].kind != Tok::Eof && !s[k].line_start; ++k) {}
+        while (usize n = passes(k)) k += n;
         if (k < s.size() && s[k].kind == Tok::Eof) guards[f] = s[2].sym;
         return guards[f];
     }
@@ -3843,6 +4017,11 @@ struct Preprocessor {
         auto f = i32(in[i].ival);
         bool angle = in[i].suffix & 1, next = in[i].suffix & 2;
         ++i;
+        if (f == ProgramFiles::Builtin) {
+            u32 header = in[i].sym;
+            skip_line();
+            return unit_include(header);
+        }
         if (f == ProgramFiles::Unseen) {
             String name = lx.strings[in[i++].str].substr(1);
             skip_line();
@@ -3861,6 +4040,8 @@ struct Preprocessor {
         rl.line = loc.line;
         rl.run();
         lex_options.files = was;
+        if (includes_per_unit()) unit_include(interner().intern("<" + name));
+        define_late_gated_macros();
         frames.push_back({in, i, cur_file, open_ifs.size(), std::move(own)});
         in = TokenSpan(v), i = 0;
     }
@@ -3872,13 +4053,28 @@ struct Preprocessor {
         program_files->taken.push_back({loc.line, file});
         u32 twin = program_files->id_file[program_files->id[file]];
         once.resize(program_files->id_file.size()), guards.resize(program_files->id.size(), ~u32{0});
-        if (sharing() && !shared_include(file, twin)) return;
+        if (sharing() && !shared_include(file, twin)) return next_pending();
         if (once[program_files->id[file]] || (guard_of(twin) && macros.contains(guards[twin]))) return;
         if (frames.size() >= 200) fatal(loc, "#include nested too deeply (200 levels)");
+        push_file(file);
+    }
+    // Starts the next file with static objects of a shared read.
+    void next_pending() {
+        if (pending.empty() || pending.back().frames != frames.size()) return;
+        u32 file = take_back(pending).file, id = program_files->id[file];
+        if (u32 g = guard_of(file)) unit_change(g), macros.erase(g), set_def_read(g, 0);
+        once[id] = 0, no_new_read = false;
+        note_types();
+        include_ctx = ns_context();
+        for (OpenRead& r : open_reads) r.included.insert(id);
+        push_file(file);
+    }
+    void push_file(u32 file) {
         if (sharing()) open_read(file);
         frames.push_back({in, i, cur_file, open_ifs.size(), std::move(own)});
         program_files->pushed.push_back(file);
         in = reading(file);
+        define_late_gated_macros();
         i = 0;
         cur_file = file;
         frames.back().line_file = map_file(in[0].line);
@@ -3897,6 +4093,7 @@ struct Preprocessor {
         frames.pop_back();
         saving_target = saving_target && !frames.empty();
         next_rank(i ? min(in[i].line, in[i - 1].line + 1) : in[i].line);
+        next_pending();
         return true;
     }
     void run() {
@@ -3954,6 +4151,119 @@ struct Preprocessor {
     u32 replaying = 0;
     Vec<u32> def_read;
     static constexpr u32 text_bit = 1u << 31;
+    // A read that uses __COUNTER__ only to make names is good for a unit with another counter. A read that uses the
+    // number, or makes a name that some file spells, is good only for the same counter.
+    UnorderedSet<u32> counter_made, counter_known;
+    UnorderedMap<u32, Vec<u32>> counter_names, counter_inside;
+    UnorderedMap<u32, u32> counter_here;
+    usize counter_from = 0;
+    bool counter_seen = false;
+    bool from_counter(const Token& t) const {
+        return share && ((t.kind == Tok::IntLit && t.suffix == SufCounter)
+                         || (t.kind == Tok::Ident && !counter_made.empty() && counter_made.contains(t.sym)));
+    }
+    void pin_counter() {
+        if (share && !open_reads.empty() && !replaying) note_dep(builtin_syms[BCounter], NoValue);
+    }
+    // A class can number its members: `static constexpr int Base = __COUNTER__;` and then `__COUNTER__ - Base`. Such a
+    // difference is the same for every start of the counter. No text can use Base in another way.
+    struct CounterBase {
+        u32 read;
+        usize at;
+        i64 depth;
+    };
+    UnorderedMap<u32, Vec<CounterBase>> bases_here;
+    UnorderedMap<u32, bool> base_names;
+    bool base_name(u32 sym) {
+        list_names();
+        u32 f = sym < name_files.size() ? name_files[sym] : 0;
+        if (!f || f == many_files) return false;
+        auto [it, fresh] = base_names.try_emplace(sym, true);
+        if (!fresh) return it->second;
+        counter_known.insert(sym);
+        TokenSpan s = file_span(program_files->id_file[f - 1]);
+        auto is = [&](usize k, Tok t) { return k < s.size() && s[k].kind == t; };
+        bool ok = true;
+        for (usize k = 0; k < s.size() && ok; ++k)
+            if (s[k].kind == Tok::Ident && s[k].sym == sym)
+                ok = (is(k + 1, Tok::Assign) && is(k + 2, Tok::Ident) && s[k + 2].sym == builtin_syms[BCounter])
+                    || (k > 1 && is(k - 1, Tok::Minus) && is(k - 2, Tok::Ident) && ends_operand(k + 1 < s.size() ? s[k + 1].kind : Tok::Eof));
+        return base_names[sym] = ok;
+    }
+    static bool ends_operand(Tok t) {
+        return t == Tok::Gt || t == Tok::Shr || t == Tok::RParen || t == Tok::RBrace || t == Tok::RBrack || t == Tok::Comma
+            || t == Tok::Semi || t == Tok::Plus || t == Tok::Minus || t == Tok::Hash || t == Tok::Eof;
+    }
+    // The token is a direct member of a class.
+    bool in_class_body(usize k) const {
+        const Vec<Token>& d = *dst;
+        for (usize depth = 0, end = k - min<usize>(k, 65536); k-- > end;) {
+            if (d[k].kind == Tok::RBrace) ++depth;
+            if (d[k].kind != Tok::LBrace || depth-- != 0) continue;
+            while (k-- > end && d[k].kind != Tok::Semi && d[k].kind != Tok::LBrace && d[k].kind != Tok::RBrace)
+                if (d[k].kind == Tok::KwStruct || d[k].kind == Tok::KwClass) return true;
+            return false;
+        }
+        return false;
+    }
+    bool counts_from_base(usize k, u32 n) {
+        Vec<Token>& d = *dst;
+        auto is = [&](usize j, Tok t) { return j < d.size() && d[j].kind == t; };
+        if (k > 1 && is(k + 1, Tok::Semi) && d[k - 1].kind == Tok::Assign && d[k - 2].kind == Tok::Ident && base_name(d[k - 2].sym)
+            && in_class_body(k)) {
+            bases_here[d[k - 2].sym].push_back({n, k, 0});
+            return true;
+        }
+        if (!k || !is(k + 1, Tok::Minus) || !is(k + 2, Tok::Ident) || k + 3 >= d.size() || !ends_operand(d[k + 3].kind)
+            || !base_name(d[k + 2].sym))
+            return false;
+        Tok before = d[k - 1].kind;
+        if (before != Tok::LParen && before != Tok::Comma && before != Tok::Assign && before != Tok::Lt && before != Tok::LBrace
+            && before != Tok::LBrack && before != Tok::KwReturn)
+            return false;
+        Vec<CounterBase>& here = bases_here[d[k + 2].sym];
+        while (!here.empty()) {
+            CounterBase& b = here.back();
+            for (; b.at < k && b.depth >= 0; ++b.at) b.depth += d[b.at].kind == Tok::LBrace ? 1 : d[b.at].kind == Tok::RBrace ? -1 : 0;
+            if (b.depth >= 0) return b.read == n;
+            here.pop_back();
+        }
+        return false;
+    }
+    void note_counter() {
+        usize from = min(exchange(counter_from, dst->size()), dst->size());
+        if (!share || !exchange(counter_seen, false)) return;
+        u32 n = open_reads.empty() ? 0 : open_reads.back().n;
+        for (usize k = from; k < dst->size(); ++k) {
+            Token& t = (*dst)[k];
+            if (!from_counter(t)) continue;
+            if (t.kind == Tok::IntLit) {
+                if (!counts_from_base(k, n)) pin_counter();
+                continue;
+            }
+            if (spelled(t.sym)) {
+                pin_counter();
+                continue;
+            }
+            if (auto it = counter_here.find(t.sym); it != counter_here.end() && it->second) {
+                t.sym = interner().intern(String(interner().name(t.sym)) + ".u" + std::to_string(unit_at));
+                lx.pasted_syms.push_back(t.sym);
+            }
+            counter_here.try_emplace(t.sym, 0), counter_known.insert(t.sym);
+            if (n)
+                if (Vec<u32>& v = counter_names[n]; !std::ranges::contains(v, t.sym)) v.push_back(t.sym);
+        }
+    }
+    bool counter_hold(u32 n) {
+        auto it = counter_inside.find(n);
+        return it == counter_inside.end() || std::ranges::all_of(it->second, [&](u32 m) {
+            return (m != n && has_read(m, read_guard_sym[m]))
+                || std::ranges::none_of(counter_names[m], [&](u32 sym) {
+                       auto at = counter_here.find(sym);
+                       return at != counter_here.end() && at->second != m;
+                   });
+        });
+    }
     void set_def_read(u32 sym, u32 n) {
         if (sym >= def_read.size()) def_read.resize(sym + 256, 0);
         def_read[sym] = n;
@@ -3974,6 +4284,11 @@ struct Preprocessor {
         if (m) note_shadow(sym);
         read_log.push_back({sym, n, u8(m != nullptr), m ? *m : Macro{}});
     }
+    void note_once() {
+        u32 id = program_files->id[cur_file];
+        once[id] = 1;
+        if (!open_reads.empty() && !replaying) read_log.push_back({id, 0, 5, {}});
+    }
     bool has_read(u32 read, u32 guard) {
         return guard != ~0u ? is_defined(guard) : unit_reads.contains(read) || once[read_file[read]];
     }
@@ -3991,6 +4306,10 @@ struct Preprocessor {
                 reuse(c.read, c.sym);
             } else if (c.kind == 4) {
                 ++next_counter;
+            } else if (c.kind == 5) {
+                once[c.sym] = 1;
+            } else if (c.kind == 6) {
+                unit_include(c.sym);
             } else if (c.kind == 3) {
                 if (has_read(c.read, c.sym)) {
                     if (auto r = reads.find(c.read); r != reads.end()) k = r->second.second - 1;
@@ -4007,35 +4326,79 @@ struct Preprocessor {
         }
         --replaying;
     }
+    // A dependency holds the number of its value: thousands of reads depend on the same few macros.
+    enum ValueId : u32 { NoValue, Undefined, Defined, GuardedDefine, SetInRead, ByteOrder };
     struct Dep {
         u32 sym;
         u32 via;
-        String value;
+        u32 value;
     };
     struct FileRead {
         Vec<u32> ctx;
-        Vec<Dep> deps;
         u32 n;
     };
+    UnorderedMap<String, u32> value_ids{{"", NoValue}, {"\x01", Undefined}, {"\x02", Defined}, {"\x03", GuardedDefine}, {"\x04", SetInRead}, {"\x05", ByteOrder}};
+    // For a value that counts only when an earlier read gave it: the number of the plain value.
+    Vec<u32> conditional_of = Vec<u32>(6, 0);
+    Vec<u32> serial_values;
+    u32 value_id(const String& v) {
+        auto [it, fresh] = value_ids.try_emplace(v, u32(conditional_of.size()));
+        if (fresh) conditional_of.push_back(0);
+        return it->second;
+    }
+    u32 conditional(u32 value) {
+        u32 id = value_id("\x06" + std::to_string(value));
+        conditional_of[id] = value;
+        return id;
+    }
+    u32 value_of(u32 sym) {
+        const Macro* m = macros.find(sym);
+        static const u32 orders[] = {interner().intern("BYTE_ORDER"), interner().intern("LITTLE_ENDIAN"),
+                                     interner().intern("BIG_ENDIAN"), interner().intern("PDP_ENDIAN")};
+        if (!m) return std::ranges::contains(orders, sym) && limit(sym) ? ByteOrder : Undefined;
+        return macro_value_id(*m);
+    }
+    u32 macro_value_id(const Macro& m) {
+        if (!m.serial) return value_id(macro_value(m));
+        if (m.serial >= serial_values.size()) serial_values.resize(m.serial + 1 + m.serial / 2, 0);
+        if (!serial_values[m.serial]) serial_values[m.serial] = value_id(macro_value(m));
+        return serial_values[m.serial];
+    }
     struct OpenRead {
         UnorderedSet<u32> defined;
         UnorderedSet<u32> expanded, included;
         Vec<Dep> deps;
-        UnorderedMap<u64, Vec<String>> dep_keys;
-        u32 n, log_from;
+        UnorderedMap<u64, Vec<u32>> dep_keys;
         usize frame, cond;
         Vec<u32> ctx;
-        bool kept;
         i64 counter;
+        u32 n, log_from, prototypes;
+        bool kept;
+        // own: the text of the file itself has a static object. fns: it defines a static function.
+        bool own = false, fns = false;
+        Vec<u32> statics;
     };
+    // A unit that shares a read still reads the files in it that hold static objects, because it owns those objects.
+    UnorderedMap<u32, Vec<u32>> statics_in;
+    UnorderedMap<u32, Vec<u32>> own_ctx;
+    struct Pending {
+        usize frames;
+        u32 file;
+    };
+    Vec<Pending> pending;
+    static void add_statics(Vec<u32>& to, const Vec<u32>& from) {
+        for (u32 f : from)
+            if (!std::ranges::contains(to, f)) to.push_back(f);
+    }
     UnorderedMap<u32, Vec<FileRead>> file_reads;
     Vec<OpenRead> open_reads;
     Vec<u32> read_file{0}, read_parent{0};
+    Vec<u8> read_kept{0};
     UnorderedMap<u32, Vec<Dep>> read_deps;
     UnorderedMap<u32, Vec<u32>> read_nested, reads_inside;
     Vec<u32> read_guard_sym{0};
     struct Use {
-        String value;
+        u32 value;
         u32 sym;
         u32 serial;
     };
@@ -4045,21 +4408,19 @@ struct Preprocessor {
     UnorderedMap<u64, bool> same_value;
     UnorderedMap<u32, u32> unit_read_of;
     UnorderedSet<u32> unit_files, unit_reads_all;
+    Vec<Pair<u32, SrcLoc>> read_at;
     Vec<u8> pragma_once;
     Vec<u32> ns_open;
-    u32 ns_pending = 0, ns_line = 0;
-    usize ns_scanned = 0;
-    String macro_value(const Macro* m) const {
-        if (!m) return "\x01";
-        String v = m->function_like ? "(" : "";
-        for (u32 p : m->params) v += interner().name(p), v += ',';
-        if (m->variadic) v += "...";
-        if (m->function_like) v += ')';
-        for (const Token& t : m->body)
+    usize ns_scanned = 0, ns_from = 0;
+    String macro_value(const Macro& m) const {
+        String v = m.function_like ? "(" : "";
+        for (u32 p : m.params) v += interner().name(p), v += ',';
+        if (m.variadic) v += "...";
+        if (m.function_like) v += ')';
+        for (const Token& t : m.body)
             v += t.space ? " " : "", v += t.kind == Tok::StrLit ? '"' + lx.strings[t.str] + '"' + std::to_string(t.suffix) : spell(t);
         return v;
     }
-    String value_of(u32 sym) const { return macro_value(macros.find(sym)); }
     void note_define(u32 sym) {
         if (open_reads.empty()) return;
         usize c = cond_now();
@@ -4072,11 +4433,15 @@ struct Preprocessor {
         for (const Frame& f : frames) g += guarded(f.file);
         return open_ifs.size() - min(g, open_ifs.size());
     }
-    void note_dep(u32 sym, const String& value, u32 via = 0) {
+    void note_dep(u32 sym, u32 value, u32 via = 0, bool earlier = false) {
         u32 d = sym < def_read.size() ? def_read[sym] : 0;
-        if (u32 m = d & ~text_bit; m && !via && m != open_reads.back().n && value != "\x01" && value != "\x03")
+        bool cond_value = conditional_of[value] != 0;
+        if (earlier && (value == GuardedDefine ? is_defined(sym) : value != Defined && !cond_value && value_of(sym) != value)) d = 0;
+        // A unit that has the read m also has the reads inside m.
+        auto inside = [&](u32 m) { return any_of(open_reads, [&](const OpenRead& r) { return r.n == m; }); };
+        if (u32 m = d & ~text_bit; m && !via && value != Undefined && value != GuardedDefine && !inside(m))
             if (auto [at, fresh] = used_at.try_emplace(u64{m} << 32 | sym, 0); fresh || used_from[m][at->second].value != value)
-                at->second = u32(used_from[m].size()), used_from[m].push_back({String(value), sym, serial_of(sym)});
+                at->second = u32(used_from[m].size()), used_from[m].push_back({value, sym, serial_of(sym)});
         auto own = [&](const OpenRead& r) {
             u32 seen = 0;
             for (u32 a = d & ~text_bit; a; a = read_parent[a])
@@ -4091,10 +4456,10 @@ struct Preprocessor {
             OpenRead& r = open_reads[k];
             u32 o = r.defined.contains(sym) ? ~0u : own(r);
             if (o == ~0u) return;
-            bool cond = o && !via && !value.starts_with('\x06');
+            bool cond = o && !via && !cond_value;
             u32 w = cond ? o : via;
-            Vec<String>& noted = r.dep_keys[u64{sym} << 32 | w];
-            String v = sym == builtin_syms[BCounter] ? std::to_string(r.counter) : cond ? "\x06" + value : value;
+            Vec<u32>& noted = r.dep_keys[u64{sym} << 32 | w];
+            u32 v = sym == builtin_syms[BCounter] ? value_id(std::to_string(r.counter)) : cond ? conditional(value) : value;
             if (std::ranges::contains(noted, v)) return;
             noted.push_back(v), r.deps.push_back({sym, w, v});
             if (!via) via = r.n;
@@ -4102,12 +4467,12 @@ struct Preprocessor {
     }
     void note_tests(usize j, bool def_only, bool ifndef = false) {
         static const u32 s_define = interner().intern("define"), s_endif = interner().intern("endif");
-        if (ifndef && in[j].kind == Tok::Ident && value_of(in[j].sym) == "\x01" && in[j + 1].kind == Tok::Hash
+        if (ifndef && in[j].kind == Tok::Ident && value_of(in[j].sym) == Undefined && in[j + 1].kind == Tok::Hash
             && in[j + 1].line_start && name_sym(in[j + 2]) == s_define && in[j + 3].kind == Tok::Ident
             && in[j + 3].sym == in[j].sym && in[j + 4].kind != Tok::LParen) {
             usize k = j + 4;
             while (in[k].kind != Tok::Eof && !in[k].line_start) ++k;
-            if (in[k].kind == Tok::Hash && name_sym(in[k + 1]) == s_endif) return note_dep(in[j].sym, "\x03");
+            if (in[k].kind == Tok::Hash && name_sym(in[k + 1]) == s_endif) return note_dep(in[j].sym, GuardedDefine);
         }
         bool after_defined = false;
         for (; in[j].kind != Tok::Eof && !in[j].line_start; ++j) {
@@ -4116,20 +4481,31 @@ struct Preprocessor {
                 after_defined = true;
                 continue;
             }
-            String v = value_of(in[j].sym);
-            note_dep(in[j].sym, (def_only || after_defined) && v != "\x01" ? String("\x02") : v);
+            // The expansion pins the counter itself.
+            if (in[j].sym == builtin_syms[BCounter]) {
+                after_defined = false;
+                continue;
+            }
+            u32 v = value_of(in[j].sym);
+            note_dep(in[j].sym, (def_only || after_defined) && v != Undefined ? u32(Defined) : v);
             after_defined = false;
         }
     }
-    String first_value(u32 n, u32 sym) const {
+    // Reads share their nested reads, so the search enters each of them once.
+    u32 first_value(u32 n, u32 sym) {
+        UnorderedSet<u32> seen;
+        return first_value(n, sym, seen);
+    }
+    u32 first_value(u32 n, u32 sym, UnorderedSet<u32>& seen) {
+        if (!seen.insert(n).second) return SetInRead;
         auto it = reads.find(n);
         for (u32 k = it == reads.end() ? 0 : it->second.first; it != reads.end() && k < it->second.second; ++k)
             if (const UnitChange& c = read_log[k]; c.kind == 2) {
-                if (String v = first_value(c.read, sym); v != "\x04") return v;
+                if (u32 v = first_value(c.read, sym, seen); v != SetInRead) return v;
             } else if (c.kind < 2 && c.sym == sym) {
-                return c.kind ? macro_value(&c.m) : "\x01";
+                return c.kind ? macro_value_id(c.m) : u32(Undefined);
             }
-        return "\x04";
+        return SetInRead;
     }
     bool branch_guarded(u32 id) const { return id < read_guards.size() && read_guards[id].sym && !read_guards[id].plain; }
     bool nested_hold(u32 n) {
@@ -4139,7 +4515,7 @@ struct Preprocessor {
             if (!has_read(m, read_guard_sym[m])) continue;
             for (const Use& u : used_from.find(m)->second) {
                 if (u.sym < def_read.size() && (def_read[u.sym] & ~text_bit) == m) continue;
-                if (u.value == "\x02") {
+                if (u.value == Defined) {
                     if (!is_defined(u.sym)) return false;
                     continue;
                 }
@@ -4156,14 +4532,18 @@ struct Preprocessor {
         const Macro* m = macros.find(sym);
         return m ? m->serial : 0;
     }
-    bool deps_hold(const Vec<Dep>& deps, u32 n) const {
+    bool deps_hold(u32 n) {
+        auto it = read_deps.find(n);
+        return it == read_deps.end() || deps_hold(it->second, n);
+    }
+    bool deps_hold(const Vec<Dep>& deps, u32 n) {
         return std::ranges::all_of(deps, [&](const Dep& d) {
-            bool cond = d.value.starts_with('\x06'), has = d.via && unit_read_of.contains(read_file[d.via]);
+            bool cond = conditional_of[d.value] != 0, has = d.via && unit_read_of.contains(read_file[d.via]);
             if (cond ? !has : has && !branch_guarded(read_file[d.via])) return true;
-            String v = d.sym == builtin_syms[BCounter] ? std::to_string(next_counter) : value_of(d.sym);
-            StringView want = StringView(d.value).substr(cond);
-            if (want == "\x03") return v == "\x01" || v == first_value(n, d.sym);
-            return v == want || (want == "\x02" && v != "\x01");
+            u32 v = d.sym == builtin_syms[BCounter] ? value_id(std::to_string(next_counter)) : value_of(d.sym);
+            u32 want = cond ? conditional_of[d.value] : d.value;
+            if (want == GuardedDefine) return v == Undefined || v == first_value(n, d.sym);
+            return v == want || (want == Defined && v != Undefined);
         });
     }
     bool has_pragma_once(u32 file) {
@@ -4180,65 +4560,151 @@ struct Preprocessor {
         }
         return pragma_once[id] == 2;
     }
-    Vec<u8> file_state;
-    u8 file_state_of(u32 file) {
-        u32 id = program_files->id[file];
-        if (file_state.size() <= id) file_state.resize(program_files->id_file.size(), 0);
-        if (file_state[id]) return file_state[id];
-        file_state[id] = 1;
-        TokenSpan s = file_span(file);
+    struct StaticScan {
+        enum Found : u8 { Nothing, Object, Prototype, Definition };
+        usize at = 0, inside = 0, parens = 0, unnamed = 0;
         Vec<u8> braces;
-        usize inside = 0, parens = 0;
+        u32 name = 0, ended = 0, last = 0;
         bool is_static = false, is_const = false, call = false, ns = false, in_static = false, first = true, init = false;
-        auto fresh = [&] { is_static = is_const = call = ns = init = false, parens = 0, first = true; };
-        for (usize k = 0; k < s.size(); ++k) {
-            Tok t = s[k].kind;
-            if (t == Tok::Hash && s[k].line_start) {
-                while (k + 1 < s.size() && !s[k + 1].line_start) ++k;
-                continue;
-            }
-            if (t == Tok::KwNamespace && k + 1 < s.size() && s[k + 1].kind == Tok::LBrace) return file_state[id] = 3;
+        bool ns_last = false, tmpl = false, wrapped = false, sure = false;
+        // `static T x(a);` can be an object. The start of a parameter list decides: () or ... or a type.
+        enum Params : u8 { Unknown, Start, TypeName, Sure } params = Unknown;
+        void fresh() {
+            is_const = call = ns = init = tmpl = wrapped = false, parens = 0, name = 0, first = true, params = Unknown;
+            is_static = unnamed && !inside;
+        }
+        Found next(const Token& tok) {
+            Tok t = tok.kind;
+            bool opens_unnamed = exchange(ns_last, t == Tok::KwNamespace) && t == Tok::LBrace && !inside;
+            u32 before = exchange(last, t == Tok::Ident ? tok.sym : 0);
+            if (t == Tok::Semi && first) return Nothing;
+            if (params == TypeName) params = t == Tok::LParen || t == Tok::LBrace ? Unknown : Sure;
+            else if (params == Start)
+                params = t == Tok::RParen || t == Tok::Ellipsis || t == Tok::KwConst || t == Tok::KwStruct || t == Tok::KwClass
+                        || t == Tok::KwEnum || t == Tok::KwTypename ? Sure
+                    : t == Tok::KwInt || t == Tok::KwLong || t == Tok::KwShort || t == Tok::KwChar || t == Tok::KwBool
+                        || t == Tok::KwVoid || t == Tok::KwUnsigned || t == Tok::KwSigned || t == Tok::KwDouble
+                        || t == Tok::KwFloat ? TypeName : Unknown;
             if (t == Tok::KwNamespace || (t == Tok::KwExtern && first)) ns = true;
             else if (t == Tok::KwStatic) is_static = true;
-            else if (t == Tok::KwConst || t == Tok::KwConstexpr) is_const = true;
+            else if (t == Tok::KwTemplate) tmpl |= first;
+            else if (t == Tok::KwConst || t == Tok::KwConstexpr || t == Tok::KwUsing || t == Tok::KwTypedef) is_const = true;
             else if (t == Tok::Star && !init) is_const = false;
             else if (t == Tok::Comma && parens == 0) init = false;
-            else if (t == Tok::LParen) call = true, ++parens;
+            else if (t == Tok::LParen) {
+                // `static char (&f(int))[2];`: the name is inside the first parentheses.
+                if (parens == 0 && !before) wrapped = true;
+                if (before && (parens == 0 || (parens == 1 && wrapped && !name))) name = before, params = Start;
+                ++parens, call = true;
+            }
             else if (t == Tok::RParen && parens) --parens;
             first = false;
             if (t == Tok::Assign && parens == 0) init = true;
             bool ends = t == Tok::Semi || (parens == 0 && (t == Tok::Assign || t == Tok::LBrace));
-            if (ends && is_static && !is_const && !(call && t == Tok::LBrace) && (!inside || in_static)) file_state[id] = 2;
+            Found found = Nothing;
+            if (ends) ended = name, sure = params == Sure;
+            if (ends && is_static && !(call && tmpl) && (!inside || in_static)) {
+                if (call && t == Tok::LBrace) found = inside ? Nothing : Definition;
+                else if (call && !inside && !init) found = Prototype;
+                else if (!is_const) found = Object;
+            }
             if (t == Tok::LBrace) {
                 bool open = !inside && ns && !call;
-                if (!inside && !open) in_static = is_static && call;
-                braces.push_back(!open), inside += !open;
+                if (!inside && !open) in_static = is_static && call && !tmpl;
+                braces.push_back(opens_unnamed ? 2 : !open), inside += !open, unnamed += opens_unnamed;
                 fresh();
             } else if (t == Tok::RBrace) {
-                if (!braces.empty()) inside -= take_back(braces);
+                u8 b = braces.empty() ? u8{0} : take_back(braces);
+                inside -= b == 1, unnamed -= b == 2;
                 fresh();
             } else if (t == Tok::Semi && parens == 0) {
                 fresh();
             }
+            return found;
         }
-        return file_state[id];
-    }
-    Vec<u32> ns_context() {
-        for (; ns_scanned < dst->size(); ++ns_scanned) {
-            const Token& t = (*dst)[ns_scanned];
-            if (t.kind == Tok::KwNamespace) {
-                const Token* n = ns_scanned + 1 < dst->size() ? &(*dst)[ns_scanned + 1] : nullptr;
-                ns_pending = n && n->kind == Tok::Ident && n->line == t.line ? n->sym : 0, ns_line = t.line;
-            } else if (t.kind == Tok::LBrace) {
-                ns_open.push_back(t.line == ns_line ? ns_pending : 0), ns_pending = 0;
-            } else if (t.kind == Tok::RBrace && !ns_open.empty()) {
-                ns_open.pop_back();
+    };
+    StaticScan statics;
+    Vec<Pair<u32, u32>> static_prototypes;
+    u32 static_prototype_count = 0;
+    static constexpr u32 many_files = ~0u;
+    Vec<u32> name_files;
+    UnorderedSet<u32> lone_prototypes;
+    void note_name_files(TokenSpan s, u32 id) {
+        for (usize k = 0; k < s.size(); ++k) {
+            if (s[k].kind != Tok::Ident) continue;
+            u32 sym = s[k].sym;
+            if (sym >= name_files.size()) name_files.resize(sym + 1 + sym / 2, 0);
+            u32& at = name_files[sym];
+            u32 was = at;
+            if (!at || at == id + 1) at = id + 1;
+            else if (at != many_files) {
+                at = many_files;
+                if (lone_prototypes.contains(sym)) file_reads.clear();
+            }
+            if (at != was && counter_known.contains(sym)) {
+                file_reads.clear();
+                if (at == many_files) base_names[sym] = false;
             }
         }
-        Vec<u32> ctx;
-        for (u32 n : ns_open)
-            if (n) ctx.push_back(n);
-        return ctx;
+    }
+    bool spelled(u32 sym) {
+        list_names();
+        return sym < name_files.size() && name_files[sym];
+    }
+    // No unit can define a static prototype when one file alone has its name, so units can share the read.
+    void list_names() {
+        if (!name_files.empty()) return;
+        name_files.resize(1024, 0);
+        for (u32 f = 0; f + 1 < program_files->tok_begin.size(); ++f) note_name_files(file_span(f), program_files->id[f]);
+        for (usize k = 0; k < late.size(); ++k)
+            note_name_files(TokenSpan(late[k]), program_files->id[program_files->tok_begin.size() - 1 + k]);
+    }
+    bool lone_prototype(u32 sym) {
+        list_names();
+        bool lone = sym && sym < name_files.size() && name_files[sym] && name_files[sym] != many_files;
+        if (lone) lone_prototypes.insert(sym);
+        return lone;
+    }
+    // Each unit owns its static objects, so no other unit can use a read that holds one. The same is true of a static
+    // prototype that the read does not define. The scan looks at the expanded text: a macro can hide the word 'static'.
+    // A function template is shared, with its local statics: core headers of large programs hold such templates.
+    void scan_statics() {
+        statics.at = min(statics.at, dst->size());
+        bool found = false;
+        for (; statics.at < dst->size(); ++statics.at) {
+            StaticScan::Found f = statics.next((*dst)[statics.at]);
+            if (f == StaticScan::Object) found = true;
+            else if (f == StaticScan::Prototype) {
+                if (!statics.sure || !lone_prototype(statics.ended)) static_prototypes.push_back({statics.ended, ++static_prototype_count});
+            }
+            else if (f == StaticScan::Definition && !open_reads.empty() && (open_reads.back().fns = true) && !static_prototypes.empty())
+                erase_if(static_prototypes, [&](const Pair<u32, u32>& p) { return p.first == statics.ended; });
+        }
+        if (found && !open_reads.empty()) open_reads.back().own = true;
+    }
+    // The braces that are open around an #include. A read is good only for the same ones: the namespace, extern "C".
+    Vec<u32> ns_context() {
+        for (; ns_scanned < dst->size(); ++ns_scanned) {
+            Tok k = (*dst)[ns_scanned].kind;
+            if (k == Tok::LBrace) {
+                ns_open.push_back(brace_owner(min(ns_from, ns_scanned), ns_scanned));
+            } else if (k == Tok::RBrace) {
+                if (!ns_open.empty()) ns_open.pop_back();
+            } else if (k != Tok::Semi) {
+                continue;
+            }
+            ns_from = ns_scanned + 1;
+        }
+        return ns_open;
+    }
+    u32 brace_owner(usize from, usize to) const {
+        bool ns = false, linkage = to == from + 2 && (*dst)[from].kind == Tok::KwExtern && (*dst)[from + 1].kind == Tok::StrLit;
+        if (linkage) return lx.strings[(*dst)[from + 1].str] == "C" ? 1 : 2;
+        u32 h = 3;
+        for (usize k = from; k < to; ++k)
+            if (const Token& t = (*dst)[k]; t.kind == Tok::KwNamespace) ns = true;
+            else if (ns && t.kind == Tok::Ident) h = h * 0x9E3779B1 + t.sym + 1;
+        return ns ? h & ~(1u << 31) : u32(to) | 1u << 31;
     }
     UnorderedMap<u32, Vec<u32>> plain_in, shadowed;
     Vec<u32> plain_seen;
@@ -4273,20 +4739,246 @@ struct Preprocessor {
         }
         return true;
     }
-    void have_read(u32 n) {
+    // Units can differ in the scope that declares a type: `struct Set;` in the global namespace for
+    // one unit, `oo::Set` for the next. A read is good only for a unit where each such name finds the same scope. The
+    // scan looks at the expanded text.
+    struct TypeKey {
+        u32 scope, tag;
+        bool operator==(const TypeKey&) const = default;
+    };
+    struct TypeDecl {
+        u32 sym;
+        TypeKey key;
+    };
+    struct TypeUse {
+        u32 sym, scope, read, site;
+        TypeKey key;
+    };
+    struct SeenType {
+        TypeKey key;
+        u32 site;
+    };
+    static constexpr u32 no_scope = ~0u;
+    usize types_from = 0;
+    Vec<u32> scope_parent{0}, type_braces;
+    UnorderedMap<u64, u32> scope_ids;
+    UnorderedMap<u32, Vec<TypeDecl>> types_in;
+    UnorderedMap<u32, Vec<TypeKey>> type_keys;
+    UnorderedMap<u32, Vec<TypeUse>> type_uses, unsure_uses;
+    UnorderedMap<u32, Vec<SeenType>> types_seen;
+    Vec<u64> type_used_at;
+    struct TypeStatement {
+        enum Kind : u8 { Other, Tag, Typedef, Using, Namespace, Linkage };
+        Kind kind = Other;
+        bool first = true, clean = true, tmpl = false, fixed = false;
+        u32 names = 0, name = 0, fn_name = 0, scope = 0, parens = 0, tag = 0;
+        i32 angle = 0;
+    };
+    TypeStatement stmt;
+    Tok type_prev = Tok::Eof;
+    u32 type_scope() const {
+        for (usize k = type_braces.size(); k-- > 0;)
+            if (type_braces[k] != no_scope) return type_braces[k];
+        return 0;
+    }
+    const SeenType* seen_type(u32 sym, u32 scope) const {
+        auto it = types_seen.find(sym);
+        if (it == types_seen.end()) return nullptr;
+        for (u32 s = scope;; s = scope_parent[s]) {
+            const SeenType* found = nullptr;
+            for (const SeenType& t : it->second)
+                if (t.key.scope == s && (!found || found->key.tag)) found = &t;
+            if (found || !s) return found;
+        }
+    }
+    bool in_scope(u32 scope, u32 outer) const {
+        while (scope && scope != outer) scope = scope_parent[scope];
+        return scope == outer;
+    }
+    void see_type(const TypeDecl& d, u32 site) {
+        Vec<SeenType>& v = types_seen[d.sym];
+        if (none_of(v, [&](const SeenType& t) { return t.key == d.key; })) v.push_back({d.key, site});
+    }
+    void declare_type(u32 sym, u32 tag, u32 read) {
+        TypeDecl d{sym, {type_scope(), tag}};
+        if (sym >= type_used_at.size()) type_used_at.resize(sym + 1 + sym / 2, 0);
+        if (!type_used_at[sym]) type_used_at[sym] = 1;
+        Vec<TypeKey>& keys = type_keys[sym];
+        if (!std::ranges::contains(keys, d.key)) {
+            keys.push_back(d.key);
+            if (auto uses = type_uses.find(sym); keys.size() == 2 && uses != type_uses.end())
+                for (const TypeUse& u : uses->second) unsure_uses[u.read].push_back(u);
+        }
+        if (read) types_in[read].push_back(d);
+        see_type(d, read);
+    }
+    void use_type(u32 sym, u32 read) {
+        if (!read || sym >= type_used_at.size() || !type_used_at[sym]) return;
+        u32 scope = type_scope();
+        u64 here = u64{read} << 32 | (scope + 2);
+        if (type_used_at[sym] == here) return;
+        const SeenType* t = seen_type(sym, scope);
+        if (!t) return;
+        type_used_at[sym] = here;
+        TypeUse u{sym, scope, read, t->site, t->key};
+        type_uses[sym].push_back(u);
+        if (type_keys.find(sym)->second.size() > 1) unsure_uses[read].push_back(u);
+    }
+    void declare_tag(u32 read, bool body) {
+        if (stmt.names == 1 && stmt.clean) declare_type(stmt.name, body && !read ? u32(unit_at + 1) << 1 : 0, read);
+        stmt.names = 2;
+    }
+    void type_token(const Token& t, u32 read) {
+        using S = TypeStatement;
+        Tok k = t.kind, prev = exchange(type_prev, k);
+        bool named = k == Tok::Ident;
+        bool top = type_braces.empty() || type_braces.back() != no_scope;
+        S& s = stmt;
+        if (named && prev != Tok::KwClass && prev != Tok::KwStruct && prev != Tok::KwEnum && prev != Tok::ColonColon
+            && prev != Tok::Dot && prev != Tok::Arrow && prev != Tok::KwNamespace && prev != Tok::KwUsing)
+            use_type(t.sym, read);
+        if (s.kind == S::Typedef || s.kind == S::Using)
+            s.tag = s.tag * 0x9E3779B1 + u32(k) + (named ? t.sym : k == Tok::IntLit ? u32(t.ival) : 0) * 62;
+        if (k == Tok::LBrace) {
+            u32 open = no_scope;
+            if (top && s.parens == 0) {
+                if (s.kind == S::Namespace) open = s.scope;
+                else if (s.kind == S::Linkage) open = type_scope();
+                else if (s.kind == S::Tag) declare_tag(read, true);
+            }
+            type_braces.push_back(open);
+            if (open != no_scope) s = {};
+            return;
+        }
+        if (k == Tok::RBrace) {
+            u32 b = type_braces.empty() ? 0 : take_back(type_braces);
+            top = type_braces.empty() || type_braces.back() != no_scope;
+            if (top && (b != no_scope || (s.kind != S::Typedef && s.kind != S::Tag))) s = {};
+            return;
+        }
+        if (!top) return;
+        if (k == Tok::LParen || k == Tok::LBrack) return void(++s.parens);
+        if (k == Tok::RParen || k == Tok::RBrack) return void(s.parens -= s.parens != 0);
+        if (s.parens) {
+            if (named && prev == Tok::Star && s.kind == S::Typedef && !s.fn_name) s.fn_name = t.sym;
+            return;
+        }
+        if (k == Tok::Semi) {
+            u32 name = s.fn_name ? s.fn_name : s.name;
+            if (s.kind == S::Tag) declare_tag(read, false);
+            else if ((s.kind == S::Typedef || s.kind == S::Using) && name) declare_type(name, s.tag | 1, read);
+            s = {};
+            return;
+        }
+        if (k == Tok::KwTemplate) return void(s.tmpl = true);
+        if (s.tmpl) {
+            s.angle += k == Tok::Lt ? 1 : k == Tok::Gt ? -1 : k == Tok::Shr ? -2 : 0;
+            if (s.angle <= 0 && (k == Tok::Gt || k == Tok::Shr)) s.tmpl = false, s.angle = 0;
+            return;
+        }
+        if (k == Tok::KwInline) return;
+        bool first = exchange(s.first, false);
+        if (first && k == Tok::KwTypedef) return void(s.kind = S::Typedef);
+        if (first && k == Tok::KwUsing) return void(s.kind = S::Using);
+        if (first && k == Tok::KwExtern) return void(s.kind = S::Linkage);
+        if (first && k == Tok::KwNamespace) {
+            s.kind = S::Namespace, s.scope = type_scope(), s.fixed = prev == Tok::KwInline;
+            return;
+        }
+        if (s.kind == S::Linkage && k == Tok::StrLit) return;
+        if (k == Tok::KwClass || k == Tok::KwStruct || k == Tok::KwEnum || (named && t.sym == S_union)) {
+            if (first || s.kind == S::Linkage) s.kind = S::Tag;
+            return;
+        }
+        if (s.kind == S::Linkage) s.kind = S::Other;
+        if (named && (t.sym == S___attribute__ || t.sym == S_final || t.sym == S_alignas || t.sym == S___ftl_packed)) return;
+        if (s.kind == S::Namespace) {
+            if (!named || s.fixed) return;
+            auto [id, fresh] = scope_ids.try_emplace(u64{s.scope} << 32 | t.sym, u32(scope_parent.size()));
+            if (fresh) scope_parent.push_back(s.scope);
+            s.scope = id->second;
+        } else if (s.kind == S::Tag) {
+            if (named) ++s.names, s.name = t.sym;
+            else if (k == Tok::Colon) declare_tag(read, true);
+            else s.clean = false;
+        } else if (s.kind == S::Using) {
+            if (named && !s.fixed) s.name = t.sym;
+            else if (k == Tok::Assign) s.fixed = true;
+            else if (k == Tok::KwNamespace) s.kind = S::Other;
+        } else if (s.kind == S::Typedef && named) {
+            s.name = t.sym;
+        }
+    }
+    void note_types() {
+        note_counter();
+        u32 n = open_reads.empty() ? 0 : open_reads.back().n;
+        for (types_from = min(types_from, dst->size()); types_from < dst->size(); ++types_from) type_token((*dst)[types_from], n);
+    }
+    bool types_hold(u32 n) {
+        if (unsure_uses.empty()) return true;
         Vec<u32> work{n};
+        UnorderedSet<u32> inside;
+        while (!work.empty()) {
+            u32 m = take_back(work);
+            if ((m != n && has_read(m, read_guard_sym[m])) || !inside.insert(m).second) continue;
+            if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
+        }
+        for (u32 m : inside)
+            if (auto it = unsure_uses.find(m); it != unsure_uses.end())
+                for (const TypeUse& u : it->second) {
+                    const SeenType* t = seen_type(u.sym, u.scope);
+                    if (!t && !inside.contains(u.site)) {
+                        auto own = [&](u32 r) {
+                            auto d = types_in.find(r);
+                            return d != types_in.end() && any_of(d->second, [&](const TypeDecl& e) {
+                                return e.sym == u.sym && !(e.key == u.key) && in_scope(u.scope, e.key.scope);
+                            });
+                        };
+                        if (any_of(inside, own)) return false;
+                    }
+                    if (!t || t->key == u.key) continue;
+                    bool deeper = false;
+                    for (u32 s = u.scope; !deeper && s != u.key.scope; s = scope_parent[s]) deeper = s == t->key.scope;
+                    if (deeper || !inside.contains(u.site)) return false;
+                }
+        return true;
+    }
+    void end_unit_types() {
+        types_from = dst->size(), type_prev = Tok::Eof;
+        type_braces.clear(), types_seen.clear(), stmt = {};
+    }
+    void have_read(u32 n, bool shared = false) {
+        SrcLoc after = dst->empty() ? SrcLoc{} : dst->back().loc();
+        Vec<u32> work{n};
+        auto add_inside = [&](u32 m) {
+            if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
+        };
         while (!work.empty()) {
             u32 m = take_back(work);
             if (auto u = unit_read_of.find(read_file[m]); m != n && u != unit_read_of.end() && u->second != m) continue;
+            if (m != n && own_ctx.contains(m)) {
+                add_inside(m);
+                continue;
+            }
             if (!unit_reads_all.insert(m).second) continue;
-            if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
+            if (shared) {
+                read_at.push_back({m, after});
+                if (auto it = counter_names.find(m); it != counter_names.end())
+                    for (u32 sym : it->second) counter_here[sym] = m;
+            }
+            if (auto it = types_in.find(m); it != types_in.end())
+                for (const TypeDecl& d : it->second) see_type(d, m);
+            add_inside(m);
         }
     }
     void share_read(u32 n) {
+        if (!read_kept[n])
+            for (OpenRead& r : open_reads) r.kept = false;
+        if (auto s = statics_in.find(n); s != statics_in.end() && !open_reads.empty()) add_statics(open_reads.back().statics, s->second);
         if (!open_reads.empty()) reads_inside[open_reads.back().n].push_back(n);
-        have_read(n);
+        have_read(n, true);
         if (auto d = read_deps.find(n); d != read_deps.end())
-            for (const Dep& e : d->second) note_dep(e.sym, e.value, e.via ? e.via : n);
+            for (const Dep& e : d->second) note_dep(e.sym, e.value, e.via ? e.via : n, true);
         bool top = cond_now() == 0;
         if (!open_reads.empty() && top) read_nested[open_reads.back().n].push_back(n);
         share_seen.resize(read_file.size());
@@ -4333,6 +5025,7 @@ struct Preprocessor {
     }
     bool shared_include(u32 file, u32 twin) {
         u32 id = program_files->id[file];
+        note_types();
         no_new_read = false;
         for (const Frame& f : frames)
             if (program_files->id[f.file] == id) {
@@ -4352,7 +5045,8 @@ struct Preprocessor {
         if (!skip && (g || po || bg))
             if (auto it = file_reads.find(id); it != file_reads.end())
                 for (const FileRead& r : it->second)
-                    if (r.ctx == include_ctx && deps_hold(r.deps, r.n) && nested_hold(r.n) && plain_hold(r.n)) {
+                    if (r.ctx == include_ctx && deps_hold(r.n) && nested_hold(r.n) && counter_hold(r.n)
+                        && plain_hold(r.n) && types_hold(r.n)) {
                         same = r.n;
                         break;
                     }
@@ -4361,6 +5055,10 @@ struct Preprocessor {
         if (auto u = unit_read_of.find(id); !n && u != unit_read_of.end() && !reread) n = u->second;
         u32 guard = g ? g : po ? ~0u : bg ? bg : ~0u;
         u8 had = once[id];
+        if (hit)
+            if (auto s = statics_in.find(n); s != statics_in.end())
+                for (usize k = s->second.size(); k-- > 0;)
+                    if (u32 f = s->second[k]; !unit_read_of.contains(program_files->id[f])) pending.push_back({frames.size(), f});
         if (n) {
             reuse(n, guard);
             share_read(n);
@@ -4386,19 +5084,18 @@ struct Preprocessor {
         bool po = has_pragma_once(file);
         usize c = cond_now();
         if (no_new_read || !(g || po || (c == 0 && bg))) return;
+        note_types();
         note_plain();
+        scan_statics();
         auto n = u32(read_file.size());
         read_file.push_back(program_files->id[file]),
             read_parent.push_back(open_reads.empty() ? 0 : open_reads.back().n),
-            read_guard_sym.push_back(g ? g : po || !bg ? ~0u : bg);
+            read_guard_sym.push_back(g ? g : po || !bg ? ~0u : bg), read_kept.push_back(1);
         u32 id = program_files->id[file];
         unit_reads.insert(n);
         if (!open_reads.empty()) read_log.push_back({read_guard_sym[n], n, 3, {}});
         if (!open_reads.empty() && c == 0) read_nested[open_reads.back().n].push_back(n);
-        open_reads.push_back({{}, {}, {}, {}, {}, n, u32(read_log.size()), frames.size() + 1, c, include_ctx, true, next_counter});
-        if (file_state_of(file) == 2
-            && none_of(open_reads, [&](const OpenRead& r) { return file_state[read_file[r.n]] == 3; }))
-            for (OpenRead& r : open_reads) r.kept = false;
+        open_reads.push_back({{}, {}, {}, {}, {}, frames.size() + 1, c, include_ctx, next_counter, n, u32(read_log.size()), static_prototype_count, true});
         u32 guard = g ? g : po ? 0 : bg;
         if (guard)
             for (OpenRead& r : open_reads) r.defined.insert(guard);
@@ -4408,29 +5105,61 @@ struct Preprocessor {
         have_read(n);
     }
     void close_read() {
+        note_types();
         note_plain();
+        scan_statics();
         OpenRead r = std::move(open_reads.back());
         open_reads.pop_back();
         reads[r.n] = {r.log_from, u32(read_log.size())};
-        read_deps[r.n] = r.deps;
-        Vec<u32> inside;
+        r.kept &= none_of(static_prototypes, [&](const Pair<u32, u32>& p) { return p.second > r.prototypes; });
+        // A shared static function would use the static objects of the first unit.
+        r.own |= r.fns && !r.statics.empty();
+        if (r.own || !r.statics.empty()) {
+            ReadGuard& rg = read_guard_of(program_files->id_file[read_file[r.n]]);
+            r.kept &= rg.plain || has_pragma_once(program_files->id_file[read_file[r.n]]);
+            // The unit that shares this read gets the static objects after it, so their text must mean the same there.
+            for (u32 f : r.statics) {
+                auto c = unit_read_of.find(program_files->id[f]);
+                auto x = c == unit_read_of.end() ? own_ctx.end() : own_ctx.find(c->second);
+                r.kept = r.kept && x != own_ctx.end() && x->second == r.ctx && deps_hold(c->second) && nested_hold(c->second)
+                    && plain_hold(c->second);
+            }
+        }
+        if (!r.kept)
+            for (OpenRead& o : open_reads) o.kept = false;
+        if (r.own) add_statics(r.statics, {program_files->id_file[read_file[r.n]]}), own_ctx[r.n] = r.ctx;
+        if (!r.statics.empty()) {
+            if (!open_reads.empty()) add_statics(open_reads.back().statics, r.statics);
+            statics_in[r.n] = std::move(r.statics);
+        }
+        read_kept[r.n] = r.kept;
+        read_deps[r.n] = std::move(r.deps);
+        Vec<u32> inside, named;
+        if (counter_names.contains(r.n)) named.push_back(r.n);
         if (auto it = reads_inside.find(r.n); it != reads_inside.end())
             for (u32 c : it->second) {
+                if (auto s = counter_inside.find(c); s != counter_inside.end()) add_statics(named, s->second);
                 if (used_from.contains(c)) inside.push_back(c);
                 if (auto s = used_inside.find(c); s != used_inside.end()) inside.insert(inside.end(), s->second.begin(), s->second.end());
             }
         sort(inside);
         inside.erase(std::unique(inside.begin(), inside.end()), inside.end());
         if (!inside.empty()) used_inside[r.n] = std::move(inside);
+        if (!named.empty()) counter_inside[r.n] = std::move(named);
         Vec<FileRead>& fr = file_reads[read_file[r.n]];
-        if (fr.size() < 32 && r.kept) fr.push_back({std::move(r.ctx), std::move(r.deps), r.n});
+        if (fr.size() < 32 && r.kept && !r.own) fr.push_back({std::move(r.ctx), r.n});
     }
     bool sharing() const { return share && (!unit_langs || (*unit_langs)[unit]); }
     void end_sharing() {
         file_reads.clear(), read_deps.clear(), read_nested.clear(), reads_inside.clear(), read_guards.clear();
+        counter_names.clear(), counter_inside.clear();
+        types_in.clear(), type_keys.clear(), type_uses.clear(), unsure_uses.clear(), type_used_at.clear();
+        statics_in.clear(), own_ctx.clear();
         used_from.clear(), used_at.clear(), used_inside.clear(), same_value.clear(), plain_in.clear();
     }
     void note_unit_reads() {
+        note_counter();
+        counter_made.clear(), counter_here.clear(), bases_here.clear();
         UnorderedSet<u32> files(unit_files.begin(), unit_files.end());
         for (u32 m : unit_reads_all) files.insert(read_file[m]);
         Vec<u32>& s = program_files->unit_read_sets.emplace_back();
@@ -4438,23 +5167,31 @@ struct Preprocessor {
             if (files.contains(read_file[r])) s.push_back(r);
         Vec<u32>& x = program_files->unit_exact_reads.emplace_back(unit_reads_all.begin(), unit_reads_all.end());
         sort(x);
+        program_files->unit_read_at.push_back(std::move(read_at));
+        read_at.clear(), end_unit_types();
         unit_reads_all.clear(), unit_files.clear(), unit_read_of.clear(), shadows.clear(), shadowed.clear();
         open_reads.clear(), unit_reads.clear();
     }
     void start_units(const Vec<u8>* langs) {
         unit_langs = langs;
         lib_cxx = lex_options.cxx;
-        switch_language((*langs)[0]);
+        switch_language((*langs)[0], 0);
     }
-    void switch_language(bool cxx) {
-        if (cxx == lex_options.cxx) return;
+    void switch_language(bool cxx, usize to_unit = SIZE_MAX) {
+        CStd was{c_stdc_version, gnu89_inline};
+        CStd to = unit_c_std && !cxx && to_unit < unit_c_std->size() ? (*unit_c_std)[to_unit] : was;
+        if (cxx == lex_options.cxx && to == was) return;
+        restore(target_saved);
+        target_includes.clear(), cur_target = ~0u;
         auto predefined = [&](bool c) {
             lex_options.cxx = c;
             Vec<Token> none;
             Preprocessor p(TokenSpan(nullptr, 0), none, lx);
             return std::move(p.macros.all());
         };
-        UnorderedMap<u32, Macro> before = predefined(!cxx), now = predefined(cxx);
+        UnorderedMap<u32, Macro> before = predefined(lex_options.cxx);
+        use_c_std(to);
+        UnorderedMap<u32, Macro> now = predefined(cxx);
         lex_options.cxx = cxx;
         for (auto& [sym, m] : before)
             if (!now.contains(sym)) macros.erase(sym);

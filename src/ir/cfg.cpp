@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "ir/cfg.h"
+#include "support/coldstore.h"
+#include "support/parallel.h"
 
 namespace Ftl::IR {
 
@@ -17,6 +19,20 @@ void remove_pred(Block* b, Block* pred) {
     usize k = usize(it - b->preds.begin());
     b->preds.erase(it);
     for (Inst* i : b->phis()) erase_operand(i, k);
+}
+
+// Removes the edges from the predecessors that 'gone' accepts, in one walk of the lists.
+template <class Gone>
+static void remove_preds(Block* b, Gone gone) {
+    Vec<u8> drop(b->preds.size(), 0);
+    for (usize k = 0; k < drop.size(); ++k) drop[k] = gone(b->preds[k]);
+    for (Inst* i : b->phis()) {
+        usize w = 0;
+        for (usize k = 0; k < i->ops.size(); ++k)
+            if (k >= drop.size() || !drop[k]) i->ops[w++] = i->ops[k];
+        truncate_operands(i, w);
+    }
+    b->preds.erase_if(gone);
 }
 
 bool remove_unreachable(Function& f) {
@@ -52,13 +68,21 @@ bool remove_unreachable(Function& f) {
     if (known)
         fatal("ir verify: {}: unreachable blocks at a current reach epoch (a CFG edit did not bump it)",
               f.name);
+    // A dispatcher that lost most of its cases has a join with a very long list.
+    constexpr usize many = 64;
+    Vec<Block*> joins;
     usize w = 0;
     for (Block* b : f.blocks)
         if (seen[b->id] == g)
             f.blocks[w++] = b;
         else
             for (Block* s : b->succs)
-                if (seen[s->id] == g) remove_pred(s, b);
+                if (seen[s->id] != g) continue;
+                else if (s->preds.size() < many) remove_pred(s, b);
+                else if (joins.empty() || joins.back() != s) joins.push_back(s);
+    std::sort(joins.begin(), joins.end());
+    joins.erase(std::unique(joins.begin(), joins.end()), joins.end());
+    for (Block* s : joins) remove_preds(s, [&](const Block* p) { return seen[p->id] != g; });
     f.blocks.resize(w);
     f.cfg_changed();
     f.reach_epoch = f.cfg_epoch;
@@ -118,7 +142,7 @@ Inst* clone_inst(Function& f, const Inst* i) {
     Inst* c = f.new_inst(i->op, i->ty);
     usize head = usize(reinterpret_cast<const char*>(&i->id) - reinterpret_cast<const char*>(i));
     std::memcpy(static_cast<void*>(c), static_cast<const void*>(i), head);
-    c->dead = false;
+    c->dead = c->late = false;
     c->imm = i->imm;
     return c;
 }
@@ -184,7 +208,7 @@ void UseLists::build(const Function& f) {
     list.resize(st[n]);
     Inst** to = list.data();
     for (usize bi = f.blocks.size(); bi-- > 0;) {
-        const Vec<Inst*>& insts = f.blocks[bi]->insts;
+        const auto& insts = f.blocks[bi]->insts;
         for (usize ii = insts.size(); ii-- > 0;) {
             Inst* i = insts[ii];
             for (usize k = i->ops.size(); k-- > 0;) to[--st[i->ops[k]->id]] = i;
@@ -392,28 +416,342 @@ void number_dominators(Function& f) {
             fatal("internal: {}: stale dominator numbers", f.name);
 }
 
-thread_local BodyFreeLists body_free_lists;
-
-void release_body(Function& f) {
-    BodyFreeLists& fl = body_free_lists;
-    for (Block* b : f.blocks) {
-        for (Inst* i : b->insts) {
-            i->ops.release();
-#ifdef FTLC_ASAN_ARENA
-            std::free(i);
-#else
-            *reinterpret_cast<Inst**>(i) = fl.insts;
-            fl.insts = i;
-#endif
-        }
-        b->~Block();
-#ifdef FTLC_ASAN_ARENA
-        std::free(b);
-#else
-        *reinterpret_cast<Block**>(b) = fl.blocks;
-        fl.blocks = b;
-#endif
+namespace {
+constexpr u32 page_classes = 3;
+constexpr u32 page_slots[page_classes] = {16, 32, 64};
+struct PageList {
+    BodyPage* first = nullptr;
+    u32 n = 0;
+};
+// The inliner works in sections.
+std::atomic<u32> page_round{0}, page_tag{0};
+struct ThreadPages {
+    PageList spare[page_classes];
+    Arena bodies{Arena::Pages};
+    u32 round = 0;
+};
+ThreadPages& thread_pages() {
+    thread_local ThreadPages t;
+    if (u32 now = page_round.load(std::memory_order_relaxed); t.round != now) [[unlikely]] {
+        for (PageList& l : t.spare) l = {};
+        t.bodies = Arena(Arena::Pages, page_tag), t.round = now;
     }
+    return t;
+}
+Mutex shared_pages_mu;
+Vec<BodyPage*> shared_pages[page_classes];
+
+BodyPage* take_page(u32 cls, Arena* into = nullptr) {
+    ThreadPages& own = thread_pages();
+    void* p = nullptr;
+#ifndef FTLC_ASAN_ARENA
+    PageList& l = own.spare[cls];
+    if (!l.first && !into) {
+        Guard lock(shared_pages_mu);
+        if (!shared_pages[cls].empty()) l.first = take_back(shared_pages[cls]);
+    }
+    if (l.first && !into) p = l.first, l.first = l.first->next, l.n -= l.n != 0;
+#endif
+    u32 n = page_slots[cls];
+    if (!p) p = (into ? *into : own.bodies).alloc(usize{n} * BodyPage::slot_size, alignof(BodyPage));
+    auto* g = new (p) BodyPage;
+    g->slots = n;
+    g->temp = (into ? *into : own.bodies).tag() != 0;
+    g->free = (n == 64 ? ~u64{0} : (u64{1} << n) - 1) & ~u64{1};
+    return g;
+}
+static bool clear_pages = false;
+void give_page(BodyPage* p) {
+#ifdef FTLC_ASAN_ARENA
+    std::free(p);
+#else
+    // A hole between finished bodies stays one. A cleared page packs to nothing.
+    if (page_tag && !p->temp) return void(std::memset(static_cast<void*>(p), 0, usize{p->slots} * BodyPage::slot_size));
+    PageList& l = thread_pages().spare[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
+    // The code generator needs few new pages, and each body that it is done with is dead.
+    if (clear_pages && l.n >= 64) return void(std::memset(static_cast<void*>(p), 0, usize{p->slots} * BodyPage::slot_size));
+    // Another thread can need the pages that this frees: a full list moves to the shared pool.
+    constexpr u32 keep = 256;
+    Vec<BodyPage*>& shared = shared_pages[p->slots == 16 ? 0 : p->slots == 32 ? 1 : 2];
+    p->next = l.first, l.first = p;
+    if (++l.n < keep) return;
+    Guard lock(shared_pages_mu);
+    shared.push_back(l.first);
+    l = {};
+#endif
+}
+// Ends the life of each item of the page that 'dead' accepts.
+template <class Dead>
+void free_slots(BodyPage* p, Dead dead) {
+    u64 all = p->slots == 64 ? ~u64{0} : (u64{1} << p->slots) - 1;
+    for (u64 used = all & ~p->free & ~u64{1}; used;) {
+        u32 k = u32(std::countr_zero(used));
+        bool block = p->blocks >> k & 1;
+        u64 bits = u64(block ? 7 : 1) << k;
+        used &= ~bits;
+        if (block) {
+            auto* b = static_cast<Block*>(p->at(k));
+            if (!dead(b)) continue;
+            b->~Block();
+            p->blocks &= ~bits;
+        } else {
+            auto* i = static_cast<Inst*>(p->at(k));
+            if (!dead(i)) continue;
+            i->ops.release();
+        }
+        p->free |= bits;
+    }
+}
+}
+
+Arena& function_arena() {
+    thread_local Arena a(Arena::Bodies);
+    return a;
+}
+BodyPage* BodyPages::add_page() {
+    BodyPage* p = take_page(count < 2 ? 0 : count < 3 ? 1 : 2);
+    (last ? last->next : first) = p;
+    last = p, ++count;
+    return p;
+}
+BodyPage* BodyPages::inst_page() {
+    BodyPage* p = inst_at ? inst_at->next : first;
+    while (p && !p->free) p = p->next;
+    return inst_at = p ? p : add_page();
+}
+BodyPage* BodyPages::block_page() {
+    BodyPage* p = block_at ? block_at->next : first;
+    while (p && !block_room(p)) p = p->next;
+    return block_at = p ? p : add_page();
+}
+
+#if !defined(FTL_CHECKED) && !defined(FTLC_ASAN_ARENA)
+namespace {
+// The copy of a moved item holds the address of the new one.
+struct BodyMove {
+    Function& f;
+    Arena* into;
+    u32 want = 0;
+    Vec<Inst*> insts;
+    Vec<Block*> blocks;
+    void* room(u32 slots) {
+        BodyPages& to = f.pages;
+        if (!to.last || !(slots == 1 ? to.last->free : BodyPages::block_room(to.last))) {
+            BodyPage* p = take_page(want >= 32 ? 2 : want >= 16 ? 1 : 0, into);
+            (to.last ? to.last->next : to.first) = p;
+            to.last = p, ++to.count;
+        }
+        want -= slots;
+        return slots == 1 ? to.last->take_inst() : to.last->take_block();
+    }
+    Inst* at(Inst* o) {
+        if (!o) return o;
+        if (o->mark) return reinterpret_cast<Inst*>(o->block);
+        Inst* n = new (room(1)) Inst(std::move(*o));
+        o->mark = true, o->block = reinterpret_cast<Block*>(n);
+        insts.push_back(n);
+        return n;
+    }
+    Block* at(Block* o) {
+        if (!o) return o;
+        if (o->mark) return reinterpret_cast<Block*>(o->fn);
+        auto* n = static_cast<Block*>(room(BodyPage::block_slots));
+        std::memcpy(static_cast<void*>(n), o, sizeof(Block));
+        n->succs.moved_from(o->succs), n->preds.moved_from(o->preds), n->dom_children.moved_from(o->dom_children);
+        o->mark = true, o->fn = reinterpret_cast<Function*>(n);
+        blocks.push_back(n);
+        return n;
+    }
+    template <class L>
+    void each(L& l) {
+        for (auto& x : l) x = at(x);
+    }
+};
+}
+#endif
+
+// Moves the instruction lists that are in the heap next to the pages of the body. In the heap each would be alone in its
+// page, and a pass over the bodies would restore all those pages. With all, the lists of an earlier place move too.
+void move_lists(Function& f, Arena& to, bool all) {
+#if !defined(FTL_CHECKED) && !defined(FTLC_ASAN_ARENA)
+    // An arena takes a very large piece from the heap, and nothing would free it.
+    constexpr usize most = 1 << 16;
+    auto moves = [&](const Block* b) { return b->insts.size() <= most && (all || !b->insts.lent()); };
+    usize sum = 0;
+    for (const Block* b : f.blocks) sum += moves(b) ? b->insts.size() : 0;
+    if (!sum) return;
+    auto* at = sum <= most ? static_cast<Inst**>(to.alloc(sum * sizeof(Inst*), 64)) : nullptr;
+    for (Block* b : f.blocks) {
+        if (!moves(b)) continue;
+        const usize n = b->insts.size();
+        b->insts.move_to(at ? at : to.alloc(n * sizeof(Inst*), sizeof(Inst*)));
+        if (at) at += n;
+    }
+#else
+    static_cast<void>(f), static_cast<void>(to), static_cast<void>(all);
+#endif
+}
+
+void move_body(Function& f, Arena* into, bool recycle) {
+#if defined(FTL_CHECKED) || defined(FTLC_ASAN_ARENA)
+    static_cast<void>(f), static_cast<void>(into), static_cast<void>(recycle);
+#else
+    BodyPages old = std::exchange(f.pages, BodyPages{});
+    BodyMove mv{f, into, 0, {}, {}};
+    for (const BodyPage* p = old.first; p; p = p->next) mv.want += p->slots - u32(std::popcount(p->free)) - 1;
+    usize i = 0;
+    auto patch_insts = [&] {
+        for (; i < mv.insts.size(); ++i) {
+            Inst* x = mv.insts[i];
+            x->block = mv.at(x->block);
+            mv.each(x->ops);
+        }
+    };
+    // The code of a block follows it.
+    for (Block*& b : f.blocks) {
+        b = mv.at(b);
+        mv.each(b->insts);
+    }
+    mv.each(f.cross_users);
+    for (DebugVar& v : f.debug_vars) v.slot = mv.at(const_cast<Inst*>(v.slot));
+    for (auto& [b, x] : f.global_uses.loads) b = mv.at(b), x = mv.at(x);
+    patch_insts();
+    for (usize k = 0; k < mv.blocks.size(); ++k) {
+        Block* b = mv.blocks[k];
+        // The memory of a list of a block that is not in the function goes away with the old pages.
+        if (k >= f.blocks.size()) b->insts = InstList(b->insts), mv.each(b->insts);
+        mv.each(b->succs.moving()), mv.each(b->preds.moving()), mv.each(b->dom_children);
+        b->idom = mv.at(b->idom);
+        patch_insts();
+    }
+    if (Cold::active()) move_lists(f, into ? *into : thread_pages().bodies, true);
+    for (BodyPage *p = old.first, *next; p; p = next) {
+        next = p->next;
+        free_slots(p, [](auto* x) { return !x->mark; });
+        if (recycle) give_page(p);
+        // The chunk goes away when all bodies have moved. Until then a cleared page packs to nothing.
+        else if (Cold::active()) std::memset(static_cast<void*>(p), 0, usize{p->slots} * BodyPage::slot_size);
+    }
+#endif
+}
+
+
+void finish_body(Function& f) {
+    thread_local Arena finished(Arena::Pages);
+    move_body(f, &finished, true);
+}
+
+// Moves all bodies from their first memory to that of their sections.
+void move_to_sections(Module& m, const Vec<Function*>& funcs, const Vec<u32>& section, u32 sections,
+                      const std::function<void(Function&, usize)>& before) {
+#if defined(FTL_CHECKED) || defined(FTLC_ASAN_ARENA)
+    static_cast<void>(section), static_cast<void>(sections);
+    for_each_function(m, funcs, before);
+#else
+    static_cast<void>(m);
+    u64 work = 0;
+    for (const Function* f : funcs) work += u64{f->pages.count} * 64;
+    Vec<u32> order = Cold::address_order(funcs.size(), [&](usize k) { return funcs[k]->pages.first; });
+    static std::atomic<u32> moves{0};
+    ++moves;
+    parallel_for(order, work * work_ns, [&](u32 k) {
+        thread_local Vec<Arena> to;
+        thread_local u32 move = 0;
+        if (u32 now = moves; std::exchange(move, now) != now) to.clear();
+        while (to.size() < sections) to.push_back(Arena(Arena::Pages, u32(to.size() + 1)));
+        before(*funcs[k], k);
+        move_body(*funcs[k], &to[section[k]], false);
+    });
+    for (Vec<BodyPage*>& l : shared_pages) l.clear();
+    ++page_round;
+    release_page_chunks(0);
+#endif
+}
+static void forget_pages(u32 tag) {
+    for (Vec<BodyPage*>& l : shared_pages) l.clear();
+    page_tag = tag, ++page_round;
+}
+void start_section(u32 section) {
+#if !defined(FTL_CHECKED) && !defined(FTLC_ASAN_ARENA)
+    forget_pages(section + 1);
+#else
+    static_cast<void>(section);
+#endif
+}
+void end_section() {
+    if (u32 tag = page_tag) forget_pages(0), release_page_chunks(tag);
+}
+
+void gather_lists(Function& f) {
+    if (Cold::active()) move_lists(f, thread_pages().bodies, false);
+}
+
+void sweep_body(Function& f) {
+    Scratch<Vec<Inst*>> insts;
+    Scratch<Vec<Block*>> blocks;
+    insts.clear(), blocks.clear();
+    usize marked = 0;
+    auto see = [&](Inst* i) {
+        if (i && !i->mark) i->mark = true, ++marked, insts.push_back(i);
+    };
+    auto see_block = [&](Block* b) {
+        if (b && !b->mark) b->mark = true, ++marked, blocks.push_back(b);
+    };
+    for (Block* b : f.blocks) see_block(b);
+    for (Inst* i : f.cross_users) see(i);
+    for (const DebugVar& v : f.debug_vars) see(const_cast<Inst*>(v.slot));
+    for (auto [b, i] : f.global_uses.loads) see_block(b), see(i);
+    while (!insts.empty() || !blocks.empty()) {
+        while (!insts.empty()) {
+            Inst* i = take_back(insts);
+            see_block(i->block);
+            for (Inst* o : i->ops) see(o);
+        }
+        if (blocks.empty()) break;
+        Block* b = take_back(blocks);
+        for (Inst* i : b->insts) see(i);
+        for (Block* x : b->succs) see_block(x);
+        for (Block* x : b->preds) see_block(x);
+        for (Block* x : b->dom_children) see_block(x);
+        see_block(b->idom);
+    }
+    for (Block* b : f.blocks)
+        if (b->insts.capacity() > b->insts.size() + b->insts.size() / 4 + 2)
+            b->edit_insts([](InstList& v) { v.shrink_to_fit(); });
+    usize kept = 0;
+    BodyPages old = std::exchange(f.pages, BodyPages{});
+    for (BodyPage *p = old.first, *next; p; p = next) {
+        next = p->next, p->next = nullptr;
+        free_slots(p, [&](auto* x) {
+            bool live = x->mark;
+            x->mark = false;
+            kept += live;
+            return !live;
+        });
+        if (std::popcount(p->free) + 1 == int(p->slots)) {
+            give_page(p);
+            continue;
+        }
+        (f.pages.last ? f.pages.last->next : f.pages.first) = p;
+        f.pages.last = p, ++f.pages.count;
+    }
+    if (kept != marked) fatal("internal: {} uses an instruction of another function", f.name);
+}
+
+void clear_released_bodies(bool on) { clear_pages = on; }
+// The memory of a body that nothing reads again stays as it is. In the cold store it is packed, and its end would restore it.
+void drop_body(Function& f) {
+    if (!Cold::active()) return release_body(f);
+    f.pages = {};
+    Vec<Block*>().swap(f.blocks);
+}
+void release_body(Function& f) {
+    for (BodyPage *p = f.pages.first, *next; p; p = next) {
+        next = p->next;
+        free_slots(p, [](auto*) { return true; });
+        give_page(p);
+    }
+    f.pages = {};
     Vec<Block*>().swap(f.blocks);
 }
 

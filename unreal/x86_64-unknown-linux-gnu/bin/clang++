@@ -1,0 +1,72 @@
+#!/usr/bin/env node
+// Presents ftlc to UnrealBuildTool as the clang++ of a LINUX_MULTIARCH_ROOT toolchain.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { buildLib, kernelHeaders } = require('../../build_lib.js');
+
+const ftlc = process.env.FTLC || 'ftlc';
+const here = path.dirname(fs.realpathSync(__filename));
+const compat = path.join(here, '..', '..', 'include');
+
+// Splits a response file the way clang does: quotes group, a backslash escapes.
+function split(text) {
+	const out = [];
+	let cur = '', has = false, quote = '';
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (c === '\\' && quote !== "'" && i + 1 < text.length) { cur += text[++i]; has = true; }
+		else if (quote) { if (c === quote) quote = ''; else cur += c; }
+		else if (c === '"' || c === "'") { quote = c; has = true; }
+		else if (/\s/.test(c)) { if (has) out.push(cur); cur = ''; has = false; }
+		else { cur += c; has = true; }
+	}
+	if (has) out.push(cur);
+	return out;
+}
+
+function expand(args, out = []) {
+	for (const a of args) {
+		const file = a.startsWith('-Wl,@') ? a.slice(5) : a.startsWith('@') ? a.slice(1) : null;
+		if (file) expand(split(fs.readFileSync(file, 'utf8')), out);
+		else out.push(a);
+	}
+	return out;
+}
+
+const args = expand(process.argv.slice(2));
+if (args.includes('--version') || args.includes('-v') && args.length === 1) {
+	console.log('clang version 20.1.8 (ftlc shim)');
+	process.exit(0);
+}
+
+const compile = args.includes('-c') || args.includes('-E') || args.includes('-fsyntax-only');
+let out = [];
+const libs = [];
+for (let i = 0; i < args.length; i++) {
+	const a = args[i];
+	if (a === '-o' || a === '-MF' || a === '-MT' || a === '-MQ' || a === '-D' || a === '-U' || a === '-I' || a === '-include' || a === '-isystem' || a === '-iquote' || a === '-x') out.push(a, args[++i]);
+	else if (a === '-Xclang' || a === '-target' || a === '-mllvm' || a === '-B' || a === '-L') i++;
+	else if (/^-(D|U|I|isystem|include|x|MD|MMD|MF|MP|c$|E$|o|O|std=|mavx|mssse|msse|mbmi|mfma|mf16c|fsyntax-only|fexceptions|fno-exceptions|fsigned-char|fwrapv|fno-strict-aliasing|g$)/.test(a)) out.push(a);
+	else if (compile ? !a.startsWith('-') : /\.(o|c|cc|cpp)$/.test(a) && !a.startsWith('-')) out.push(a);
+	// ftlc has its own C and C++ runtime, so the toolchain's are not libraries to build.
+	else if (/\.a$/.test(a) && !/\/libc\+\+(abi)?\.a$/.test(a) && !libs.includes(a)) libs.push(a);
+}
+
+async function main() {
+	if (compile) out.push('-idirafter', kernelHeaders(), '-include', path.join(compat, 'ftlc_unreal_last.h'));
+	else out = out.filter(a => !/\.ispc[^/]*\.o$/.test(a));
+	if (compile) out.unshift('-w', '-ferror-limit=0', '-include', path.join(compat, 'ftlc_unreal.h'));
+	for (const lib of compile ? [] : libs) {
+		const objects = await buildLib(ftlc, lib, process.cwd());
+		if (objects) out.push(...objects);
+		else console.error(`ftlc shim: ${lib} is prebuilt and has no recipe in libs.json: not linked`);
+	}
+	if (process.env.FTLC_SHIM_TRACE) console.error(ftlc + ' ' + out.map(a => JSON.stringify(a)).join(' '));
+	const r = spawnSync(ftlc, out, { stdio: 'inherit' });
+	if (r.error) throw r.error;
+	if (r.signal) throw new Error(`${ftlc} died with ${r.signal}`);
+	return r.status;
+}
+main().then(code => process.exit(code), e => { console.error('ftlc shim: ' + e.message); process.exit(1); });

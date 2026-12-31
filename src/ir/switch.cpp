@@ -710,7 +710,7 @@ void SwitchFormer::rewrite(Block* root, Inst* v, i64 min, u64 range, Block* dflt
         return u32(edges.size() - 1);
     };
     succ_of(dflt, dflt_from);
-    Vec<SwitchCase>& cases = f.switch_cases;
+    Vec<SwitchCase>& cases = f.switch_cases.own();
     auto begin = u32(cases.size());
     u64 wmask = v->ty == Ty::I64 ? ~0ULL : 0xffffffffULL;
     for (u64 k = 0; k < range; ++k) {

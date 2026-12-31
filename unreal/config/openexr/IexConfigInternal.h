@@ -1,0 +1,2 @@
+#pragma once
+#define HAVE_UCONTEXT_H 1

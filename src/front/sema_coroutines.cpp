@@ -116,12 +116,12 @@ bool Parser::coroutine_body(usize* resume) {
     }
     usize n_arg = 0;
     for (usize i = 0; i < fn_->params.size(); ++i)
-        if (Var* p = fn_->params[i]; !p->name && p != fn_->va) {
+        if (Var* p = fn_->params[i]; !p->name && p != fn_->va()) {
             p->name = interner().intern("__ftl_coP" + std::to_string(i));
             declare(p->name, EntryKind::Var, p, 0, loc);
         }
     for (Var* p : fn_->params) {
-        if (p->name == sym_ret_ || p->name == S_this || p->name == sym_closure_ || p == fn_->va) continue;
+        if (p->name == sym_ret_ || p->name == S_this || p->name == sym_closure_ || p == fn_->va()) continue;
         String a = "__ftl_coA" + std::to_string(n_arg++);
         declare(interner().intern(a), EntryKind::Type, p->ty->kind == TypeKind::Ref && p->ty->copy_in ? p->ty->base : p->ty,
                 0, loc);
@@ -136,7 +136,7 @@ bool Parser::coroutine_body(usize* resume) {
     Vec<u32> promise_args;
     Vec<u32> movable;
     for (Var* p : fn_->params) {
-        if (!p->name || p->name == sym_ret_ || p->name == S_this || p->name == sym_closure_ || p == fn_->va)
+        if (!p->name || p->name == sym_ret_ || p->name == S_this || p->name == sym_closure_ || p == fn_->va())
             continue;
         if (!first) src(",");
         first = false;

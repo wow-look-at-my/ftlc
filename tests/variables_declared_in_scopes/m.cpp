@@ -1,0 +1,1 @@
+int a(); int b(); int main() { a(); b(); a(); b(); }

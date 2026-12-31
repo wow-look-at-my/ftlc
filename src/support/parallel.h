@@ -56,6 +56,8 @@ void front_end_cache_group(bool on);
 
 void run_on_workers(usize extra, const Function<void()>& job);
 [[nodiscard]] bool in_parallel_job();
+// True while a thread of run_on_workers can write to the heap or to an arena. No other thread does that.
+[[nodiscard]] bool workers_busy();
 
 struct SrcLoc;
 extern thread_local jmp_buf* worker_fatal_jmp;

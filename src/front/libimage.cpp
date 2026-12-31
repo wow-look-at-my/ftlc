@@ -8,6 +8,7 @@
 #include <array>
 #include <cstring>
 
+#include "support/coldstore.h"
 #include "support/parallel.h"
 
 namespace Ftl {
@@ -2624,13 +2625,21 @@ usize reload_library_for_pasted_names(LibraryLoad& load, LexResult& lx) {
     flt.load_to_fixpoint();
     mark_in_place(f, true);
     if (f.nloaded == before) return f.user_start;
-    Vec<Token> out;
-    usize unit = lx.tokens.size() - f.user_start;
-    flt.decode(out, unit + runtime_source_size / 2 + 65536 + demand_room);
-    if (!out.empty() && out.back().kind == Tok::Eof) out.pop_back();
-    usize user_start = out.size();
-    out.insert(out.end(), lx.tokens.begin() + f.user_start, lx.tokens.end());
-    lx.tokens.swap(out);
+    Vec<Token> head;
+    Vec<Token>& all = lx.tokens;
+    usize unit = all.size() - f.user_start;
+    flt.decode(head, runtime_source_size / 2 + 65536 + demand_room);
+    if (!head.empty() && head.back().kind == Tok::Eof) head.pop_back();
+    usize user_start = head.size(), n = user_start + unit;
+    if (n + runtime_source_size / 2 + 65536 + demand_room > all.capacity()) {
+        // The buffer moves: the cold store must not keep the old one.
+        Cold::remove_range(all.data(), all.size() * sizeof(Token), true);
+        all.reserve(n + runtime_source_size / 2 + 65536 + demand_room);
+    }
+    if (n > all.size()) all.resize(n);
+    std::memmove(static_cast<void*>(all.data() + user_start), all.data() + f.user_start, unit * sizeof(Token));
+    std::memcpy(static_cast<void*>(all.data()), head.data(), user_start * sizeof(Token));
+    all.resize(n);
     return f.user_start = user_start;
 }
 

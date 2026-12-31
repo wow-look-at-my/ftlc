@@ -340,7 +340,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         f(skip_, order_, carry_fused_, loc_, pos_, block_from_, block_to_, live_idx_, live_val_,
           call_positions_, call_insts_, scratch_points_, alloc_scratch_,
           spill_off_, alloca_off_, seg_at_, slot_of_, block_segs_, pre_loads_, loop_slot_, home_loc_,
-          uses_.start, uses_.list, block_pos_, jump_fix_, jump_target_, flags_from_prev_, live_in_,
+          uses_.start, uses_.list, block_pos_, jump_fix_, jump_target_, flags_from_prev_,
           child_at_p_, child_at_s_, split_home_, inst_of_, split_stamp_, outer_of_, pre_split_, call_freq_, call_block_, call_saves_, save_stamp_, pos_fix_, placed_, code_of_, jt_of_,
           table_block_, framed_blocks_, restore_at_, frame_required_by_block_, occ_, spill_at_, def_slot_,
           call_moves_, pm_rr_, pm_rest_, saved_regs_, remat_);
@@ -830,7 +830,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (c->block != b || (!is_compare(c->op) && c->op != Op::Ovf) || uses_[c->id].size() != 1
                 || b->insts[e - 2] == c)
                 continue;
-            b->edit_insts([&](Vec<Inst*>& v) {
+            b->edit_insts([&](InstList& v) {
                 auto it = std::find(v.begin(), v.end(), c);
                 std::rotate(it, it + 1, v.end() - 1);
             });
@@ -2302,6 +2302,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     Vec<u8> reach_fwd_, reach_use_;
     bool reloadable_far(Block* lb, usize k, bool st) {
+        if (far_work_ > far_work_max) return false;
         Inst* l = lb->insts[k];
         Vec<Inst*>& reads = far_reads_;
         reads.clear();
@@ -2341,10 +2342,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
             for (Block* s : work[w]->succs)
                 if (!reach_fwd_[s->id] && reach_use_[s->id]) reach_fwd_[s->id] = 1, work.push_back(s);
         bool ok = reloadable_path(l, lb, k, work);
+        far_work_ += back.size();
         for (Block* b : back) reach_use_[b->id] = 0;
         for (Block* b : work) reach_fwd_[b->id] = 0;
         return ok;
     }
+    // Each load can walk the whole function. A very large function stops after this many steps.
+    static constexpr usize far_work_max = usize{1} << 23;
+    usize far_work_ = 0;
     Vec<Block*> reach_back_, reach_work_;
     Vec<Inst*> cand_tests_, cand_adds_;
     Vec<Pair<Block*, usize>> cand_stores_;
@@ -2359,6 +2364,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     if (u->block == b) last = max(last, pos_[u->id]);
                 while (to > from && pos_[b->insts[to - 1]->id] >= last) --to;
             }
+            far_work_ += to - min(from, to);
             for (usize j = from; j < to; ++j) {
                 Inst* x = b->insts[j];
                 if (x->op == Op::Store ? !store_misses(x, l) : writes_memory(x) && !calls_miss(x, l)) return false;
@@ -4876,7 +4882,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     static inline const Vec<Function*> no_table_;
     bool tail_call(const Inst* c) const {
         if (!opt_ || c->op != Op::Call || !c->callee || has_stack_args(c)) return false;
-        const Vec<Inst*>& in = c->block->insts;
+        const auto& in = c->block->insts;
         usize n = in.size();
         const Inst* hi = n >= 3 && in[n - 2]->op == Op::CallHi && in[n - 2]->ops[0] == c ? in[n - 2] : nullptr;
         usize vals = hi ? 2 : 1;
@@ -4884,7 +4890,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         const Inst* r = in[n - 1];
         if (r->op == Op::Br) {
             const Block* m = c->block->succs[0];
-            const Vec<Inst*>& mi = m->insts;
+            const auto& mi = m->insts;
             if (mi.size() == 1 && mi[0]->op == Op::Ret && mi[0]->ops.empty()) return !hi && tail_frame_ok(c);
             if (mi.size() != vals + 1 || mi[vals]->op != Op::Ret || mi[vals]->ops.size() != vals) return false;
             usize p = pred_index(m, c->block);
@@ -7447,7 +7453,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 return;
             }
             case Op::Call: {
-                const Vec<Function*>& table = i->callee ? i->callee->fnptr_table : no_table_;
+                const Vec<Function*>& table = i->callee ? i->callee->fnptr_table.all() : no_table_;
                 bool bound = !table.empty() && !i->callee->fnptr_unchecked;
                 Reg id = NoReg;
                 for (int gi = 0, fi = 0, k = 0; !table.empty() && k <= i->callee->dispatch_arg; ++k)
@@ -8297,7 +8303,7 @@ void key_signature(KeyWords& h, const Function& f) {
     key_bytes(h, f.no_capture);
     key_u64(h, f.written_params);
     key_u64(h, key_flags(f) | u64(f.reachable) << 12);
-    key_bytes(h, f.restrict_params);
+    key_bytes(h, f.restrict_params.all());
     key_bytes(h, f.params);
     key_pieces(h, f);
     key_u64(h, u64(f.byval_plan));
@@ -8415,7 +8421,7 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
         key_u64(h, u64(t.begin) | u64(t.end) << 32), key_u64(h, u64(t.weights) | u64(t.in_range) << 32);
     h.add_u64(f.switch_cases.size());
     for (const SwitchCase& c : f.switch_cases) key_u64(h, c.lo), key_u64(h, c.hi), key_u64(h, c.succ);
-    key_bytes(h, f.switch_weights);
+    key_bytes(h, f.switch_weights.all());
     return Hasher().add(StringView(reinterpret_cast<const char*>(h.w.data()), h.w.size() * 8)).finish();
 }
 Hash128 code_key(const Function& f, const Module& m, const CodegenOptions& o, StringView salt, CodeRefs& refs,
@@ -8577,8 +8583,8 @@ static void key_callee_facts(KeyWords& h, const Function& c) {
                    | u64(c.undefined) << 4 | u64(c.tmpl_inst) << 5 | u64(c.naked_asm) << 6 | u64(c.fnptr_thunk) << 7
                    | u64(c.fnptr_unchecked) << 8 | u64(c.may_div) << 9 | u64(c.stack_vectors) << 10
                    | u64(c.calls_setjmp) << 11 | u64(c.dispatch_targets) << 16 | u64(c.sret_size) << 32);
-    key_bytes(h, c.restrict_params);
-    key_bytes(h, c.deref_params);
+    key_bytes(h, c.restrict_params.all());
+    key_bytes(h, c.deref_params.all());
     key_bytes(h, c.params);
     key_pieces(h, c);
     h.add_u64(c.fnptr_table.size());
@@ -8859,7 +8865,7 @@ void Executable::write(const char* path) {
     for (const Function* f : m.funcs)
         code += code_of(f).a.code.size() + 15, relocs += code_of(f).abs.size() + code_of(f).calls.size();
     img.a.code.reserve(code);
-    prefault(img.a.code.data() + img.a.code.size(), img.a.code.capacity() - img.a.code.size());
+    if (!Cold::active()) prefault(img.a.code.data() + img.a.code.size(), img.a.code.capacity() - img.a.code.size());
     img.link.relocs.reserve(relocs);
     emit_start(img, m, opts_.stack_protector != 0);
     img.link.debug = opts_.debug, img.link.input = opts_.input, img.link.cxx = opts_.cxx;
@@ -8880,6 +8886,7 @@ void Executable::write(const char* path) {
     append_host_thunks(img, m);
 #endif
     img.link.code = img.a.code.data(), img.link.code_size = img.a.code.size();
+    Cold::report("placed");
     write_executable(path, img.link, m);
 }
 

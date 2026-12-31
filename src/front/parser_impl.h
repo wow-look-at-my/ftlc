@@ -4,7 +4,9 @@
 #pragma once
 
 #include "arch/x64/att_asm.h"
+#include "front/body_pack.h"
 #include "front/hooks.h"
+#include "support/coldstore.h"
 #include "front/conversion_sequence.h"
 #include "front/parser.h"
 #include "front/intarith.h"
@@ -64,8 +66,8 @@ struct [[nodiscard]] Override {
 };
 
 struct TParamDef {
-    mutable Type* int_ty = nullptr;
     u32 sym;
+    u32 ttp_values = 0;
     bool is_type;
     bool is_pack = false;
     bool is_template = false;
@@ -73,11 +75,11 @@ struct TParamDef {
     mutable bool class_ty_known = false;
     mutable u8 type_names_earlier = 0;
     bool ttp_lone_pack = false;
-    mutable Type* class_ty = nullptr;
     u8 ttp_n = 0;
     u8 ttp_arity = 0;
     u8 dflt_simple = 0, type_simple = 0;
-    u32 ttp_values = 0;
+    mutable Type* int_ty = nullptr;
+    mutable Type* class_ty = nullptr;
     usize dflt_pos = 0;
     const Vec<u32>* dflt_names = nullptr;
     usize type_pos = 0;
@@ -85,20 +87,41 @@ struct TParamDef {
     usize ttp_pos = 0;
 };
 
+// The member functions of a user class template that a class instance does not declare until something names them.
+// Every instance of one class body shares them.
+struct LazyMemberSet {
+    using ParserOnly = void;
+    struct Decl {
+        u32 name, pos, end;
+        bool tmpl;
+        u8 access;
+    };
+    Vec<Decl> decls;
+    UnorderedMap<u32, Vec<u32>> by_name;
+    // One of them is not public.
+    bool guarded = false;
+};
+
 struct LazyMembers {
+    using ParserOnly = void;
+    u32 seen = 0;
+    bool has_tmpl = false;
     struct Decl {
         u32 name;
         bool tmpl;
         bool declared;
         usize pos, end;
     };
-    Vec<Decl> decls;
+    // The body passed the first 'seen' members of the set.
+    LazyMemberSet* set = nullptr;
+    Vec<u64> done;
+    RareVec<Decl> decls;
     struct Type* cls = nullptr;
     usize undeclared = 0;
-    bool has_tmpl = false;
 };
 
 struct PartialPattern {
+    using ParserOnly = void;
     const TemplateDef* primary = nullptr;
     u32 seq = 0;
     bool rt = false;
@@ -130,6 +153,7 @@ class LazyVec {
 };
 
 struct TemplateDecl {
+    using ParserOnly = void;
     u32 name;
     u32 ns = 0;
     u32 func_epoch = 0;
@@ -142,8 +166,11 @@ struct TemplateDecl {
     u32 fixed_params = 0;
     u32 loose_params = 0;
     u32 seq = 0;
+    mutable u32 seen_unit = 0;
+    u32 inst_unit = 0;
     u16 probe_arr = 0;
     u16 probe_bound = 0;
+    u16 sig_required = 0;
     i8 probe = -1;
     i8 lazy_marked = -1;
     i8 sig_const = -1;
@@ -153,23 +180,24 @@ struct TemplateDecl {
     bool runtime = false;
     bool has_explicit = false;
     bool always_explicit = false;
-    bool static_data = false;
-    bool is_ctor = false, is_static = false;
     bool xobj = false;
     bool lambda_sig = false;
     bool fwd_decl = false;
     bool own_member_defs = false;
     bool sig_exact = false;
     bool deleted = false;
+    bool unit_bound = false;
     bool is_alias = false;
     u8 alias_simple = 0;
     u8 alias_self = 0;
     u8 access = 0;
     bool is_var = false;
     bool class_fwd = false;
+    u8 unit_state = 0;
     bool ttp_exact = false;
     bool ttp_pack = false;
-    u16 sig_required = 0;
+    bool static_data = false;
+    bool is_ctor = false, is_static = false;
     usize pos = 0;
     usize guide_ret = 0;
     usize sig_params = 0;
@@ -188,16 +216,16 @@ struct TemplateDecl {
     LazyVec<TemplateDef*> guides;
     LazyVec<Pair<String, usize>> member_specs;
     String sig_shape;
-    Vec<bool> pattern_defaults;
+    RareVec<u8> pattern_defaults;
     LazyVec<TemplateDef*> partials;
     LazyVec<TemplateDef*> nested_defs;
     PartialPattern* pattern_memo = nullptr;
     Type* shape_of = nullptr;
-    Vec<Type*> param_ids;
-    Vec<i32> value_type_of;
-    Vec<bool> value_packs;
+    RareVec<Type*> param_ids;
+    RareVec<i32> value_type_of;
+    RareVec<u8> value_packs;
     LazyVec<TemplateDef*> member_partials;
-    Vec<Type*> pending;
+    RareVec<Type*> pending;
     int constraints() const {
         int n = (head_req_pos != 0) + (trailing_req_pos != 0);
         for (const TParamDef& p : params) n += p.constraint_pos != 0;
@@ -212,27 +240,33 @@ struct TemplateDecl {
         return true;
     }
 };
-template <class V>
-class LazyStringMap {
-    using Map = StringMap<V>;
+// A map that is empty in most of its owners: an empty one takes one pointer.
+template <class Map>
+class LazyMap {
+    using V = typename Map::mapped_type;
     Map* m_ = nullptr;
     inline static Map empty_table;
     Map& map() { return m_ ? *m_ : *(m_ = new Map); }
     Map& view() const { return m_ ? *m_ : empty_table; }
 
    public:
-    LazyStringMap() = default;
-    LazyStringMap(const LazyStringMap& o) : m_(o.m_ ? new Map(*o.m_) : nullptr) {}
-    LazyStringMap& operator=(const LazyStringMap& o) {
+    LazyMap() = default;
+    LazyMap(const LazyMap& o) : m_(o.m_ ? new Map(*o.m_) : nullptr) {}
+    LazyMap& operator=(const LazyMap& o) {
         if (this != &o) delete m_, m_ = o.m_ ? new Map(*o.m_) : nullptr;
         return *this;
     }
-    ~LazyStringMap() { delete m_; }
+    ~LazyMap() { delete m_; }
     auto begin() const { return view().begin(); }
     auto end() const { return view().end(); }
     usize size() const { return m_ ? m_->size() : 0; }
-    auto find(StringView k) const { return m_ ? m_->find(k) : empty_table.end(); }
-    V& operator[](const String& k) { return map()[k]; }
+    template <class K>
+    auto find(const K& k) const { return m_ ? m_->find(k) : empty_table.end(); }
+    template <class K>
+    bool contains(const K& k) const { return m_ && m_->contains(k); }
+    template <class... A>
+    auto try_emplace(A&&... a) { return map().try_emplace(std::forward<A>(a)...); }
+    V& operator[](const typename Map::key_type& k) { return map()[k]; }
     template <class... A>
     auto emplace(A&&... a) {
         return map().emplace(std::forward<A>(a)...);
@@ -242,21 +276,25 @@ class LazyStringMap {
         if (m_) m_->clear();
     }
 };
+template <class V> using LazyStringMap = LazyMap<StringMap<V>>;
+template <class K, class V> using LazyTable = LazyMap<UnorderedMap<K, V>>;
 struct TemplateDef : TemplateDecl {
+    // The number of the `explicit` reading that the memos belong to.
+    u32 memo_epoch = 0;
+    bool program_spec = false;
+    mutable u8 may_fail = 0;
+    u8 tree_state = 0;
     TemplateDef() = default;
     explicit TemplateDef(const TemplateDecl& d) : TemplateDecl(d) {}
     LazyStringMap<Type*> class_inst;
-    bool program_spec = false;
-    mutable u8 may_fail = 0;
     LazyStringMap<Type*> alias_inst;
     Type* tree = nullptr;
-    u8 tree_state = 0;
     struct SubstMemo {
         bool ok;
         TArg arg;
     };
     LazyStringMap<SubstMemo> subst_memo;
-    UnorderedMap<String, Vec<TArg>> dflt_memo;
+    LazyStringMap<Vec<TArg>> dflt_memo;
     struct SatMemo {
         bool ok;
         u8 why_kind;
@@ -270,9 +308,10 @@ struct TemplateDef : TemplateDecl {
         u64 shape;
         bool ok;
     };
-    Vec<ConvertsMemo> converts_memo;
+    RareVec<ConvertsMemo> converts_memo;
 };
 struct ConceptDef {
+    using ParserOnly = void;
     TemplateDef* td;
     usize expr_pos, expr_end;
     u32 ns = 0;
@@ -281,7 +320,7 @@ struct ConceptDef {
 };
 
 struct NameSlots {
-    UnorderedMap<u32, u32> at;
+    LazyTable<u32, u32> at;
     u32 n = 0;
 };
 template <class L, class Name>
@@ -297,24 +336,33 @@ i64 first_named(NameSlots& ix, const L& list, u32 sym, Name name) {
 }
 
 struct MethodIndex {
-    UnorderedMap<u32, Vec<Func*>> by_name;
+    using ParserOnly = void;
+    bool closed = false, own_conversions = false;
+    bool all_known = false, all_conversions = false;
+    LazyTable<u32, Vec<Func*>> by_name;
     usize n = 0;
     Func* last = nullptr;
     bool covers(const Vec<Func*>& ms) const { return n == ms.size() && (!n || ms[n - 1] == last); }
-    Vec<Func*> conversions;
-    Vec<Func*> deleted_conversions;
-    UnorderedMap<u32, Vec<TemplateDef*>> tmpl_by_name;
+    RareVec<Func*> conversions;
+    RareVec<Func*> deleted_conversions;
+    LazyTable<u32, Vec<TemplateDef*>> tmpl_by_name;
     usize nt = 0;
     TemplateDef* last_t = nullptr;
     usize bits_n = 0, bits_nt = 0;
     Func* bits_last = nullptr;
     TemplateDef* bits_last_t = nullptr;
-    bool closed = false, own_conversions = false;
-    bool all_known = false, all_conversions = false;
     NameSlots statics, enumerators;
+    // The constructors that convert one argument of another type. An instance of a constructor template takes one type of argument.
+    RareVec<Func*> ctors;
+    LazyTable<u64, Vec<Func*>> ctor_instances;
+    RareVec<TemplateDef*> ctor_templates;
+    usize ctors_n = 0, ctors_nt = 0;
+    Func* ctors_last = nullptr;
+    TemplateDef* ctors_last_t = nullptr;
 };
 
 inline bool has_method_named(const StructDef* sd, u32 sym) {
+    if (const LazyMembers* lz = sd->lazy_members; lz && lz->set && lz->undeclared && lz->set->by_name.contains(sym)) return true;
     auto scan = [&] {
         return any_of(sd->methods.vec, [sym](const Func* m) { return m->method == sym && !m->is_ctor; });
     };
@@ -329,9 +377,10 @@ inline bool has_method_named(const StructDef* sd, u32 sym) {
 }
 
 struct LazyBody {
+    using ParserOnly = void;
     usize pos;
     Vec<Var*> params;
-    Vec<Pair<u32, TArg>> bindings;
+    RareVec<Pair<u32, TArg>> bindings;
     LazyBody(usize p, const Vec<Var*>& ps) : pos(p), params(ps) {}
     LazyBody(usize p, Vec<Var*>&& ps) : pos(p), params(std::move(ps)) {}
     LazyBody(usize p, const Vec<Var*>& ps, Vec<Pair<u32, TArg>>&& b) : pos(p), params(ps), bindings(std::move(b)) {}
@@ -358,6 +407,7 @@ struct Entry {
     i64 value;
     u32 ns = 0;
     u32 seq = 0;
+    u32 view = 0;
 
     static constexpr i64 c_const_typedef = 2;
     Entry() = default;
@@ -502,7 +552,13 @@ class Parser {
             sym_co_ret_val_ = interner().intern("__ftl_co_ret_val");
         }
         token_room_ = 65536 + lx.lazy_bytes / 2 + lx.lib_demand_room + coro_room;
-        toks_.reserve(toks_.size() + token_room_ + min<usize>(lx.plugin_attrs.size() * 16384, usize{1} << 22));
+        // The room of a very large program costs address space only. A later growth would copy all tokens.
+        usize large = toks_.size() >> 24 ? toks_.size() / 4 : 0;
+        usize room = toks_.size() + token_room_ + large + min<usize>(lx.plugin_attrs.size() * 16384, usize{1} << 22);
+        if (room > toks_.capacity()) Cold::remove_range(toks_.data(), toks_.size() * sizeof(Token), true);
+        toks_.reserve(room);
+        cold_tokens_ = toks_.size();
+        Cold::add_range(toks_.data(), cold_tokens_ * sizeof(Token), Cold::Kind::Tokens);
         prog_end_ = toks_.size();
         if (unit_langs_) {
             lib_cxx_ = cxx;
@@ -515,11 +571,11 @@ class Parser {
         }
         if (!cxx || unit_langs_) c_names();
         for (i32& o : hook_off_) o = -1;
-        auto_ret_ = arena().make<Type>();
+        auto_ret_ = node_arena().make<Type>();
         auto_ret_->kind = TypeKind::Void;
-        auto_ref_ret_ = arena().make<Type>();
+        auto_ref_ret_ = node_arena().make<Type>();
         auto_ref_ret_->kind = TypeKind::Void;
-        decltype_auto_ret_ = arena().make<Type>();
+        decltype_auto_ret_ = node_arena().make<Type>();
         decltype_auto_ret_->kind = TypeKind::Void;
     }
 
@@ -528,11 +584,22 @@ class Parser {
    private:
     LexResult& lx_;
     Vec<Token>& toks_;
+    usize cold_tokens_ = 0;
     usize user_start_;
     usize user_pos_ = 0;
     usize pos_ = 0;
     Program prog_;
     Vec<Vec<Entry>> table_;
+    // A lookup can declare a member function while its caller holds an entry. The entries then keep their old memory.
+    bool entries_held_ = false;
+    Vec<Vec<Entry>> held_entries_;
+    void hold_entries(Vec<Entry>& st) {
+        if (!entries_held_ || st.size() < st.capacity()) [[likely]] return;
+        Vec<Entry> more;
+        more.reserve(2 * st.size() + 4);
+        more.insert(more.end(), st.begin(), st.end());
+        held_entries_.push_back(std::exchange(st, std::move(more)));
+    }
     struct ScopeStack {
         Vec<Vec<u32>> v;
         usize n = 0;
@@ -550,8 +617,15 @@ class Parser {
     Vec<Pair<Func*, LazyBody*>> decl_only_insts_;
     Vec<Func*> decl_only_members_;
     void define_decl_only_instances();
+    // The instances that `extern template class` names. The value turns false at the explicit instantiation.
+    UnorderedMap<const StructDef*, bool> extern_insts_;
+    Vec<Func*> extern_members_;
+    bool extern_member(Func* f, const Type* inst, bool is_inline);
+    void define_extern_members(const StructDef* inst);
     bool link_earlier_unit_instance(Func* f);
-    Vec<u32> last_named_, earlier_named_;
+    // By name and parameters: the last function, and the one before each function.
+    UnorderedMap<u64, u32> last_named_;
+    Vec<u32> earlier_named_;
     Vec<NsInfo> nss_{NsInfo{0, 0, false, false, {}}};
     u32 cur_ns_ = 0;
     int decl_ns_ = -1;
@@ -559,7 +633,7 @@ class Parser {
     struct BlockDefaults {
         int depth;
         Func* f;
-        Vec<u32> outer;
+        RareVec<u32> outer;
     };
     Vec<BlockDefaults> block_defaults_;
     bool block_defaults_out_ = false;
@@ -571,9 +645,11 @@ class Parser {
     UnorderedMap<StringView, Func*> runtime_;
     Func* fn_ = nullptr;
     bool static_init_ = false;
+    bool keep_storage_ = false;
     bool fold_wide() const { return !fn_ || static_init_ || c_constexpr_init_; }
     bool no_lean_ = false;
     i8 tgmath_ = -1;
+    usize tgmath_unit_ = 0;
     bool using_call_ = false;
     bool adl_lib_soft_ = false;
     bool prefer_user_ = false;
@@ -689,7 +765,8 @@ class Parser {
     UnorderedMap<Func*, Vec<Pair<u32, TArg>>> lambda_dflt_bindings_;
     Vec<Type*> poly_classes_;
     usize poly_unit_start_ = 0;
-    bool unit_member_defs_ = false;
+    // The templates that got a member definition in the main file of this unit.
+    Vec<TemplateDef*> unit_member_owners_;
     UnorderedSet<const Func*> unit_end_made_;
     struct SubId {
         Type* cls;
@@ -736,6 +813,40 @@ class Parser {
                       bool obj_first, bool copy_init);
     bool pick_memo_key(const Vec<Func*>& cands, const Vec<Expr*>& args, const char* what, bool obj_first,
                        bool copy_init, String& key);
+    struct OperandKeys {
+        bool any = true;
+        Type* t = nullptr;
+    };
+    OperandKeys operand_keys(const Expr* o);
+    // The one enumeration (a Type) or class (a StructDef) that operand i can be, with a tag in the low bits. FitOpen: the
+    // class has a constructor that can convert an operand.
+    static constexpr uptr FitAny = 1, FitEnum = 2, FitOpen = 4, FitTags = 7;
+    uptr operand_fit(Func* f, usize i);
+    bool operands_fit(Func* f, const OperandKeys* keys, usize n);
+    // The overloads of a chain that operands_fit takes for these types, in the order of the chain. A chain that grows at its
+    // end extends the list. Another change of a chain cuts it: its lists start again.
+    struct FitKey {
+        const Func* head;
+        const Type* t[2];
+        bool operator==(const FitKey&) const = default;
+    };
+    struct FitKeyHash {
+        usize operator()(const FitKey& k) const {
+            return usize(((reinterpret_cast<uptr>(k.head) * 31 + reinterpret_cast<uptr>(k.t[0])) * 31 + reinterpret_cast<uptr>(k.t[1])) * 0x9E3779B97F4A7C15ull >> 7);
+        }
+    };
+    struct FitList {
+        Func* last = nullptr;
+        u32 all = 0, cuts = 0, name = 0;
+        Vec<Func*> fits;
+    };
+    UnorderedMap<FitKey, FitList, FitKeyHash> fit_lists_;
+    // By plain name: a chain can have several heads.
+    UnorderedMap<u32, u32> chain_cuts_;
+    void cut_chain(const Func* head) {
+        if (head) ++chain_cuts_[plain_name(head->name)];
+    }
+    const FitList& fitting(Func* head, const OperandKeys* keys, usize n);
     bool narrow_by_first_class(const Vec<Func*>& cands, const Vec<Expr*>& args, Vec<Func*>& out);
     UnorderedMap<String, Func*> pick_memo_;
     static constexpr char op_what[] = "operator";
@@ -759,6 +870,7 @@ class Parser {
     Expr* call_func_args(Func* f, Vec<Expr*>& args, usize sret, SrcLoc loc);
     Expr* call_overload_set(const Entry* e, Vec<Expr*>& args, Vec<TArg>* explicit_args, SrcLoc loc);
     Expr* call_overload_set_noted(const Entry* e, Vec<Expr*>& args, Vec<TArg>* explicit_args, SrcLoc loc);
+    const Entry* past_friends(const Entry* e, u32 sym);
     Expr* call_overload_set_impl(const Entry* e, Vec<Expr*>& args, Vec<TArg>* explicit_args, SrcLoc loc);
     bool scalar_elem_mismatch(Expr* x, Type* t) {
         if (!x->ty || !x->ty->is_scalar() || x->kind == ExprKind::InitList || x->kind == ExprKind::Desig) return false;
@@ -767,8 +879,11 @@ class Parser {
     void add_used_lib_cands(u32 f, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
     bool using_overloads(const Entry* e, Func* head, Vec<Expr*>& args, Vec<Func*>& cands);
     void add_template_cands(TemplateDef* first, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
-    void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands);
+    // With keys, a chain of more than most_unfit functions gives only those that operands_fit takes.
+    void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands,
+                   const OperandKeys* keys = nullptr, usize n_keys = 0, usize most_unfit = 0);
     struct AdlSet {
+        using ParserOnly = void;
         Vec<Type*> tys;
         Vec<u32> nss;
         Vec<u32> own;
@@ -812,7 +927,7 @@ class Parser {
     Expr* vbase_lvalue(Expr* obj, const VBase& v);
     Expr* fill_vbptrs(Type* sub, Expr* sub_obj, Expr* complete_obj, Type* complete);
     Var* vb_skip_flag_var();
-    Expr* zero_owning(Type* cls, Expr* obj, SrcLoc loc);
+    Expr* zero_owning(Type* cls, Expr* obj, SrcLoc loc, bool only_parts = false);
     Expr* ctor_into(Func* c, Vec<Expr*> full, SrcLoc loc);
     Expr* raw_storage(Expr*& obj, SrcLoc loc);
     Expr* as_subobject(Type* base, Expr* call);
@@ -856,6 +971,16 @@ class Parser {
     void add_sret_param(Type*& fty, Vec<Var*>& params, const Type* shared = nullptr);
     void add_hidden_params(Vec<Var*>& params, Type* self_cls, Type* ret);
     static bool same_signature(Type* a, Type* b) { return same_signature_from(a, 0, b, 0); }
+    // Equal for any types that same_signature accepts.
+    static u32 signature_key(const Type* fn);
+    static u32 sig_key(Func* f);
+    static bool signature_differs(Func* f, u32 key);
+    UnorderedMap<const StructDef*, bool> default_ctor_deleted_;
+    bool default_ctor_deleted_now(Type* t);
+    // Complete classes whose default constructor every place can use.
+    UnorderedSet<const StructDef*> open_default_ctors_;
+    // For a member operator==: the complete classes of left operands, and whether each has the matching operator!=.
+    UnorderedMap<const Func*, Vec<Pair<const StructDef*, bool>>> member_ne_;
     static bool same_signature_from(Type* a, usize ai, Type* b, usize bi);
     void set_defaults(Func* f, Vec<Var*>& params);
     ParamCv param_cv(Type* fty, const Vec<Var*>& params);
@@ -1022,8 +1147,24 @@ class Parser {
     bool names_own_params(const TemplateDef* m, usize lt, usize end) const;
     bool heads_another_spec(const TemplateDef* m, usize q, const TemplateDef* own, const TemplateDef* ct);
     bool primary_args_written(const TemplateDef* def) const;
-    UnorderedMap<Type*, Pair<Type*, TemplateDef*>> nested_pending_;
-    bool lazy_member_skip(StructDef* sd);
+    struct NestedPending {
+        Type* inst = nullptr;
+        TemplateDef* def = nullptr;
+        u32 pos = 0, packed = 0;
+        bool is_final = false;
+    };
+    UnorderedMap<Type*, NestedPending> nested_pending_;
+    bool defer_nested_ = false;
+    bool defer_nested_class(Type* st, u32 packed);
+    void define_deferred_nested(Type* t, const NestedPending& p);
+    void deferred_nested_body(Type* t, const NestedPending& p);
+    void attach_nested_defs(Type* inst, Type* only = nullptr);
+    bool lazy_member_skip(StructDef* sd, u8 access);
+    bool declares_lazily(const TemplateDef* td) const;
+    void declare_user_members(StructDef* sd, u32 sym);
+    void declare_user_member(Type* st, const LazyMemberSet::Decl& d);
+    usize user_member_end(usize k, usize end) const;
+    UnorderedMap<usize, LazyMemberSet*> lazy_sets_;
     struct LazySkip {
         u32 name = 0;
         bool tmpl = false;
@@ -1048,6 +1189,10 @@ class Parser {
     bool same_member_template(const TemplateDecl* a, const TemplateDecl* b) const;
     void member_class_template(Type* cls, TemplateDef* td);
     void inherit_template_defaults(Vec<TParamDef>& to, const Vec<TParamDef>& from);
+    // The names of the class templates that have several definitions in the program.
+    bool unit_state_template(TemplateDef* td) const;
+    bool internal_place(const TemplateDef* td, const TemplateDef* old) const;
+    bool other_class_template(const Entry*& e, TemplateDef* td, bool fwd, SrcLoc loc);
     void define_forward_template(TemplateDef* old, Vec<TParamDef> params, usize pos);
     void add_member_templates(Type* cls, u32 name, Vec<Expr*>& args, Vec<Func*>& out, bool with_obj);
     bool deduce(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out);
@@ -1059,6 +1204,9 @@ class Parser {
     String targ_key(const Vec<TArg>& args);
     StringView targ_key_view(const Vec<TArg>& args);
     String key_buf_;
+    UnorderedMap<u64, const StructDef*> class_keys_;
+    bool name_keys_ = false, class_twins_ = false;
+    String type_name_key(Type* t);
     void append_key_id(String& k, const void* entity);
     UnorderedMap<const void*, u32> key_ids_;
     struct InstHit {
@@ -1147,6 +1295,18 @@ class Parser {
         return ix && ix->covers(sd->methods.vec) ? ix : index_methods(sd);
     }
     MethodIndex* index_methods(StructDef* sd);
+    MethodIndex* index_ctors(StructDef* sd);
+    static u64 arg_type_key(Type* t);
+    // Whether a constructor of a class converts an operand, for the current unit.
+    struct CtorMemo {
+        StructDef* sd;
+        Type* from;
+        bool ok;
+    };
+    UnorderedMap<u64, CtorMemo> ctor_memo_;
+    u64 ctor_memo_key(StructDef* sd, Expr* a);
+    bool ctor_takes(StructDef* sd, Type* from);
+    bool ctor_takes_now(StructDef* sd, Type* from);
     const Vec<Func*>& methods_named(StructDef* sd, u32 name);
     void drop_base_copy_assigns(Type* cls, Vec<Func*>& cands) const;
     const Vec<TemplateDef*>& member_templates_named(StructDef* sd, u32 name);
@@ -1193,6 +1353,7 @@ class Parser {
     Func* last_ctor_ = nullptr;
     void add_friend(StructDef* sd, u32 name);
     void add_friend_class(StructDef* sd, usize from, usize to);
+    bool friend_special_member(StructDef* sd);
     struct FriendSpecs {
         Vec<usize> at;
         u32 name;
@@ -1210,7 +1371,30 @@ class Parser {
         const Func* f;
         const StructDef* target;
     };
-    using AccessClasses = SmallVec<StructDef*, 8>;
+    // The classes whose private names a place can use: 'own', and each class that names one of 'friends' as its friend.
+    // One name can have thousands of friend declarations, so nothing lists them.
+    struct AccessClasses {
+        SmallVec<StructDef*, 8> own;
+        SmallVec<Pair<u32, Type*>, 8> friends;
+        bool empty() const { return own.empty() && friends.empty(); }
+    };
+    template<class F>
+    bool any_access_class(const AccessClasses& cl, F&& pred) {
+        for (StructDef* d : cl.own)
+            if (pred(d)) return true;
+        for (auto& [name, cls] : cl.friends)
+            if (const Vec<StructDef*>* v = befrienders_.contains(name) ? &befrienders_[name] : nullptr)
+                for (usize i = 0; i < v->size(); ++i)
+                    if (StructDef* d = (*v)[i]; pred(d) && (!cls || friend_spec_ok(d, cls))) return true;
+        return false;
+    }
+    // The last answer of access_classes: one function asks many times in a row.
+    struct AccessClassesMemo {
+        const void* key[7] = {};
+        u32 epoch = 0;
+        AccessClasses classes;
+    } access_classes_memo_;
+    u32 befriend_epoch_ = 1;
     u8 hierarchy_access(StructDef* sd);
     struct AccessMemo {
         const StructDef* sd;
@@ -1222,6 +1406,10 @@ class Parser {
     static u8 own_access_scan(const StructDef* sd, const AccessQuery& q);
     u8 member_access(const StructDef* sd, const AccessQuery& q);
     const StructDef* access_decl_class(const StructDef* n, const AccessQuery& q);
+    // Units can see one class in multiple ways. For the linker both are one class.
+    static bool one_class(const StructDef* a, const StructDef* b) {
+        return a == b || (a->split && b->split && a->name == b->name && a->ns == b->ns);
+    }
     static bool derives_from(const StructDef* d, const StructDef* b);
     void access_classes(Func* ctx, AccessClasses& out);
     bool in_access_scope(const StructDef* x, const AccessClasses& cl);
@@ -1446,7 +1634,7 @@ class Parser {
     bool has_member_template_named(Type* cls, u32 name, int depth = 0);
     bool names_type_param(const TemplateDef* ps, usize pos) const;
     void define_member_class_template(Type* cls, TemplateDef* def);
-    void define_member_template_statics(Type* inst);
+    void define_member_template_statics(Type* inst, const Type* in_member = nullptr);
     Type* member_class_at(Type* inst, usize* j);
     bool match_partial(TemplateDef* td, TemplateDef* ps, const Vec<TArg>& args, Vec<TArg>& result);
     bool deduces_from(Type* p, Type* a);
@@ -1583,6 +1771,7 @@ class Parser {
     bool qualified_call_ = false;
     u8 conv_ref_ = 0;
     struct LambdaCtx {
+        using ParserOnly = void;
         struct Cap {
             Var* var;
             u32 field;
@@ -1677,6 +1866,18 @@ class Parser {
     Vec<StructDef*> defining_;
     Vec<StructDef*> instantiating_;
     Vec<TemplateDef*> patterns_building_;
+    Vec<String> vtmpl_busy_;
+    usize vtmpl_cycle_ = SIZE_MAX;
+    bool busy_instance(const String& key) {
+        auto at = std::ranges::find(vtmpl_busy_, key);
+        if (at == vtmpl_busy_.end()) return false;
+        vtmpl_cycle_ = min(vtmpl_cycle_, usize(at - vtmpl_busy_.begin()));
+        return true;
+    }
+    void vtmpl_unwind(usize n) {
+        if (vtmpl_busy_.size() > n) vtmpl_busy_.resize(n);
+        if (vtmpl_cycle_ != SIZE_MAX && vtmpl_cycle_ >= n) vtmpl_cycle_ = SIZE_MAX;
+    }
     bool decl_types_lazy_ = false;
     Func* no_capture_fn_ = nullptr;
     Func* no_odr_use_fn_ = nullptr;
@@ -2010,7 +2211,7 @@ class Parser {
         if (x->kind == ExprKind::InitList)
             for (Expr* a : x->args()) list_prvalues(a, out);
         else if (x->kind == ExprKind::Comma && x->b->kind == ExprKind::Var && x->b->var->prvalue)
-            out.push_back({x->b->var, x->b->var->at_ptr, x->b->var->no_dtor});
+            out.push_back({x->b->var, x->b->var->at_ptr(), x->b->var->no_dtor});
     }
     template <class F>
     bool probe_list(Expr* list, F f) {
@@ -2021,7 +2222,7 @@ class Parser {
         Vec<Expr*> cleanups;
         for (Expr* c : calls) cleanups.push_back(c->b);
         bool ok = softly(f);
-        for (Elided& e : was) e.v->at_ptr = e.at_ptr, e.v->no_dtor = e.no_dtor;
+        for (Elided& e : was) e.v->more().at_ptr = e.at_ptr, e.v->no_dtor = e.no_dtor;
         for (usize i = 0; i < calls.size(); ++i) calls[i]->b = cleanups[i];
         return ok;
     }
@@ -2097,6 +2298,8 @@ class Parser {
     void drop_synthetic(usize start, usize n);
     Pair<usize, usize> synth_{SIZE_MAX, 0};
     usize user_tok_pos() const { return pos_ < synth_.first ? pos_ : pattern_pos(); }
+    // The place in the units that decides which names are visible: the copy of a pack expansion stands for its pattern.
+    usize view_pos() const { return pos_ < synth_.first ? pos_ : synth_.second; }
     usize pattern_pos() const;
     Expr* parse_synthetic(Vec<Token>& tk, bool comma_expr);
     bool expand_pack(Vec<Expr*>& out);
@@ -2251,7 +2454,7 @@ class Parser {
     UnorderedMap<u32, Vec<usize>> ttp_lists_;
     usize targ_name_at_ = 0, targ_end_ = 0;
     void ttp_defaults(TemplateDef* td, usize at, Vec<TArg>& given);
-    bool member_specialization();
+    bool member_specialization(Type* in_class = nullptr);
     TemplateDef* spec_td_ = nullptr;
     Vec<TemplateDef*> spec_tds_;
     Vec<TArg> spec_args_;
@@ -2295,7 +2498,7 @@ class Parser {
         for (int d = 0;
              toks_[++k].kind != Tok::Semi && toks_[k].kind != Tok::Eof && !(d == 0 && toks_[k].kind == Tok::Comma);) {
             Tok t = toks_[k].kind;
-            if (t == Tok::Ident || t == Tok::LParen) return true;
+            if (t == Tok::Ident || t == Tok::LParen || t == Tok::Slash) return true;
             d += (t == Tok::LBrace || t == Tok::LBrack) - (t == Tok::RBrace || t == Tok::RBrack);
         }
         return false;
@@ -2381,7 +2584,7 @@ class Parser {
     void wrap_main_for_statics();
     static bool is_ctad_placeholder(Type* t) { return t->kind == TypeKind::Dep && t->count == Type::ctad_count; }
     Type* dep_type() {
-        Type* t = arena().make<Type>();
+        Type* t = node_arena().make<Type>();
         t->kind = TypeKind::Dep;
         return t;
     }
@@ -2506,7 +2709,7 @@ class Parser {
                         break;
                     il = t == Tok::Ident && toks_[j].sym == il_sym;
                 }
-                TemplateDef* g = arena().make<TemplateDef>();
+                TemplateDef* g = node_arena().make<TemplateDef>();
                 g->name = td->name;
                 g->params = td->params;
                 g->pos = i;
@@ -2594,7 +2797,7 @@ class Parser {
         Type* t = unref(src->ty);
         if (is_function_wrapper(Types::unqual(t))) return function_wrapper(t->base);
         if (src->kind == ExprKind::FuncRef) sig = visible_func_type(src->fn);
-        else if (t->kind == TypeKind::Ptr && !t->mem_of && t->base->kind == TypeKind::Func) sig = t->base;
+        else if (t->kind == TypeKind::Ptr && !t->mem_of() && t->base->kind == TypeKind::Func) sig = t->base;
         else if (t->kind == TypeKind::Func) sig = t;
         else if (t->is_struct() && t->sd) {
             Vec<Func*> ops;
@@ -2834,6 +3037,7 @@ class Parser {
     const Vec<u8>* unit_langs_ = parse_setup.unit_langs;
     Vec<usize> unit_starts_;
     void c_names();
+    void c_names(usize from, usize to_pos, bool c17, const Vec<String>& headers);
     usize user_end_ = 0;
     bool lib_cxx_ = false, units_started_ = false;
     usize c_lib_begin_ = 0, c_lib_end_ = 0;
@@ -2876,7 +3080,7 @@ class Parser {
         return instance_of(init->ty, td);
     }
     bool instance_of(const Type* t, const TemplateDef* td) const {
-        return t->sd->tmpl == td || (t->is_string() && td->runtime && interner().name(td->name) == "basic_string")
+        return t->sd->tmpl == td || t->sd->spec_of == td || (t->is_string() && td->runtime && interner().name(td->name) == "basic_string")
             || (t->is_vector() && is_vector_template(td));
     }
     Type* ctad_from_init(Type* ty, Expr* init, SrcLoc loc) {
@@ -2904,6 +3108,7 @@ class Parser {
         if (it == unit_hidden_vars_.end()) return nullptr;
         Var* v = it->second;
         unit_hidden_vars_.erase(it);
+        if (v->viewed) var_views_[v].push_back({u32(tu_count_), 0});
         return v;
     }
     struct HdrExtern {
@@ -2918,7 +3123,17 @@ class Parser {
     Vec<Pair<u32, Type*>> tu_tags_;
     Vec<Pair<u32, void*>> group_local_;
     Vec<Pair<u32, Var*>> header_statics_;
+    // Those that code of the present unit names.
+    Vec<Var*> used_header_statics_;
+    // A variable of an earlier unit to its copy in the next one.
+    UnorderedMap<Var*, Var*> header_static_now_;
     Vec<Pair<u32, Type*>> group_tags_;
+    // A source file can declare a name and then read the header that declares it. The name is not local then.
+    void shared_name(u32 sym, const void* p, SrcLoc at) {
+        if ((tu_local_.empty() && group_local_.empty() && tu_tags_.empty() && group_tags_.empty()) || depth() != 0 || class_body_depth_ != 0 || in_tu_main(at)) return;
+        for (auto* l : {&tu_local_, &group_local_}) erase_if(*l, [&](const Pair<u32, void*>& x) { return x.first == sym && x.second == p; });
+        for (auto* l : {&tu_tags_, &group_tags_}) erase_if(*l, [&](const Pair<u32, Type*>& x) { return x.second == p; });
+    }
     [[gnu::noinline]] void tu_local(u32 sym, void* p, SrcLoc loc) {
         (in_group_header(loc) ? group_local_ : tu_local_).push_back({sym, p});
     }
@@ -2942,6 +3157,11 @@ class Parser {
     }
     [[gnu::noinline]] void tu_tag(u32 key, Type* t, SrcLoc loc) {
         (in_group_header(loc) ? group_tags_ : tu_tags_).push_back({key, t});
+    }
+    bool in_header_unnamed() const {
+        for (u32 n = view_filter_ && cxx() ? cur_ns_ : 0; n; n = nss_[n].parent)
+            if (nss_[n].sym == 0 && nss_[n].header) return true;
+        return false;
     }
     bool in_group_header(SrcLoc loc) const {
         return tu_main_lines_ && main_line(loc.line) == 2;
@@ -3025,11 +3245,28 @@ class Parser {
     };
     UnorderedMap<Type*, usize> tu_tag_pos_;
     UnorderedMap<u32, TuTag> tu_prev_tags_;
-    UnorderedSet<u32> tu_distinct_tags_;
-    UnorderedMap<u32, Type*> tu_prev_typedefs_;
-    UnorderedSet<u32> tu_distinct_typedefs_;
-    UnorderedMap<u32, i64> tu_prev_consts_;
     usize tu_first_difference(usize a, usize b, bool to_semi = false) const;
+    bool defines_other_enum(u32 name, usize def);
+    // The enumerations that the present unit defines: the places of each name.
+    UnorderedMap<u32, Vec<usize>> enum_defs_;
+    usize enum_defs_unit_ = 0;
+    void note_split(usize a, usize b, u32 name) const;
+    struct NameMeaning {
+        usize at;
+        u32 ns, unit, line;
+        const void* p;
+        i64 value;
+    };
+    UnorderedMap<u32, Vec<NameMeaning>> name_meanings_;
+    UnorderedSet<u32> names_differ_;
+    void note_meaning(u32 sym, const Entry& e, SrcLoc loc);
+    bool same_meaning(const NameMeaning& a, const NameMeaning& b) const {
+        auto type = [](const void* p) { return static_cast<Type*>(const_cast<void*>(p)); };
+        return a.value == b.value && !a.p == !b.p && (!a.p || same_type_cv(type(a.p), type(b.p)));
+    }
+    bool names_differ(usize a, usize b, usize n) const;
+    // The comparison with a class that is still ahead uses the names in it.
+    bool names_ahead_ = false;
     void add_guide(TemplateDef* t, TemplateDef* g) {
         if (tu_main_lines_)
             for (const TemplateDef* o : t->guides)
@@ -3037,11 +3274,81 @@ class Parser {
         t->guides.push_back(g);
         if (tu_main_lines_) unit_edit(UnitEdit::Guide, 0, t, reinterpret_cast<u64>(g), toks_[g->pos].loc());
     }
+    // One definition of a C tag, typedef or enumerator, and what the names in it mean.
+    struct CVariant {
+        usize from = 0, to = 0;
+        u64 hash = 0;
+        Type* t = nullptr;
+        Vec<Pair<u64, CVariant*>> uses;
+    };
+    struct CNode {
+        usize from = 0, to = 0, at = 0;
+        u64 hash = 0, in = 0;
+        bool own = false;
+        Vec<u64> uses;
+        Vec<CVariant*> choices;
+        CVariant* pick = nullptr;
+    };
+    UnorderedMap<u64, Vec<CVariant*>> c_variants_;
+    UnorderedMap<u64, CNode> c_nodes_;
+    Vec<Pair<Var*, Type*>> c_viewed_;
+    bool c_unit_ready_ = false;
+    // A member with an `explicit` or an access that depends on the unit.
+    struct ReadingMark {
+        enum What : u8 { Explicit, Access };
+        Func* f;
+        TemplateDef* t;
+        What what;
+        u8 value;
+    };
+    struct ExplicitReading {
+        u32 unit, read;
+        Vec<ReadingMark> marks;
+    };
+    // The token `at` of the first text is `explicit` in one text only, or an access label that differs.
+    struct ReadingDiff {
+        usize at;
+        ReadingMark::What what;
+        u8 first, second;
+    };
+    bool same_class_text(usize a, usize b, Vec<ReadingDiff>& diffs) const;
+    bool same_tokens(usize a, usize b) const {
+        Vec<ReadingDiff> diffs;
+        return same_class_text(a, b, diffs) && diffs.empty();
+    }
+    UnorderedMap<StructDef*, Vec<ExplicitReading>> explicit_readings_;
+    usize explicit_at_ = SIZE_MAX;
+    u32 explicit_epoch_ = 0;
+    void set_mark(const ReadingMark& m);
+    static bool marked(const ExplicitReading& r, const ReadingMark& m);
+    void fresh_memos(TemplateDef* td) {
+        if (exchange(td->memo_epoch, explicit_epoch_) == explicit_epoch_) [[likely]]
+            return;
+        td->converts_memo.clear(), td->sat_memo = {}, td->subst_memo = {}, td->dflt_memo.clear();
+    }
+    bool explicit_reading(Type* c, usize at);
+    void explicit_unit_begin();
+    UnorderedMap<u32, usize> unit_classes_;
+    bool unit_classes_ready_ = false;
+    bool unit_redefines(u32 key, const Type* t);
+    bool c_same_text(usize a, usize b, usize n) const;
+    bool same_string(const String& a, const String& b) const;
+    bool same_but_counter(usize a, usize b) const;
+    bool same_paste(const Token& x, const Token& y) const;
+    void c_unit_begin();
+    void c_unit_scan();
+    void c_unit_match(const Vec<u64>& defined);
+    void c_declare_uses(const CVariant* v, SrcLoc loc);
+    CVariant* c_unit_variant(u64 key);
+    CVariant* c_unit_variant(u32 sym, bool tag);
+    bool c_types_split(const Type* a, const Type* b) const;
+    void c_view_type(Var* g, Type* ty);
     Type* tu_same_class(u32 key, u32 name, SrcLoc loc);
     void c_nested_tags(Type* c, SrcLoc loc);
     void odr_differs(usize prev, usize k, u32 name, SrcLoc loc);
     bool class_redefined(Type* st, SrcLoc loc);
     void skip_class_body();
+    void names_of_skipped(usize from, usize to);
     bool unit_defines_tag(u32 name);
     bool tu_unit_defines_same(u32 name, usize pos);
     struct TuEnum {
@@ -3062,7 +3369,16 @@ class Parser {
     u32 poly_epoch_ = 1, polished_epoch_ = 0;
     usize dispatch_checked_ = 0;
     usize ids_classes_ = 0, ids_subs_ = 0;
+    // While units follow, a dispatch table has no body: its size grows with the program. Each unit makes the functions
+    // that the tables need from it, in the scope of that unit. The bodies come after the last unit.
+    bool tables_late_ = parse_setup.main_lines != nullptr;
+    usize late_dispatch_ = 0, late_objects_ = 0, late_typeids_ = 0;
+    UnorderedMap<StructDef*, Vec<Func*>> dispatched_;
+    void use_overriders();
+    void begin_tables();
     UnorderedMap<Func*, u32> ids_built_;
+    // The class of each function in ids_built_, and the size of the family that the function knows.
+    UnorderedMap<Func*, Pair<StructDef*, u32>> family_seen_;
     void list_poly_bases();
     Vec<Type*> poly_family(Type* t);
     u8 main_line(u32 line) const;
@@ -3074,12 +3390,61 @@ class Parser {
     u32 read_of_line(u32 line) const;
     bool reads_have(const Vec<u32>& reads, u32 read) const;
     bool unseen_exact(const void* p) const;
-    bool view_hides(const void* p, bool enums = false) const;
+    bool tmpl_unseen(const TemplateDef* td) const;
+    bool view_home_ = false;
+    Vec<Func*> seen_deleted(Vec<Func*> fs) const {
+        erase_if(fs, [&](const Func* d) { return d->file_local && !decl_seen(d->unit, d->loc.line); });
+        return fs;
+    }
+    usize unit_at_pos() const;
+    // True when the unit of the current token reads the library header.
+    bool includes_header(StringView h) const;
+    bool read_later(u32 read) const;
+    mutable Vec<Pair<u32, usize>> read_pos_;
+    mutable usize read_pos_unit_ = 0;
+    bool fns_unseen(const Func* chain) const;
+    bool fn_unseen(const Func* f) const;
+    // The declarations of a variable at namespace scope: the unit and the read of each.
+    UnorderedMap<const Var*, Vec<Pair<u32, u32>>> var_views_;
+    void note_var_view(Var* v, SrcLoc loc);
+    bool var_unseen(const Var* v) const;
+    void show_linked_var(u32 name, SrcLoc loc);
+    // The friend declaration that declare_func handles is in this class.
+    Type* friend_in_ = nullptr;
+    UnorderedMap<const Func*, Vec<Pair<u32, u32>>> friend_names_;
+    void note_friend_name(Func* f, SrcLoc loc);
+    Type* hidden_class(const Func* f) const;
+    bool tmpls_unseen(const TemplateDef* chain) const;
+    bool decl_seen(u32 unit, u32 line) const;
+    Vec<Pair<u32, u32>> entry_views_;
+    Vec<usize> past_tu_starts_;
+    void set_entry_view(Entry& e, u32 sym, SrcLoc loc);
+    bool entry_view_hides(u32 view) const;
+    bool home_reads(u32 unit, u32 read) const;
+    bool entry_hides(const Entry& x, bool fns = false) const {
+        return view_filter_ && !x.rt
+            && ((x.kind == EntryKind::Type && view_hides(x.p, false, true)) || (x.view && entry_view_hides(x.view))
+                || (x.depth == 0 && x.kind == EntryKind::Var && !x.member && var_unseen(static_cast<const Var*>(x.p)))
+                || (fns && x.depth == 0 && x.kind == EntryKind::Func && fns_unseen(static_cast<const Func*>(x.p)))
+                || (fns && x.depth == 0 && x.kind == EntryKind::Template && tmpls_unseen(static_cast<const TemplateDef*>(x.p))));
+    }
+    bool view_hides(const void* p, bool enums = false, bool class_name = false) const;
+    bool class_unseen(const void* p) const;
+    // The text that the parser reads belongs to a template: what a unit declares after it can be visible at the instantiation.
+    bool in_instance() const {
+        if (class_inst_depth_ || (fn_ && fn_->inst_depth)) return true;
+        for (const Type* c = fn_ ? fn_->cls : nullptr; c && c->is_struct() && c->sd; c = c->sd->outer)
+            if (c->sd->tmpl) return true;
+        return false;
+    }
     bool fn_hidden(Func* f) { return f->view_kept && fn_view_hides(f); }
     bool fn_view_hides(Func* f);
     static const void* ns_view_key(u64 id) { return reinterpret_cast<const void*>(uptr(id) * 2 + 1); }
     mutable Vec<u32> ns_view_seen_;
+    // The names that namespaces have, or a namespace and an entity of another unit.
     Vec<bool> ns_dup_syms_;
+    void note_ns_twin(u32 sym) { ns_dup_syms_.resize(max<usize>(ns_dup_syms_.size(), sym + 1)), ns_dup_syms_[sym] = true; }
+    bool ns_has_twin(u32 sym) const { return view_filter_ && sym < ns_dup_syms_.size() && ns_dup_syms_[sym]; }
     bool ns_view_hides(u64 id) const;
     void unit_usings_end();
     void unit_header_statics();
@@ -3179,7 +3544,7 @@ class Parser {
         return e && e->kind == EntryKind::Var && e->depth == 0 ? e : nullptr;
     }
     UnorderedMap<u32, Func*> asm_symbol_funcs_;
-    Vec<Pair<Func*, Func*>> asm_same_func_;
+    Vec<Pair<Func*, Func*>> asm_same_func_, c_same_symbol_;
     bool cand_filters_ = false, fn_views_ = false;
     void note_fn_view(Func* f, u32 sym, SrcLoc loc, bool first = false);
     struct FnPlace {
@@ -3189,10 +3554,13 @@ class Parser {
     Vec<Pair<Func*, u32>> fn_pending_;
     void note_fn_place(u32 sym, SrcLoc loc);
     UnorderedMap<u32, u32> extern_c_vars_;
+    mutable UnorderedMap<Func*, Func*> same_first_;
+    mutable usize same_listed_ = 0;
     Func* same_entity(Func* f) const {
-        for (auto [g, first] : asm_same_func_)
-            if (g == f) return first;
-        return f;
+        for (; same_listed_ < asm_same_func_.size(); ++same_listed_)
+            same_first_.try_emplace(asm_same_func_[same_listed_].first, asm_same_func_[same_listed_].second);
+        auto it = same_first_.find(f);
+        return it == same_first_.end() ? f : it->second;
     }
     Stmt* asm_defined_body(Func* f, usize code);
     Stmt* naked_body(Func* f);
@@ -3210,6 +3578,7 @@ class Parser {
     Expr* throw_to_terminate(Expr* e, SrcLoc loc);
     void exc_current_body();
     struct GenericLambda {
+        using ParserOnly = void;
         struct Cap {
             u32 name, field;
             bool by_ref;
@@ -3284,12 +3653,12 @@ class Parser {
     struct FpInfo {
         Func* fn;
         Type* fty;
-        usize built_fns, built_cls;
+        usize used_fns = 0, built_fns, built_cls;
         usize built_wide = 0;
         UnorderedMap<Func*, Func*> thunks;
         String sk{}, c_key{};
         Vec<Func*> open_fns{};
-        usize open_scanned = 0, open_epoch = 0;
+        usize open_scanned = 0, open_taken = 0, open_epoch = 0;
         bool wrapper;
         bool noproto = false;
         bool built_raw = false;
@@ -3303,14 +3672,27 @@ class Parser {
     };
     Vec<FpCand> fp_cands_;
     usize fp_cands_epoch_ = 0;
+    UnorderedMap<String, Vec<Func*>> fp_groups_;
+    usize fp_grouped_ = 0, fp_groups_epoch_ = 0;
+    String fp_group(Type* t);
+    // The C form of each signature in addr_taken_.
+    UnorderedMap<String, Vec<String>> fp_bare_;
+    UnorderedSet<String> fp_bare_done_;
     UnorderedMap<Func*, i64> func_ids_;
     Vec<Func*> func_by_id_;
     static constexpr i64 first_func_id = 16;
+    Expr* wrapper_call(Type* c, Type* fty, Func* d, usize first, Vec<Expr*> a);
+    Expr* callable_action(Type* c, Func* d);
+    Stmt* dispatch_call(Func* f, Func* d, Func* impl, Type* c, u32 at, u32 io);
     Func* func_of_id(i64 id) const {
         u64 k = u64(id - first_func_id);
         return k < func_by_id_.size() ? func_by_id_[k] : nullptr;
     }
     usize fid_unit_start_ = 0;
+    // `requires (&X::f != nullptr)` takes an address, but it does not use X::f.
+    bool in_constraint_ = false;
+    UnorderedSet<const Func*> constraint_ids_;
+    Vec<Func*> constraint_only_;
     UnorderedMap<String, Vec<Func*>> addr_taken_;
     StringSet fp_open_;
     StringSet fp_raw_;
@@ -3346,11 +3728,13 @@ class Parser {
     Expr* heap_copy(Type* cls, Expr* src, SrcLoc loc);
     bool build_callable_manager();
     UnorderedMap<String, Vec<Type*>> wrapper_users_;
+    // The entries together.
+    usize fp_inputs_ = 0;
     Type* visible_func_type(Func* f);
     Type* wide_func_type(const Func* f, Type* t) const;
     Type* decayed_type(const Expr* e);
     bool func_has_type(Func* f, Type* fty);
-    String sig_key(Type* fty);
+    String sig_key(Type* fty, bool by_name = true);
     String wrap_key(Type* fty);
     i64 func_id(Func* f, Type* sig);
     Expr* func_address(Func* f, SrcLoc loc);
@@ -3362,6 +3746,12 @@ class Parser {
     UnorderedMap<Func*, Vec<TemplateDef*>> template_refs_;
     UnorderedMap<Func*, Vec<TArg>> template_ref_args_;
     UnorderedMap<const Expr*, Vec<Func*>> overload_refs_;
+    // References to a chain that also holds functions of other units.
+    UnorderedSet<const Expr*> seen_refs_;
+    bool several_fns(const Expr* e) const {
+        return e->fn->next_overload && (seen_refs_.empty() || !seen_refs_.contains(e) || overload_refs_.contains(e));
+    }
+    Vec<Func*> seen_fns(Func* head);
     UnorderedMap<const Expr*, Vec<TemplateDef*>> mixed_refs_;
     UnorderedMap<const Expr*, Vec<TArg>> partial_refs_;
     Func* specialization_of_type(const Vec<TemplateDef*>& tds, Type* fty, SrcLoc loc, const Vec<TArg>* given = nullptr);
@@ -3387,6 +3777,14 @@ class Parser {
     Expr* wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc);
     Expr* call_function(Expr* w, Vec<Expr*>& args, SrcLoc loc);
     bool build_fn_dispatchers();
+    bool write_fn_dispatchers(bool bodies);
+    u64 fn_dispatcher_inputs() const;
+    u64 dispatchers_settled_ = 0;
+    // The lazy bodies parsed and the drains begun so far. Without a change of them and of fn_dispatcher_inputs() a scan of
+    // the functions finds what the last one found.
+    u64 lazy_parsed_ = 0, fp_wide_seen_ = 0, dispatchers_seen_ = 0;
+    u64 dispatcher_state() const { return fn_dispatcher_inputs() * 0x100000001b3 ^ lazy_parsed_; }
+    Type* fp_shape(Type* t);
     struct LiveObj {
         Var* v;
         u32 depth;
@@ -3506,6 +3904,7 @@ class Parser {
         Var* var;
     };
     Vec<LazyStatic> lazy_statics_;
+    void use_static_inits();
     struct PrioCode {
         u32 prio;
         usize begin, end;
@@ -3643,6 +4042,7 @@ class Parser {
     UnorderedSet<Var*> concat_temps_;
     void skip_constraint_name();
     void skip_angles(const TemplateDef* td = nullptr);
+    bool explicit_member_inst(usize at);
     usize angle_end(usize k, bool lambdas = false, bool half_shr = false, int d = 0) const;
     usize past_name_qualifiers(usize m) const;
     usize past_qualifier_ids(usize k) const {
@@ -3734,6 +4134,7 @@ class Parser {
     bool later_arg_is_value(usize k) const;
     bool later_arg_is_cast(usize k);
     void using_declaration();
+    void use_entry(u32 sym, const Entry* e, SrcLoc sym_loc);
     bool using_enumerator(StructDef* cls);
     int qual_chain(usize k, usize* end, int ns = qual_none) const {
         if (peek(k).kind != Tok::ColonColon && peek(k + 1).kind != Tok::ColonColon) return *end = k, ns;
@@ -3830,7 +4231,7 @@ class Parser {
     u32 depth() const { return u32(scopes_.size() - 1); }
     void push_scope() { scopes_.emplace_back(); }
     void push_floor_scope() { push_scope(), floor_ = depth(); }
-    const Entry* lookup_ns(const Vec<Entry>& st, u32 sym, bool* local = nullptr, const Entry* skip = nullptr) const;
+    const Entry* lookup_ns(const Vec<Entry>& st, u32 sym, bool* local = nullptr, const Entry* skip = nullptr, bool hidden_too = false) const;
     int lib_rank(u32 sym) const;
     struct BlockTag {
         u32 depth, key;
@@ -3873,7 +4274,13 @@ class Parser {
     UnorderedMap<u64, NoUserOp> no_user_op_;
     UnorderedMap<u64, Pair<NoUserOp, i8>> cmp_memo_;
     Vec<usize> user_using_pos_;
-    UnorderedMap<usize, Pair<u32, u32>> using_views_;
+    // The place of a using-directive: each unit and read that has it. Headers can repeat a directive.
+    UnorderedMap<usize, Vec<Pair<u32, u32>>> using_views_;
+    bool using_seen(const Vec<Pair<u32, u32>>& views, usize unit) const;
+    // The list stays short: one entry for each read of a header, not for each unit.
+    static bool using_seen(const Vec<Pair<u32, u32>>& views, Pair<u32, u32> at) {
+        return any_of(views, [&](Pair<u32, u32> v) { return at.second ? v.second == at.second : v.first == at.first; });
+    }
     static constexpr i64 pattern_pack_marker = -7;
     Type* pattern_pack(usize from, usize to);
     UnorderedSet<const StructDef*> deleted_ctor_classes_;
@@ -3882,12 +4289,31 @@ class Parser {
     UnorderedSet<const StructDef*> deleted_default_ctors_;
     UnorderedMap<const StructDef*, Vec<Func*>> deleted_dflt_;
     UnorderedMap<u32, Vec<Func*>> deleted_fns_;
+    struct DeletedIndex {
+        usize n = 0;
+        Func* last = nullptr;
+        Vec<Func*> free;
+        UnorderedMap<const StructDef*, Vec<Func*>> by_class;
+        // The friends that a class defines as deleted: only an operand that has the class among its associated ones finds them.
+        UnorderedMap<const StructDef*, Vec<Func*>> by_friend;
+        // The other functions of no class by the one enumeration or class that the first parameter takes.
+        UnorderedMap<const void*, Vec<Func*>> by_first;
+    };
+    UnorderedMap<u64, bool> takes_memo_;
+    UnorderedMap<u32, DeletedIndex> deleted_index_;
+    // The deleted functions with this name that are members of the class or of its bases, or of no class. A friend must
+    // belong to one of the associated classes.
+    Vec<Func*> deleted_for(u32 sym, const Vec<Func*>& all, Type* cls, const OperandKeys& first, const Vec<Type*>& associated);
     Vec<Func*> deleted_sms_;
     UnorderedSet<const Func*> deleted_specs_;
     UnorderedSet<const Func*> kept_specs_;
     UnorderedSet<const Func*> deleted_convs_;
     UnorderedMap<const TemplateDef*, Vec<String>> deleted_member_specs_;
     void note_deleted_template(TemplateDef* td, usize semi);
+    void note_template_view(const TemplateDef* seen, const TemplateDef* at) {
+        if (view_filter_ && cxx() && !at->runtime && depth() == 0)
+            tu_view_decls_[seen].push_back({static_cast<u32>(tu_count_), read_of_line(toks_[at->pos].loc().line)});
+    }
     void deleted_overload_check(const Vec<Func*>& cands, Func* best, const Vec<Expr*>& args, SrcLoc loc,
                                 const char* what, bool obj_first, bool copy_init);
     void deleted_operator_check(u32 sym, const Vec<Expr*>& operands, SrcLoc loc);
@@ -3907,6 +4333,7 @@ class Parser {
     Vec<DeclRange> decl_ranges_;
     usize first_pass_end_ = 0;
     u32 seq_at(usize pos) const;
+    const Entry* earlier_type(const Vec<Entry>& st, u32 sym, const Entry* e) const;
     u32 two_phase_at(const Entry* e, const Vec<Expr*>& args, Func* fs, TemplateDef* ts, usize found, SrcLoc loc);
     bool late_overload(u32 seq, u32 ns, u32 at, const Vec<Expr*>& args);
     void drop_unassociated_friends(Vec<Func*>& cands, const Vec<Expr*>& args);
@@ -4270,6 +4697,8 @@ class Parser {
     }
     Type* arith_conv(Type* a, Type* b);
     Expr* rvalue(Expr* e);
+    // Keeps an overload set until the target pointer type selects a function.
+    Expr* cast_init(Expr* e, Type* to) { return cast(e->kind == ExprKind::FuncRef && to->is_ptr() ? e : rvalue(e), to); }
     static bool lvalue_operand(const Expr* e);
     Expr* convert_arg(Expr* e, Type* to);
     Expr* promote_vararg(Expr* e);
@@ -4402,7 +4831,7 @@ class Parser {
     Expr* ub_check_expr(Expr* bad, u32 kind, u32 check, SrcLoc loc, const String& type, Expr* v, bool is_unsigned);
     Expr* fold_max0(Expr* v, SrcLoc loc);
     Expr* ub_index(Expr* base, Expr* idx, SrcLoc loc);
-    static bool has_vla(Type* t) { return t->kind == TypeKind::Array && (t->vla || has_vla(t->base)); }
+    static bool has_vla(Type* t) { return t->kind == TypeKind::Array && (t->vla() || has_vla(t->base)); }
     Expr* freeze_vla_bounds(Type* ty, SrcLoc loc);
     Expr* size_expr(Type* t);
     static Expr* unchecked(Expr* e);
@@ -4478,6 +4907,8 @@ class Parser {
     Expr* string_from_list(Expr* list, SrcLoc loc, bool direct = false);
     Var* owned_temp(Type* ty, SrcLoc loc);
     Expr* steal_temp(Expr* l, Expr* r);
+    // Gives the base subobject 'b' the value category of the whole object 'e'.
+    static Expr* as_category(Expr* b, const Expr* e) { return b->xvalue |= e->xvalue, b; }
     Expr* as_xvalue(Expr* x);
     Expr* as_const_source(Expr* x);
     bool member_moves(const Expr* m) const { return m->ty->is_owning() || m->ty->is_struct(); }
@@ -4708,6 +5139,12 @@ class Parser {
             return r;
         }
         Expr* val = args[1];
+        if (cxx() && val->kind == ExprKind::InitList && et->is_scalar() && val->args().size() <= 1) {
+            // '{}' is the zero value.
+            if (val->args().empty()) return r;
+            val = val->args()[0];
+            if (et->is_arith()) brace_narrowing(val, et);
+        }
         if (et->kind == TypeKind::Double || et->kind == TypeKind::Float) {
             Expr* cv = fold(cast(rvalue(val), et));
             if (cv->kind == ExprKind::Float && cv->fval == 0 && !std::signbit(cv->fval)) return r;
@@ -4885,6 +5322,10 @@ class Parser {
     }
     static bool lvalue_behind_comma(const Expr* e);
     bool arm_converts_to_class(Expr* x, Type* ct);
+    bool arm_matches_class(Expr* x, Type* ct);
+    static bool template_id_open(const TemplateDef* t, const Vec<TArg>& targs);
+    Func* sole_specialization(Func* ph);
+    String param_spelling(const TemplateDef* td) const;
     static bool both_xvalues(const Expr* a, const Expr* b) {
         return (a->xvalue || comma_last(a)->xvalue) && (b->xvalue || comma_last(b)->xvalue);
     }
@@ -5051,6 +5492,10 @@ class Parser {
         erase_if(cands, [&](Func* m) { return !m->is_static || hidden_friend(m); });
     }
     static Type* enclosing_class(Type* c) { return c->sd->outer ? c->sd->outer : c->sd->local_in; }
+    static bool local_to_member_fn(Type* c) {
+        while (c->sd->outer) c = c->sd->outer;
+        return c->sd->local_in != nullptr;
+    }
     static bool members_settled(Type* c) {
         if (!c || !c->is_struct() || c->sd->settled) return true;
         StructDef* sd = c->sd;
@@ -5067,7 +5512,7 @@ class Parser {
     bool templated_member(const Func* f) const;
     void using_member_templates(Type* cls, u32 name, Vec<TemplateDef*>& tds);
     bool via_using(const StructDef* sd, u32 name, const Type* base) const;
-    static void static_member_templates(Type* c, u32 name, Vec<TemplateDef*>& tds);
+    void static_member_templates(Type* c, u32 name, Vec<TemplateDef*>& tds);
     Expr* static_fn_ref(Vec<Func*>& cands, Vec<TemplateDef*>& tds, SrcLoc loc);
     Vec<TemplateDef*> first_base_member_templates(u32 name, bool static_only);
     Expr* primary_member_paths(const Token& id, const Entry* e, bool qualified, SrcLoc loc);
@@ -5425,10 +5870,11 @@ class Parser {
     bool guide_decl(TemplateDef* td);
     Var* nttp_address_or_float_global(TemplateDef* td, usize i, Expr* e, usize arg_at = 0, u8* ref_param = nullptr);
     Var* nttp_global(Type* ty, Var* to, i64 off);
+    void plain_ctor_name(usize k);
     bool skip_to_ctor_name(bool evaluate = false);
     void decl_defaults(TemplateDef* td, const Vec<TArg>& args, Vec<Var*>& params);
     Type* reparse_params(TemplateDef* td, Vec<Var*>& dp);
-    static bool names_incomplete(const Vec<TArg>& args);
+    bool names_incomplete(const Vec<TArg>& args) const;
     Type alias_fails_, alias_fails_surely_;
     bool trailing_names_param(TemplateDef* td);
     bool names_param(const TemplateDef* td, usize from, usize to);
@@ -5647,6 +6093,10 @@ class Parser {
     [[gnu::always_inline]] bool lib_attr_ahead() const;
     void file_scope_asm();
     void function_body(Func* f, Vec<Var*>& params);
+    // A body that stays unpacked keeps its nodes out of the arena that a unit frees.
+    static AstArena& body_arena(const Func* f) { return f->runtime || f->dispatcher || f->fp_thunk ? ast_arena : body_ast; }
+    void pack_bodies();
+    usize kept_nodes_[4] = {};
     Stmt* function_block(u32 fn_depth);
     struct OuterBody {
         Var *nrvo_var, *nrvo_flag;
@@ -5849,11 +6299,11 @@ class Parser {
     X(Vec<Type*>*, lambda_auto_types_) X(Vec<u8>*, lambda_auto_lvalues_) X(Vec<Type*>*, lambda_auto_arrays_)           \
     X(GenericLambda*, pattern_lambda_) X(Func*, default_arg_fn_) X(usize, temps_floor_) X(u32, cond_body_depth_)       \
     X(u32, cond_decl_depth_) X(int, conv_ctor_depth_) X(bool, in_pattern_) X(bool, sfinae_) X(bool, sfinae_fail_)      \
-    X(bool, spec_pending_) X(bool, no_exc_check_) X(bool, trait_in_context_)
+    X(bool, spec_pending_) X(bool, no_exc_check_) X(bool, trait_in_context_) X(AstArena*, ast_at)
 #define FTL_SOFT_FAIL_STATE(X) X(bool, qualified_call_) X(u8, conv_ref_) X(Type*, qual_obj_) X(QualSelf, qual_self_)
     struct SoftMark {
         SavedState st;
-        usize n_scopes, n_temps, n_queue, n_def, n_live, n_inst, n_pat, n_renamed, n_hidden, n_bodies, n_lazy;
+        usize n_scopes, n_temps, n_queue, n_def, n_live, n_inst, n_pat, n_vtmpl, n_renamed, n_hidden, n_bodies, n_lazy;
         Vec<LambdaCtx*> lambdas;
         jmp_buf jmp, *prev;
 #define X(type, member) type saved_##member;
@@ -5868,6 +6318,7 @@ class Parser {
         m.n_lazy = lazy_busy_.size();
         m.n_live = live_.size();
         m.n_inst = instantiating_.size(), m.n_pat = patterns_building_.size();
+        m.n_vtmpl = vtmpl_busy_.size();
         m.lambdas = lambdas_;
 #define X(type, member) m.saved_##member = member;
         FTL_SOFT_STATE(X) FTL_SOFT_FAIL_STATE(X)
@@ -5897,6 +6348,7 @@ class Parser {
         }
         if (instantiating_.size() > m.n_inst) instantiating_.resize(m.n_inst);
         if (patterns_building_.size() > m.n_pat) patterns_building_.resize(m.n_pat);
+        vtmpl_unwind(m.n_vtmpl);
         lambdas_ = std::move(m.lambdas);
         if (!(ok && keep)) {
             usize kept = m.n_queue;

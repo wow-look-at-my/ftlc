@@ -161,7 +161,7 @@ void rotate_loop(Function& f, Block* h) {
             Inst* x = phi[side][i->id] = sb.make(Op::Phi, i->ty, {i});
             for (Inst* v : incoming[k]) x->ops.push_back(v);
         }
-        s[side]->edit_insts([&](Vec<Inst*>& v) { v.insert(v.begin(), made.begin(), made.end()); });
+        s[side]->edit_insts([&](InstList& v) { v.insert(v.begin(), made.begin(), made.end()); });
     }
     for (Block* b : f.blocks)
         for (Inst* u : b->insts) {
@@ -254,7 +254,7 @@ bool eliminate_tail_recursion(Function& f) {
         acc = hb.make(Op::Phi, f.ret_ty, {IRBuilder(f).at_index(e, 0).constant(f.ret_ty, identity)});
     }
     rp.apply(f);
-    h->edit_insts([&](Vec<Inst*>& v) { v.insert(v.begin(), new_phis.begin(), new_phis.end()); });
+    h->edit_insts([&](InstList& v) { v.insert(v.begin(), new_phis.begin(), new_phis.end()); });
     for (auto& s : sites) {
         Block* p = s.pred;
         Inst* t = p->terminator();

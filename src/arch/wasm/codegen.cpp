@@ -269,7 +269,7 @@ class FuncGen {
         if (folded_.empty()) folded_.assign(n, 0);
         Vec<usize> at;
         for (const Block* b : f_.blocks) {
-            const Vec<Inst*>& insts = b->insts;
+            const auto& insts = b->insts;
             at.resize(insts.size());
             for (usize k = insts.size(); k-- > 0;) {
                 const Inst* i = insts[k];
@@ -895,7 +895,7 @@ class FuncGen {
     }
 
     const Inst* tail_call(const Block* b) {
-        const Vec<Inst*>& in = b->insts;
+        const auto& in = b->insts;
         if (!lex_options.optimize || f_.calls_setjmp || in.size() < 2 || in.back()->op != Op::Ret) return nullptr;
         const Inst *r = in.back(), *c = in[in.size() - 2];
         if (c->op != Op::Call || !c->callee || r->ops.size() > 1 || (r->ops.size() == 1 && r->ops[0] != c))

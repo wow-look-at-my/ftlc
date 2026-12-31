@@ -384,7 +384,7 @@ bool fold_fresh_local_loads(Function& f) {
         }
     }
     if (!changed) return false;
-    f.blocks[0]->edit_insts([&](Vec<Inst*>& v) { v.insert(v.begin(), consts.begin(), consts.end()); });
+    f.blocks[0]->edit_insts([&](InstList& v) { v.insert(v.begin(), consts.begin(), consts.end()); });
     rep.apply(f, true);
     return true;
 }
@@ -494,7 +494,7 @@ static bool trim_zero_fills(Function& f) {
             }
         }
     if (folded) {
-        f.blocks[0]->edit_insts([&](Vec<Inst*>& v) { v.insert(v.begin(), consts.begin(), consts.end()); });
+        f.blocks[0]->edit_insts([&](InstList& v) { v.insert(v.begin(), consts.begin(), consts.end()); });
         rep.apply(f, true);
     }
     return changed || folded;

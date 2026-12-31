@@ -169,7 +169,7 @@ void Parser::contract_result() {
     Var* r = post_exit_->result;
     if (ret_slot_) {
         r = new_temp(rt, loc);
-        r->at_ptr = ret_slot_, r->no_dtor = true;
+        r->more().at_ptr = ret_slot_, r->no_dtor = true;
     } else {
         r->is_temp = false;
         r->ty = rt;
@@ -314,7 +314,7 @@ void Parser::contract_exit(PostExit& x, Vec<Stmt*>& list, SrcLoc loc) {
 
 Parser::ContractBody* Parser::contract_body_begin() {
     const FuncContracts& c = *contracts_of(fn_);
-    auto* cb = arena().make<ContractBody>(ContractBody{post_exit_for(fn_), {}, peek().loc(), post_exit_});
+    auto* cb = node_arena().make<ContractBody>(ContractBody{post_exit_for(fn_), {}, peek().loc(), post_exit_});
     if (!fn_->is_ctor) contract_checks(ContractKind::Pre, cb->list);
     if (c.post && fn_->method != S_dtor) post_exit_ = &cb->exit;
     if (post_exit_ == &cb->exit && !fn_->cls && !fn_->ns && interner().name(fn_->name) == "main") {
@@ -326,7 +326,7 @@ Parser::ContractBody* Parser::contract_body_begin() {
 }
 
 Parser::ContractBody* Parser::post_exit_begin(Func* f) {
-    auto* cb = arena().make<ContractBody>(ContractBody{post_exit_for(f), {}, {}, post_exit_});
+    auto* cb = node_arena().make<ContractBody>(ContractBody{post_exit_for(f), {}, {}, post_exit_});
     post_exit_ = &cb->exit;
     return cb;
 }
@@ -347,7 +347,7 @@ void Parser::check_undefined_contracts() {
             todo.push_back({f, c.at});
     std::ranges::sort(todo, {}, &Pair<const Func*, usize>::second);
     for (auto [f, at] : todo) {
-        Func* g = arena().make<Func>(*f);
+        Func* g = node_arena().make<Func>(*f);
         contracts_[g] = contracts_.at(f);
         SavedState s = save();
         PostExit x = post_exit_for(g);

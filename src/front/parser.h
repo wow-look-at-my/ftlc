@@ -9,6 +9,8 @@
 namespace Ftl {
 
 Program parse(LexResult& lx, usize user_start, bool cxx);
+// Frees the parser's own tables. The program's nodes stay.
+void release_parser();
 
 struct ParseSetup {
     const Vec<u8>* main_lines = nullptr;
@@ -17,7 +19,9 @@ struct ParseSetup {
     const Vec<Pair<u32, u32>>* foreign_reads = nullptr;
     const Vec<Vec<u32>>* unit_reads = nullptr;
     const Vec<Vec<u32>>* exact_reads = nullptr;
+    const Vec<Vec<Pair<u32, SrcLoc>>>* read_at = nullptr;
     const Vec<u8>* unit_langs = nullptr;
+    const Vec<Vec<String>>* unit_includes = nullptr;
     usize c_lib_begin = 0, c_lib_end = 0;
     bool main_optional = false;
 };

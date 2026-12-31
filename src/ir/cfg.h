@@ -213,6 +213,21 @@ Block* split_edge(Function& f, Block* b, usize k);
 void split_critical_edges(Function& f);
 void compact_ids(Function& f);
 void release_body(Function& f);
+void drop_body(Function& f);
+// From now on the memory of a released body becomes zero, so that it takes no room in the cold store.
+void clear_released_bodies(bool on);
+// Frees the instructions and blocks that nothing in 'f' refers to. No caller can hold a pointer to one of them.
+void sweep_body(Function& f);
+void gather_lists(Function& f);
+// Copies the body to pages of the right size, in the arena or in free pages.
+void move_body(Function& f, Arena* into = nullptr, bool recycle = true);
+// The same, next to the bodies that this thread finished before.
+void finish_body(Function& f);
+void move_to_sections(Module& m, const Vec<Function*>& funcs, const Vec<u32>& section, u32 sections,
+                      const std::function<void(Function&, usize)>& before);
+void start_section(u32 section);
+// Each body of the section is finished.
+void end_section();
 void compute_loop_depth(Function& f);
 
 void compute_block_freq(Function& f);

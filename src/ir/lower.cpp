@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "ir/lower.h"
+#include "front/body_pack.h"
 
 #include "front/unsupported.h"
 #include "ir/alias.h"
@@ -265,11 +266,56 @@ struct LoweredRefs {
     Vec<const Var*> undefined;
 };
 
+// The functions to lower, in the order of their memory. A function that a sweep finds behind its position waits for the
+// next sweep. So the cold store restores a block once for each sweep, not once for each function.
+class Sweep {
+   public:
+    struct Item {
+        const u8* at;
+        Func* f;
+        Function* irf;
+        LoweredRefs* out;
+        bool operator<(const Item& o) const { return at > o.at; }
+    };
+    void add(Item x) {
+        Guard lock(mu_);
+        Vec<Item>& to = x.at >= at_ ? now_ : next_;
+        to.push_back(x), std::push_heap(to.begin(), to.end());
+        if (waiting_) more_.notify_one();
+    }
+    // Waits for a function. False: all of them are done.
+    bool take(Item& x) {
+        std::unique_lock<Mutex> lock(mu_);
+        ++waiting_;
+        more_.wait(lock, [&] { return !now_.empty() || !next_.empty() || !busy_; });
+        --waiting_;
+        if (now_.empty()) now_.swap(next_), at_ = nullptr;
+        if (now_.empty()) return more_.notify_all(), false;
+        std::pop_heap(now_.begin(), now_.end());
+        x = take_back(now_), at_ = x.at;
+        ++busy_;
+        return true;
+    }
+    void done() {
+        Guard lock(mu_);
+        if (!--busy_) more_.notify_all();
+    }
+
+   private:
+    std::condition_variable more_;
+    Mutex mu_;
+    Vec<Item> now_, next_;
+    const u8* at_ = nullptr;
+    usize busy_ = 0, waiting_ = 0;
+};
+
 struct LowerShared {
     Program& prog;
     LowerOptions opts;
     Module mod{};
     Mutex mu{};
+    // Each function is cleaned when it is lowered.
+    bool early_clean = false;
     UnorderedMap<const Type*, i32> dbg_types{};
     struct Node {
         Function* irf;
@@ -285,6 +331,7 @@ struct LowerShared {
     std::deque<LoweredRefs> ref_store{};
     UnorderedMap<Function*, Vec<Pair<Inst*, String>>> ub_sites{};
     Atomic<TaskQueue*> helpers{nullptr};
+    Sweep* sweep = nullptr;
     static const Node& node_of(const Func* f) { return *static_cast<const Node*>(f->lower_node); }
     LoweredRefs* new_refs(Func* f) {
         LoweredRefs* r = &ref_store.emplace_back();
@@ -366,10 +413,11 @@ class Lowerer {
         mod.strings = std::move(*prog.strings);
         mod.string_used.assign(mod.strings.size(), false);
         mod.global_uses_ready = true;
+        mod.large = prog.funcs.size() > large_program;
         for (usize k = 0; k < prog.globals.size(); ++k) prog.globals[k]->id = i32(k);
         for (Var* v : prog.global_aliases) {
-            Var* t = v->alias;
-            while (t->alias) t = t->alias;
+            Var* t = v->alias();
+            while (t->alias()) t = t->alias();
             v->id = t->id;
         }
         auto weak_undef = [](const Func* f) {
@@ -385,7 +433,7 @@ class Lowerer {
         for (Var* g : prog.globals) {
             Global& gl = mod.globals.emplace_back();
             gl.name = String(interner().name(g->name));
-            gl.data = std::move(g->data);
+            gl.data = g->data.take();
             gl.size = u32(max<usize>(g->ty->size, gl.data.size()));
             u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1;
             gl.align = max<u32>(max<u32>(g->ty->align, g->align), by_size);
@@ -417,7 +465,21 @@ class Lowerer {
             if (prog.main) l.func_of(prog.main);
             for (Func* r : prog.roots) l.func_of(r);
         }
-        for (usize done = 0; done < sh.created.size();) {
+        sh.early_clean = mod.large && opts.lifetime_marks && !opts.debug && !prog.ubsan;
+        if (Cold::active()) {
+            Sweep sweep;
+            for (Func* f : sh.created) sweep.add({f->body.bytes(), f, LowerShared::node_of(f).irf, sh.new_refs(f)});
+            sh.sweep = &sweep;
+            run_on_workers(usize(jobs()) - 1, [&] {
+                for (Sweep::Item x; sweep.take(x); sweep.done())
+                    catch_worker_fatal([&] {
+                        Lowerer l(sh, *x.out);
+                        l.lower_func(x.f, x.irf);
+                    });
+            });
+            sh.sweep = nullptr;
+            report_worker_fatal();
+        } else for (usize done = 0; done < sh.created.size();) {
             Vec<Func*> wave(sh.created.begin() + done, sh.created.end());
             Vec<LoweredRefs*> out;
             Vec<Function*> irf;
@@ -466,6 +528,7 @@ class Lowerer {
         lower_host_names(prog, mod,
                          [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; });
 #endif
+        if (debug_env().splits) list_missed_definitions(prog, undefined, undefined_vars);
         if (!undefined_vars.empty() && opts.link) report_undefined_vars(undefined_vars);
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
@@ -542,6 +605,32 @@ class Lowerer {
             return l;
         return SrcLoc{l.line, u32(k + 1)};
     }
+    // FTLC_SPLITS=1 also lists each undefined name that some unit defines with other types.
+    static void list_missed_definitions(const Program& prog, const Vec<Pair<Func*, Func*>>& fns, const Vec<Pair<const Var*, Func*>>& vars) {
+        UnorderedMap<u32, Vec<const Func*>> bodies;
+        UnorderedMap<u32, const Var*> globals;
+        for (const Func* f : prog.funcs)
+            if (f->body && !f->runtime && !f->inst_of) bodies[f->name].push_back(f);
+        for (const Var* v : prog.globals)
+            if (!v->undefined) globals.try_emplace(v->name, v);
+        UnorderedSet<const void*> said;
+        auto show = [&](const void* p, const String& what, SrcLoc a, SrcLoc b) {
+            if (said.insert(p).second) std::fputs(("missed " + what + ": " + diag_where(a) + " | " + diag_where(b) + "\n").c_str(), stderr);
+        };
+        for (auto [g, user] : fns)
+            if (auto it = bodies.find(g->name); it != bodies.end())
+                for (const Func* f : it->second)
+                    if (f->ref_qual == g->ref_qual && Types::signature(f) == Types::signature(g)
+                        && std::ranges::equal(f->ty->params, g->ty->params, [](Type* a, Type* b) {
+                               if (a->kind == TypeKind::Ref && b->kind == TypeKind::Ref) a = Types::unqual(a->base), b = Types::unqual(b->base);
+                               return a == b || (!a->is_enum && !b->is_enum && Types::display(a) == Types::display(b));
+                           })
+                        && (!f->cls || !f->cls->sd->outer || !g->cls || !g->cls->sd->outer
+                            || Types::display(f->cls->sd->outer) == Types::display(g->cls->sd->outer)))
+                        show(g, Types::signature(g), g->loc, f->loc);
+        for (auto [v, user] : vars)
+            if (auto it = globals.find(v->name); it != globals.end()) show(v, String(interner().name(v->name)), v->loc, it->second->loc);
+    }
     [[noreturn]] static void report_undefined_vars(const Vec<Pair<const Var*, Func*>>& uses) {
         UnorderedSet<const Var*> said;
         for (auto [v, user] : uses) {
@@ -554,60 +643,75 @@ class Lowerer {
         }
         diag_finish();
     }
-    static void report_one_undefined(Program& prog, Func* g, Func* user, const Vec<String>* units) {
-        if (diag_error_limit_reached()) return;
-        String sig = Types::signature(g);
-        StringView name = interner().name(g->name);
+    // The functions with a body by name, and the names that a message can suggest.
+    struct DefinedNames {
+        UnorderedMap<u32, Vec<Func*>> by_name;
+        Vec<u32> names;
+        static bool suggested(const Func* f) { return f->loc.line && !f->dispatch_of(); }
+        explicit DefinedNames(const Program& prog) {
+            UnorderedSet<u32> seen;
+            for (Func* f : prog.funcs)
+                if (f->body && !f->runtime) {
+                    by_name[f->name].push_back(f);
+                    if (suggested(f) && seen.insert(f->name).second) names.push_back(f->name);
+                }
+        }
+    };
+    static UndefinedNote describe_undefined(DefinedNames& defined, const Func* g, Func* user, bool suggest) {
+        UndefinedNote r;
+        r.sig = Types::signature(g), r.name = interner().name(g->name), r.at = name_loc(g->loc, g);
         const Expr* use = user && !user->runtime ? use_in(user->body, g) : nullptr;
-        if (use && !use->loc.line) use = nullptr;
-        if (const AbsentFacility* what = g->runtime || !g->cls ? absent_facility(name) : nullptr)
-            fatal_absent(use ? name_loc(use->loc, g) : SrcLoc{}, name, *what,
-                         user && user->runtime ? Types::signature(user).c_str() : nullptr);
-        Func* best = nullptr;
+        if (use && use->loc.line) r.use = name_loc(use->loc, g), r.user = Types::signature(user);
+        if (user && user->runtime) r.via = Types::signature(user);
+        r.absent = g->runtime || !g->cls ? absent_facility(r.name) : nullptr;
+        const Func* best = nullptr;
         auto dist = [&](const Func* f) {
             return std::abs(long(f->ty->params.size()) - long(g->ty->params.size()));
         };
-        for (Func* f : prog.funcs)
-            if (f != g && f->body && !f->runtime && f->name == g->name && (!best || dist(f) < dist(best)))
-                best = f;
-        if (!best) {
-            Suggester sg(name.data(), name.size());
-            for (Func* f : prog.funcs)
-                if (f->body && !f->runtime && f->loc.line && !f->dispatch_of) {
-                    StringView n = interner().name(f->name);
-                    sg.consider(n.data(), n.size());
-                }
+        if (auto it = defined.by_name.find(g->name); it != defined.by_name.end())
+            for (const Func* f : it->second)
+                if (f != g && (!best || dist(f) < dist(best))) best = f;
+        if (!best && suggest) {
+            Suggester sg(r.name.data(), r.name.size());
+            for (u32 n : defined.names) {
+                StringView s = interner().name(n);
+                sg.consider(s.data(), s.size());
+            }
             if (sg.found())
-                for (Func* f : prog.funcs)
-                    if (f->body && !f->runtime && f->loc.line && interner().name(f->name) == sg.best()) {
-                        best = f;
+                for (u32 n : defined.names)
+                    if (interner().name(n) == sg.best()) {
+                        best = *find_if(defined.by_name[n], &DefinedNames::suggested);
                         break;
                     }
         }
         if (best) {
-            String bsig = Types::signature(best);
-            SrcLoc def = best->def_loc.line ? best->def_loc : best->loc;
-            if (bsig == sig)
-                diag_help(
-                    "'{}' is defined at {}, but its parameter types are classes that file defines differently",
-                    bsig, diag_where(def));
-            else diag_help("did you mean '{}' (defined at {})?", bsig, diag_where(def));
+            r.best = Types::signature(best), r.best_at = diag_where(best->def_loc.line ? best->def_loc : best->loc);
+            r.differs = r.best == r.sig;
         }
         String where = diag_where(g->loc);
         StringView file = StringView(where).substr(0, where.rfind(':'));
         file = file.substr(file.rfind('/') + 1);
         usize dot = file.rfind('.');
-        if (!best && !g->runtime && dot != StringView::npos && file.substr(dot + 1).starts_with('h'))
+        r.header = !g->runtime && dot != StringView::npos && file.substr(dot + 1).starts_with('h');
+        return r;
+    }
+    static void report_one_undefined(const UndefinedNote& r, const Vec<String>* units) {
+        if (diag_error_limit_reached()) return;
+        if (r.absent) fatal_absent(r.use, r.name, *r.absent, r.via.empty() ? nullptr : r.via.c_str());
+        if (r.differs)
+            diag_help("'{}' is defined at {}, but its parameter types are classes that file defines differently", r.best, r.best_at);
+        else if (!r.best.empty()) diag_help("did you mean '{}' (defined at {})?", r.best, r.best_at);
+        else if (r.header)
             diag_help("if a library defines it, add the library's sources to the command (FTLC does not link prebuilt "
                       "libraries)");
-        if (use) diag_secondary(name_loc(use->loc, g), 0, "used here, in '{}'", Types::signature(user));
+        if (r.use.line) diag_secondary(r.use, 0, "used here, in '{}'", r.user);
         if (units && !units->empty()) {
             String list;
             for (usize k = 0; k < units->size() && k < 4; ++k) list += (k ? ", " : "") + (*units)[k];
             if (units->size() > 4) list += ", and " + std::to_string(units->size() - 4) + " more";
             diag_note("defined by none of the %zu units linked: %s", units->size(), list.c_str());
         }
-        error(name_loc(g->loc, g), "'{}' is declared but never defined", sig);
+        error(r.at, "'{}' is declared but never defined", r.sig);
     }
 
    private:
@@ -637,7 +741,7 @@ class Lowerer {
         if (line != dbg_line_) dbg_line_ = line, dbg_marks_.push_back({f_->next_id, line});
     }
     void finish_lines() {
-        Vec<u32>& lines = f_->lines;
+        Vec<u32>& lines = f_->lines.own();
         lines.assign(usize(max(f_->next_id, 1)), 0);
         for (usize k = 0; k < dbg_marks_.size(); ++k) {
             usize from = usize(dbg_marks_[k].first),
@@ -668,7 +772,7 @@ class Lowerer {
     Vec<Inst*> setjmp_marks_;
 
     Function* make_ir_function(Func* f) {
-        Function* irf = arena().make<Function>();
+        Function* irf = function_arena().make<Function>();
         irf->name = String(interner().name(f->name));
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
@@ -681,7 +785,7 @@ class Lowerer {
             irf->ret_align = u8(std::min<u32>(f->ty->base->align, 16));
             irf->sret_size = f->ty->base->size;
         }
-        if (f->body && !f->va && !f->dispatcher && !f->runtime)
+        if (f->body && !f->va() && !f->dispatcher && !f->runtime)
             for (usize i = f->hidden; i < f->ty->params.size(); ++i) {
                 Type* p = f->ty->params[i];
                 SmallVec<Function::RetPiece, 2> ps;
@@ -691,7 +795,7 @@ class Lowerer {
                     irf->arg_pieces.push_back(
                         {static_cast<u8>(i), u8(max<u32>(p->align, 8)), rp});
             }
-        if (f->va) irf->params.push_back(Ty::I64);
+        if (f->va()) irf->params.push_back(Ty::I64);
         irf->is_runtime = f->runtime;
         irf->c_runtime = f->c_runtime;
         irf->grows = f->runtime && f->name && (f->name == prog_.vec_grow[0] || f->name == prog_.vec_grow[1]);
@@ -753,6 +857,7 @@ class Lowerer {
         slot.store(arena().make<LowerShared::Node>(LowerShared::Node{irf, index}), std::memory_order_release);
         if (!f->body) return irf;
         sh_.created.push_back(f);
+        if (Sweep* w = sh_.sweep) return w->add({f->body.bytes(), f, irf, sh_.new_refs(f)}), irf;
         if (TaskQueue* h = sh_.helpers.load(std::memory_order_relaxed)) {
             LoweredRefs* out = sh_.new_refs(f);
             lock.unlock();
@@ -778,7 +883,7 @@ class Lowerer {
     static bool fresh_temporary(const Expr* a) {
         if (a->kind != ExprKind::AddrOf || a->a->kind != ExprKind::Var) return false;
         const Var* v = a->a->var;
-        return v->prvalue && !v->global && !v->at_ptr;
+        return v->prvalue && !v->global && !v->at_ptr();
     }
     Inst* iconst(i64 v, Ty ty) {
         Inst* i = emit(Op::Const, ty);
@@ -1064,11 +1169,11 @@ class Lowerer {
             f->decl_line = decl;
             mark_line(decl);
         }
-        if (!src->fp_table.empty()) {
+        if (!src->fp_table().empty()) {
             i64 top = 0;
-            for (auto [id, t] : src->fp_table) top = max(top, id);
-            f->fnptr_table.assign(usize(top) + 1, func_of(src->fp_table[0].second));
-            for (auto [id, t] : src->fp_table) f->fnptr_table[id] = func_of(t);
+            for (auto [id, t] : src->fp_table()) top = max(top, id);
+            f->fnptr_table.assign(usize(top) + 1, func_of(src->fp_table()[0].second));
+            for (auto [id, t] : src->fp_table()) f->fnptr_table[id] = func_of(t);
         }
         vol_objs_ = prog_.has_volatile || src->vol_locals
             || (src->c_runtime && prog_.cxx && (src->rt_vol || prog_.rt_vol_global));
@@ -1080,7 +1185,7 @@ class Lowerer {
         for (Var* v : src->locals) v->id = id++;
         slots_.resize(id, nullptr);
         for (Var* v : src->locals)
-            if (!v->alias && !v->in_return_slot && !v->at_ptr) {
+            if (!v->alias() && !v->in_return_slot && !v->at_ptr()) {
                 slots_[v->id] = new_alloca(v->ty->size, max<u32>(v->ty->align, v->align));
                 if (v->is_temp == Var::call_copy) [[unlikely]] slots_[v->id]->call_copy = true;
             }
@@ -1102,7 +1207,7 @@ class Lowerer {
             if (a->ty == Ty::F32) a = emit(Op::FExt, Ty::F64, {a});
         for (Var* v : src->locals) {
             Var* a = v;
-            while (a->alias) a = a->alias;
+            while (a->alias()) a = a->alias();
             if (a != v && a->global) {
                 slots_[v->id] = var_addr(a);
             } else if (a != v && !a->in_return_slot) {
@@ -1124,7 +1229,8 @@ class Lowerer {
             alloca_mark->callee = func_of(prog_.alloca_mark);
         }
         dbg_body_ = dbg_;
-        stmt(src->body);
+        BodyView body(src->body);
+        stmt(body.get());
         const Pair<i64, SrcLoc>* missing = nullptr;
         for (const Pair<i64, SrcLoc>& u : label_uses_)
             if (!labels_defined_.contains(u.first)
@@ -1157,7 +1263,7 @@ class Lowerer {
         Block* last = cur_;
         Vec<Var*> zeroed;
         for (Var* v : src->locals)
-            if (v->ty->needs_zero_init() && !v->alias && !v->in_return_slot && !v->at_ptr
+            if (v->ty->needs_zero_init() && !v->alias() && !v->in_return_slot && !v->at_ptr()
                 && (saw_goto_ || !decl_lowered_[v->id])
                 && !contains(src->params, v))
                 zeroed.push_back(v);
@@ -1167,7 +1273,7 @@ class Lowerer {
         usize before = entry->insts.size();
         for (usize k = 0; k < zeroed.size(); ++k)
             if (fill_block[k] == entry) zero_owning(slots_[zeroed[k]->id], zeroed[k]->ty);
-        entry->edit_insts([&](Vec<Inst*>& v) {
+        entry->edit_insts([&](InstList& v) {
             std::rotate(v.begin() + zero_at, v.begin() + before, v.end());
         });
         Vec<Pair<i32, u32>> elsewhere;
@@ -1188,12 +1294,14 @@ class Lowerer {
             usize n0 = b->insts.size();
             for (; g < elsewhere.size() && elsewhere[g].first == b->id; ++g)
                 zero_owning(slots_[zeroed[elsewhere[g].second]->id], zeroed[elsewhere[g].second]->ty);
-            b->edit_insts([&](Vec<Inst*>& v) { std::rotate(v.begin(), v.begin() + n0, v.end()); });
+            b->edit_insts([&](InstList& v) { std::rotate(v.begin(), v.begin() + n0, v.end()); });
         }
         cur_ = last;
         if (names_addr_) f->global_uses = scan_global_uses(*f, prog_.globals.size());
         if (opts_.call_scan) {
-            u8 vec = 0, s = scan_calls(*f, f->lowered_callees, vec);
+            Vec<Function*> callees;
+            u8 vec = 0, s = scan_calls(*f, callees, vec);
+            f->lowered_callees = std::move(callees);
             f->lowered_scan = s & scan_mem_size_load ? 0 : s | (vec ? scan_vector_insts : 0) | scan_taken;
         }
         if (!ub_sites_.empty()) [[unlikely]]
@@ -1205,6 +1313,7 @@ class Lowerer {
             if (rt && f->ret_ty != Ty::None && (rt->is_scalar() || rt->kind == TypeKind::Ref))
                 f->debug_vars.push_back({String(), nullptr, rt, -1, 0, 0, false, false});
         }
+        if (sh_.early_clean) clean_lowered(*f, prog_.globals.size(), prog_.has_coroutines);
     }
 
     void debug_vars(Func* src, Function* f) {
@@ -1425,7 +1534,7 @@ class Lowerer {
         for (Inst* i : entry_->insts)
             if (pinned.contains(i)) locals.push_back(i);
         for (Inst* call : setjmps_) {
-            const Vec<Inst*>& insts = call->block->insts;
+            const auto& insts = call->block->insts;
             auto at = usize(find(insts, call) - insts.begin()) + 1;
             for (usize k = 0; k < locals.size(); k += 6) {
                 Inst* bar = f_->new_inst(Op::Syscall, Ty::I64);
@@ -1545,7 +1654,7 @@ class Lowerer {
     Vec<Dispatch> dispatches_;
     void computed_goto(Stmt* s) {
         Inst* v = value(s->expr);
-        const Vec<u32>& ls = src_->label_addrs;
+        const Vec<u32>& ls = src_->label_addrs();
         if (ls.empty()) fatal(s->loc, "computed goto in a function without label addresses");
         Inst* k = const_table_index(v);
         const Var* table = k ? prog_.globals[v->ops[0]->ops[0]->imm] : nullptr;
@@ -1632,7 +1741,7 @@ class Lowerer {
     void switch_term(Inst* v, const Vec<SwitchCase>& cases, Block* dflt) {
         Inst* t = emit(Op::Switch, Ty::None, {v});
         t->imm = i64(f_->switches.size());
-        Vec<IR::SwitchCase>& table = f_->switch_cases;
+        Vec<IR::SwitchCase>& table = f_->switch_cases.own();
         auto begin = u32(table.size());
         link(cur_, dflt);
         for (const SwitchCase& c : cases) {
@@ -2135,7 +2244,24 @@ class Lowerer {
         if (n.size() < 15 || n[0] != '_' || (n[14] != 'v' && n[14] != 'y' && n[14] != 'z')
             || !n.starts_with("__builtin_ftl_"))
             return nullptr;
+        // A macro of the program can select the immediate with a conditional, and the parser leaves that unfolded.
+        auto literal = [](this auto& self, const Expr* x) -> std::optional<i64> {
+            if (x->kind == ExprKind::Int) return x->ival;
+            if (x->kind != ExprKind::Cast && x->kind != ExprKind::Cond && x->kind != ExprKind::Shl && x->kind != ExprKind::BitOr)
+                return {};
+            auto a = self(x->a);
+            if (!a || !x->ty->is_integer()) return {};
+            if (x->kind == ExprKind::Cond) return self(*a ? x->b : x->c);
+            if (x->kind != ExprKind::Cast) {
+                auto b = self(x->b);
+                return !b ? b : x->kind == ExprKind::BitOr ? *a | *b : i64(u64(*a) << (*b & 63));
+            }
+            if (x->ty->kind == TypeKind::Bool) return *a != 0;
+            u32 s = 64 - 8 * u32(min<i64>(x->ty->size, 8));
+            return x->ty->is_unsigned() ? i64(u64(*a) << s >> s) : i64(u64(*a) << s) >> s;
+        };
         auto constant = [&](Expr* a) {
+            if (auto v = literal(a)) return *v;
             Inst* c = value(a);
             if (!c->is_const())
                 fatal(e->loc, "the intrinsic's immediate argument (a predicate, shift, selector or scale) must be an "
@@ -2499,8 +2625,8 @@ class Lowerer {
                   String(interner().name(v->name)), String(interner().name(src_->name)));
 #endif
         Var* a = v;
-        while (a->alias) a = a->alias;
-        if (a->at_ptr) return load(a->at_ptr->ty, slots_[a->at_ptr->id]);
+        while (a->alias()) a = a->alias();
+        if (a->at_ptr()) return load(a->at_ptr()->ty, slots_[a->at_ptr()->id]);
         return slots_[v->id];
     }
     Inst* addr(Expr* e) {
@@ -3362,8 +3488,16 @@ class Lowerer {
 
 Module lower(Program& prog, const LowerOptions& opts) { return Lowerer::run(prog, opts); }
 
-void report_undefined(Program& prog, const Vec<UndefinedUse>& undefined, const Vec<String>* units) {
-    for (const UndefinedUse& u : undefined) Lowerer::report_one_undefined(prog, u.fn, u.user, units);
+Vec<UndefinedNote> describe_undefined(const Program& prog, const Vec<UndefinedUse>& undefined) {
+    // A link that misses this many functions misses files, not a letter in a name.
+    constexpr usize suggest_max = 64;
+    Lowerer::DefinedNames defined(prog);
+    Vec<UndefinedNote> out;
+    for (const UndefinedUse& u : undefined) out.push_back(Lowerer::describe_undefined(defined, u.fn, u.user, undefined.size() <= suggest_max));
+    return out;
+}
+void report_undefined(const Vec<UndefinedNote>& undefined, const Vec<String>* units) {
+    for (const UndefinedNote& r : undefined) Lowerer::report_one_undefined(r, units);
     diag_finish();
 }
 

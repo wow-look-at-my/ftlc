@@ -91,7 +91,7 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
     }
     for (Block* b : f.blocks) {
         if (!target_has_x86_vector_ops || !any_v128) break;
-        const Vec<Inst*>& v = b->insts;
+        const auto& v = b->insts;
         for (usize k = 0; k < v.size(); ++k) {
             auto zero_at = [&](const Inst* st, i64& off) -> Inst* {
                 if (st->op != Op::Store || st->lifetime || !st->ops[1]->is_const(0)

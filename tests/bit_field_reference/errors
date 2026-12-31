@@ -1,0 +1,3 @@
+swap.cpp swap.cpp:5:38: error: cannot bind non-const lvalue reference of type 'unsigned int&' to a bit-field
+swap_one.cpp swap_one.cpp:11:13: error: cannot bind non-const lvalue reference of type 'unsigned int&' to a bit-field
+call.cpp call.cpp:11:9: error: cannot bind non-const lvalue reference of type 'unsigned int&' to a bit-field

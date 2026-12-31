@@ -1026,7 +1026,7 @@ struct RawLexer {
             define_line(at, "_setjmp setjmp");
             define_line(at, "_longjmp longjmp");
         }
-        if (h == "stdbool.h" && c && c_before_c23) {
+        if (h == "stdbool.h" && c && c_before_c23 && !includes_per_unit()) {
             define_line(at, "bool _Bool");
             define_line(at, "true 1");
             define_line(at, "false 0");
@@ -1061,6 +1061,17 @@ struct RawLexer {
                 rest = sp == StringView::npos ? StringView() : rest.substr(sp + 1);
                 define_line(at, word + " " + word);
             }
+    }
+
+    static bool includes_per_unit() { return lex_options.files && !lex_options.files->units.empty(); }
+    // The preprocessor defines the macros of a library header for each unit that reads this line.
+    void unit_include(Token t) {
+        t.kind = Tok::Hash;
+        toks.push_back(t);
+        t.kind = Tok::EmbedLit, t.line_start = false, t.ival = ProgramFiles::Builtin;
+        toks.push_back(t);
+        t.kind = Tok::Ident, t.sym = intern_name("<" + out.includes.back());
+        toks.push_back(t);
     }
 
     void define_line(const Token& at, StringView text) {
@@ -1988,6 +1999,7 @@ struct RawLexer {
                     p += kw;
                     if (program_file_include(t, kw == 12) || unknown_include(t)) continue;
                     include();
+                    if (includes_per_unit()) unit_include(t);
                     header_identity_macros(t);
                     continue;
                 }

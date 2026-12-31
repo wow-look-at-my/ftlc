@@ -44,5 +44,7 @@ This compiles and runs it; an unchanged file is not compiled again. A file whose
 - [How FTLC differs from GCC and Clang](differences.md): read before porting a project.
 - [Diagnostics, warnings and fixes](diagnostics.md)
 - [Library additions](library.md): FTLC's own headers and names, beyond the standard.
-- [Targets](targets.md), [plugins](plugins.md), [install, upgrade, remove](install.md), [build from source](build.md)
+
 - [For coding agents](agents.md), [changes](changes.md)
+
+To build Unreal Engine, read [its page](unreal.md).

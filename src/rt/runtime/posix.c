@@ -410,11 +410,11 @@ int pipe(int* fds);
 int pipe2(int* fds, int flags);
 int dup2(int fd, int to);
 int stat(const char* path, struct stat* st);
-int S_ISLNK(unsigned m) { return (m & 0170000) == 0120000; }
-int S_ISCHR(unsigned m) { return (m & 0170000) == 0020000; }
-int S_ISBLK(unsigned m) { return (m & 0170000) == 0060000; }
-int S_ISFIFO(unsigned m) { return (m & 0170000) == 0010000; }
-int S_ISSOCK(unsigned m) { return (m & 0170000) == 0140000; }
+_Bool S_ISLNK(unsigned m) { return (m & 0170000) == 0120000; }
+_Bool S_ISCHR(unsigned m) { return (m & 0170000) == 0020000; }
+_Bool S_ISBLK(unsigned m) { return (m & 0170000) == 0060000; }
+_Bool S_ISFIFO(unsigned m) { return (m & 0170000) == 0010000; }
+_Bool S_ISSOCK(unsigned m) { return (m & 0170000) == 0140000; }
 int mkdir(const char* path, unsigned mode);
 int rmdir(const char* path);
 int unlink(const char* path);
@@ -563,10 +563,10 @@ struct sockaddr_storage { sa_family_t ss_family; char __ss_padding[118]; unsigne
 struct in_addr { in_addr_t s_addr; };
 struct ip_mreq { struct in_addr imr_multiaddr; struct in_addr imr_interface; };
 struct sockaddr_in { sa_family_t sin_family; in_port_t sin_port; struct in_addr sin_addr; unsigned char sin_zero[8]; };
-struct in6_addr { unsigned char s6_addr[16]; };
+struct in6_addr { union { unsigned char s6_addr[16]; unsigned short s6_addr16[8]; unsigned int s6_addr32[4]; }; };
 struct ipv6_mreq { struct in6_addr ipv6mr_multiaddr; unsigned int ipv6mr_interface; };
-const struct in6_addr in6addr_any = {{0}};
-const struct in6_addr in6addr_loopback = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
+const struct in6_addr in6addr_any = {{{0}}};
+const struct in6_addr in6addr_loopback = {{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}};
 int IN6_IS_ADDR_UNSPECIFIED(const struct in6_addr* a) { static const unsigned char z[16]; return !memcmp(a, z, 16); }
 int IN6_IS_ADDR_LOOPBACK(const struct in6_addr* a) {
   static const unsigned char l[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
@@ -575,6 +575,12 @@ int IN6_IS_ADDR_LOOPBACK(const struct in6_addr* a) {
 int IN6_IS_ADDR_LINKLOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xfe && (a->s6_addr[1] & 0xc0) == 0x80; }
 int IN6_IS_ADDR_SITELOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xfe && (a->s6_addr[1] & 0xc0) == 0xc0; }
 int IN6_IS_ADDR_MULTICAST(const struct in6_addr* a) { return a->s6_addr[0] == 0xff; }
+int IN6_IS_ADDR_MC_NODELOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 0xf) == 1; }
+int IN6_IS_ADDR_MC_LINKLOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 0xf) == 2; }
+int IN_MULTICAST(unsigned a) { return (a & 0xf0000000u) == 0xe0000000u; }
+int IN6_IS_ADDR_MC_SITELOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 0xf) == 5; }
+int IN6_IS_ADDR_MC_ORGLOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 0xf) == 8; }
+int IN6_IS_ADDR_MC_GLOBAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 0xf) == 0xe; }
 int IN6_IS_ADDR_V4MAPPED(const struct in6_addr* a) {
   static const unsigned char m[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
   return !memcmp(a, m, 12);
@@ -582,6 +588,36 @@ int IN6_IS_ADDR_V4MAPPED(const struct in6_addr* a) {
 struct sockaddr_in6 {
   sa_family_t sin6_family; in_port_t sin6_port; unsigned int sin6_flowinfo; struct in6_addr sin6_addr;
   unsigned int sin6_scope_id;
+};
+struct ip {
+  unsigned int ip_hl : 4, ip_v : 4; unsigned char ip_tos; unsigned short ip_len, ip_id, ip_off; unsigned char ip_ttl, ip_p;
+  unsigned short ip_sum; struct in_addr ip_src, ip_dst;
+};
+struct iphdr {
+  unsigned int ihl : 4, version : 4; unsigned char tos; unsigned short tot_len, id, frag_off; unsigned char ttl, protocol;
+  unsigned short check; unsigned int saddr, daddr;
+};
+struct icmp {
+  unsigned char icmp_type, icmp_code;
+  unsigned short icmp_cksum;
+  union {
+    unsigned char icmp_pptr;
+    struct in_addr icmp_gwaddr;
+    struct { unsigned short icmp_id, icmp_seq; };
+    unsigned int icmp_void;
+    struct { unsigned short icmp_pmvoid, icmp_nextmtu; };
+    struct { unsigned char icmp_num_addrs, icmp_wpa; unsigned short icmp_lifetime; };
+  };
+  union {
+    struct { unsigned int icmp_otime, icmp_rtime, icmp_ttime; };
+    struct ip icmp_ip;
+    unsigned int icmp_mask;
+    unsigned char icmp_data[1];
+  };
+};
+struct icmphdr {
+  unsigned char type, code; unsigned short checksum;
+  union { struct { unsigned short id, sequence; } echo; unsigned int gateway; struct { unsigned short __ftl_unused, mtu; } frag; } un;
 };
 struct sockaddr_un { sa_family_t sun_family; char sun_path[108]; };
 struct linger { int l_onoff; int l_linger; };
@@ -606,8 +642,20 @@ struct ifaddrs {
   struct ifaddrs* ifa_next; char* ifa_name; unsigned int ifa_flags; struct sockaddr* ifa_addr;
   struct sockaddr* ifa_netmask; struct sockaddr* ifa_ifu; void* ifa_data;
 };
+struct sockaddr_nl { sa_family_t nl_family; unsigned short nl_pad; unsigned nl_pid, nl_groups; };
+struct ifreq {
+  char ifr_name[16];
+  union {
+    struct sockaddr ifr_addr, ifr_dstaddr, ifr_broadaddr, ifr_netmask, ifr_hwaddr;
+    short ifr_flags; int ifr_ifindex, ifr_metric, ifr_mtu; char ifr_newname[16]; char* ifr_data; char __pad[24];
+  };
+};
 int getifaddrs(struct ifaddrs** out) { *out = 0; errno = 38; return -1; }
 void freeifaddrs(struct ifaddrs* a) { (void)a; }
+// No unwind tables and no fixed frame register: there are no frames to report, as with std::stacktrace.
+int backtrace(void** frames, int n) { (void)frames; (void)n; return 0; }
+char** backtrace_symbols(void* const* frames, int n) { (void)frames; (void)n; return (char**)malloc(sizeof(char*)); }
+void backtrace_symbols_fd(void* const* frames, int n, int fd) { (void)frames; (void)n; (void)fd; }
 static long __ftl_ifreq(unsigned long req, char name[16], int* index) {
   struct { char name[16]; int index; char rest[20]; } r = {{0}, *index, {0}};
   for (int i = 0; i < 16 && name[i]; ++i) r.name[i] = name[i];
@@ -1158,6 +1206,7 @@ typedef struct {
     struct { long si_band; int si_fd; };
     struct { int si_timerid, si_overrun; };
     void* si_addr;
+    struct { void* si_call_addr; int si_syscall; unsigned si_arch; };
   };
 } siginfo_t;
 struct sigaction {

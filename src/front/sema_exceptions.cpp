@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "front/parser_impl.h"
+#include "support/parallel.h"
 
 namespace Ftl {
 namespace {
@@ -74,7 +75,7 @@ Expr* Parser::exc_unref(Expr* obj, Expr* ty, SrcLoc loc) {
 
 bool Parser::class_ptr_catch(Type* thrown, Type* caught) {
     if (!thrown->is_ptr() || !caught->is_ptr() || !thrown->base || !caught->base) return false;
-    if (thrown->nullp || caught->nullp || thrown->mem_of || caught->mem_of || (thrown->pcv & ~caught->pcv)) return false;
+    if (thrown->nullp || caught->nullp || thrown->mem_of() || caught->mem_of() || (thrown->pcv & ~caught->pcv)) return false;
     if (caught->base->kind == TypeKind::Void) return thrown->base->kind != TypeKind::Func;
     return thrown->base->is_struct() && caught->base->is_struct() && thrown->base->sd != caught->base->sd
         && catchable_base(caught->base, thrown->base);
@@ -253,7 +254,7 @@ Stmt* Parser::try_stmt(SrcLoc loc, Vec<Stmt*>* prefix, bool rethrow, const TryPa
         Stmt* rec_init = nullptr;
         {
             Var* rec = new_temp(array(long_type, 7), hl);
-            rec->cleanup = exc_end_;
+            rec->more().cleanup = exc_end_;
             Expr* ri = nullptr;
             Var* from[] = {exc_obj_, exc_type_, outer_obj, outer_type, outer_active, exc_hobj_, exc_htype_};
             for (usize k = 0; k < 7; ++k)
@@ -351,7 +352,7 @@ Stmt* Parser::try_stmt(SrcLoc loc, Vec<Stmt*>* prefix, bool rethrow, const TryPa
                     d->var = v;
                     d->expr = copy_owning(var_ref(v, hl), deref(objp, hl), hl, true);
                     if (base->is_owning()) register_live(v);
-                    if (base->mem_of && !base->is_ptr()) {
+                    if (base->mem_of() && !base->is_ptr()) {
                         Expr* c = bin(ExprKind::Eq, int_type, var_ref(exc_type_, hl),
                                       int_lit(exc_type_id(nullptr_type), int_type, hl));
                         d->expr = comma(d->expr, when(c, assign(var_ref(v, hl), int_lit(0, nullptr_type, hl)), hl));
@@ -529,7 +530,8 @@ void Parser::finish_exceptions() {
             Override no_check(no_exc_check_, true);
             (void)destroy_any(deref(cast(var_ref(exc_free_->params[0], SrcLoc{}), ptr(t)), SrcLoc{}));
         }
-        drain_lazy();
+        // Most objects need nothing new.
+        if (!lazy_queue_.empty() || (k == static_objs_.size() && a == exc_types_.size())) drain_lazy();
     }
     auto fnptr_conv = [&](Type* f, Type* g) {
         if (f->kind != TypeKind::Func || g->kind != TypeKind::Func || !f->nx || g->nx || f->variadic != g->variadic
@@ -546,8 +548,8 @@ void Parser::finish_exceptions() {
         return a == b
             || (tb->is_struct() && ta->is_struct() && catchable_base(tb, ta))
             || (ptrs && ta->nullp)
-            || (ta->is_ptr() && ta->nullp && tb->mem_of)
-            || (ta->mem_of && tb->mem_of && !ta->is_ptr() && qual_converts(ta, tb))
+            || (ta->is_ptr() && ta->nullp && tb->mem_of())
+            || (ta->mem_of() && tb->mem_of() && !ta->is_ptr() && qual_converts(ta, tb))
             || (ptrs && !ta->nullp && qual_converts(ta, tb))
             || class_ptr_catch(ta, tb)
             || (ptrs && fnptr_conv(ta->base, tb->base));
@@ -649,16 +651,42 @@ void Parser::finish_exceptions() {
     }
     Vec<Pair<Func*, Vec<Func*>>> graph;
     Vec<Pair<u32, Vec<TryCalls>>> tries;
-    auto collect = [&](u32 i, const ThrowFilter& filter) {
-        Vec<TryCalls> t;
-        collect_calls(graph[i].first->body, graph[i].second, filter, has_coro_ ? nullptr : &t);
-        if (!t.empty()) tries.push_back({i, std::move(t)});
+    // Each thread reads a body through its own view. The results are in the order of the functions.
+    auto collect_all = [&](const ThrowFilter& filter) {
+        struct Found {
+            Vec<TryCalls> tries;
+            Vec<Expr*> rewritten;
+            bool again = false;
+        };
+        constexpr usize batch = usize{1} << 16;
+        for (usize first = 0; first < graph.size(); first += batch) {
+            const usize n = min(batch, graph.size() - first);
+            Vec<Found> found(n);
+            auto one = [&](usize i, Stmt* body) {
+                ThrowFilter own = filter;
+                own.rewritten = &found[i].rewritten;
+                collect_calls(body, graph[first + i].second, own, has_coro_ ? nullptr : &found[i].tries);
+            };
+            parallel_for(iota_order(n), n * 256 * work_ns, [&](u32 i) {
+                const FuncBody& b = graph[first + i].first->body;
+                BodyView view(b);
+                one(i, view.get());
+                // The filter changes nodes, and a view does not keep them.
+                found[i].again = b.packed() && !found[i].rewritten.empty();
+            });
+            for (usize i = 0; i < n; ++i) {
+                if (found[i].again) {
+                    found[i] = {}, graph[first + i].second.clear();
+                    one(i, graph[first + i].first->body);
+                }
+                rewritten.insert(rewritten.end(), found[i].rewritten.begin(), found[i].rewritten.end());
+                if (!found[i].tries.empty()) tries.push_back({u32(first + i), std::move(found[i].tries)});
+            }
+        }
     };
     for (Func* f : prog_.funcs)
-        if (f->body && !f->may_throw) {
-            graph.push_back({f, {}});
-            collect(u32(graph.size() - 1), tf);
-        }
+        if (f->body && !f->may_throw) graph.push_back({f, {}});
+    collect_all(tf);
     UnorderedMap<Func*, Vec<u32>> callers;
     auto add_callers = [&](u32 i) {
         for (Func* c : graph[i].second)
@@ -684,11 +712,9 @@ void Parser::finish_exceptions() {
             prog_.has_handlers = true;
             callers.clear();
             tries.clear();
-            for (u32 i = 0; i < graph.size(); ++i) {
-                graph[i].second.clear();
-                collect(i, ThrowFilter{});
-                add_callers(i);
-            }
+            for (auto& [f, calls] : graph) calls.clear();
+            collect_all(ThrowFilter{});
+            for (u32 i = 0; i < graph.size(); ++i) add_callers(i);
         }
     }
     auto spread = [&](bool Func::*flag, auto seed, auto stop) {

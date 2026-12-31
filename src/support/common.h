@@ -110,6 +110,11 @@ void enable_arena_chunk_prefault();
 
 class Arena {
    public:
+    // The cold store (support/coldstore.h) can pack the memory of Bodies, Pages and Nodes, and of Plain after pack_plain_arenas.
+    enum Use : u8 { Plain, Bodies, Nodes, Pages };
+    // The chunks of a Pages arena go away with those of the same tag.
+    constexpr explicit Arena(Use use = Plain, u32 tag = 0) : use_(use), pieces_(use == Plain || tag ? own_chunks : 0), tag_(tag) {}
+    [[nodiscard]] u32 tag() const { return tag_; }
     void* alloc(usize size, usize align = 16) {
 #ifdef FTLC_ASAN_ARENA
         void* own = nullptr;
@@ -118,9 +123,7 @@ class Arena {
 #endif
         usize p = (cur_ + align - 1) & ~(align - 1);
         if (p + size > end_) {
-            usize chunk = size + align > chunk_size ? size + align : chunk_size;
-            cur_ = reinterpret_cast<usize>(chunk == chunk_size ? new_arena_chunk() : std::malloc(chunk));
-            end_ = cur_ + chunk;
+            grow(size, align);
             p = (cur_ + align - 1) & ~(align - 1);
         }
         cur_ = p + size;
@@ -131,12 +134,72 @@ class Arena {
         return new (alloc(sizeof(T), alignof(T))) T(std::forward<A>(args)...);
     }
 
+    void forget() { cur_ = end_ = 0; }
+
    private:
     static constexpr usize chunk_size = arena_chunk_size;
+    [[gnu::noinline]] void grow(usize size, usize align);
+    void* new_chunk();
     usize cur_ = 0, end_ = 0;
+    Use use_;
+    // The number of pieces so far.
+    static constexpr u8 own_chunks = 16;
+    u8 pieces_ = 0;
+    u32 tag_ = 0;
 };
 
 Arena& arena();
+// From now on the cold store can pack the memory of the Plain arenas too: names, and the texts of files. Before the parse
+// a system call can still write to it.
+void pack_plain_arenas();
+
+// Marks a node type that only the parser reads.
+template <class T>
+inline constexpr bool parser_node = requires { typename T::ParserOnly; };
+// The front end's types, variables, functions and templates. It keeps the nodes of one type together, so
+// release_nodes() can also free what they own.
+struct NodeSpan {
+    NodeSpan* next = nullptr;
+    void (*destroy)(NodeSpan&) = nullptr;
+    u32 used = 0, size = 0, item = 0;
+    // Lowering does not read these nodes.
+    bool parser = false;
+    void* items() { return reinterpret_cast<char*>(this) + sizeof(NodeSpan); }
+};
+static_assert(sizeof(NodeSpan) % 8 == 0);
+class NodeArena : public Arena {
+   public:
+    constexpr NodeArena() : Arena(Nodes) {}
+    template <class T, class... A>
+    T* make(A&&... args) {
+        if constexpr (std::is_trivially_destructible_v<T>) {
+            return Arena::make<T>(std::forward<A>(args)...);
+        } else {
+            static_assert(alignof(T) <= 8);
+            thread_local NodeSpan* at = nullptr;
+            thread_local u32 round = 0;
+            if (!at || at->used == at->size || round != round_) [[unlikely]] {
+                at = add_span(sizeof(T), at && round == round_ ? at->size : 0, parser_node<T>, [](NodeSpan& s) {
+                    for (u32 k = 0; k < s.used; ++k) static_cast<T*>(s.items())[k].~T();
+                });
+                round = round_;
+            }
+            return new (static_cast<T*>(at->items()) + at->used++) T(std::forward<A>(args)...);
+        }
+    }
+    void start_round(u32 n) { round_ = n, forget(); }
+    [[nodiscard]] u32 round() const { return round_; }
+
+   private:
+    NodeSpan* add_span(usize item, u32 last_size, bool parser, void (*destroy)(NodeSpan&));
+    u32 round_ = 0;
+};
+NodeArena& node_arena();
+// Frees what the nodes of the parser own, and clears them.
+void release_parser_nodes();
+void release_nodes(bool owned);
+// Unmaps the chunks of the Pages arenas with this tag.
+void release_page_chunks(u32 tag);
 
 template <class C>
 Vec<C>& spare_containers() {
@@ -276,6 +339,7 @@ struct DebugEnv {
     const char* libimage = std::getenv("FTLC_LIBIMAGE");
     const char* demand_all = std::getenv("FTLC_DEMAND_ALL");
     const char* syms = std::getenv("FTLC_SYMS");
+    const char* splits = std::getenv("FTLC_SPLITS");
     bool verify_memo = [] {
         const char* v = std::getenv("FTLC_VERIFY_MEMO");
         return v && *v && *v != '0';

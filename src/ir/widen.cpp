@@ -114,7 +114,7 @@ class Widener {
             place(v, t);
             truncs.push_back({v, t});
         }
-        Vec<Inst*> out, after_phis;
+        InstList out, after_phis;
         auto anchor = [&](const Inst* i) { return usize(i->id) < after_.size() && !after_[i->id].empty(); };
         for (Block* b : f_.blocks) {
             if (b != f_.blocks[0] && none_of(b->insts, anchor)) continue;
@@ -137,7 +137,7 @@ class Widener {
             }
             out.insert(out.end(), after_phis.begin(), after_phis.end());
             after_phis.clear();
-            b->edit_insts([&](Vec<Inst*>& v) { swap(v, out); });
+            b->edit_insts([&](InstList& v) { v.swap(out); });
         }
         InstMap<Inst*> to(f_);
         for (auto& [s, w] : repl) to[s] = w;
@@ -196,7 +196,7 @@ class Widener {
                 nb = f_.new_inst(Op::Add, Ty::I64);
                 set_operands(nb, {bound, k});
                 nb->block = bound->block;
-                const Vec<Inst*>& bi = bound->block->insts;
+                const auto& bi = bound->block->insts;
                 auto at = find(bi, bound);
                 while (at + 1 != bi.end() && (*(at + 1))->op == Op::Phi) ++at;
                 if (at == bi.end()) continue;

@@ -1,0 +1,6 @@
+m.cpp a.cpp d.cpp
+m.cpp d.cpp a.cpp
+a.cpp m.cpp d.cpp
+a.cpp d.cpp m.cpp
+d.cpp m.cpp a.cpp
+d.cpp a.cpp m.cpp

@@ -164,6 +164,7 @@ Parser::SavedState Parser::enter_template(u32 ns) {
     no_odr_use_fn_ = nullptr;
     push_floor_scope();
     fn_ = nullptr;
+    default_arg_fn_ = nullptr;
     cur_ns_ = ns;
     return s;
 }
@@ -606,13 +607,26 @@ u32 Parser::ns_depth(u32 n) const {
     return d;
 }
 
+bool Parser::using_seen(const Vec<Pair<u32, u32>>& views, usize unit) const {
+    return any_of(views, [&](Pair<u32, u32> v) {
+        return v.first == unit || (v.second && reads_have((*parse_setup.unit_reads)[unit], v.second));
+    });
+}
+
 bool Parser::using_visible(usize at) const {
-    if (at < tu_start_ && pos_ >= tu_start_ && !using_views_.empty() && !class_inst_depth_ && !(fn_ && fn_->inst_depth)
-        && tu_count_ < parse_setup.unit_reads->size())
-        if (auto it = using_views_.find(at); it != using_views_.end() && it->second.first != tu_count_
-            && !(it->second.second && reads_have((*parse_setup.unit_reads)[tu_count_], it->second.second)))
-            return false;
-    if (at <= pos_ || class_inst_depth_ || (fn_ && fn_->inst_depth)) return true;
+    const bool instance = in_instance();
+    if ((instance || at < tu_start_) && !using_views_.empty() && tu_count_ < parse_setup.unit_reads->size())
+        if (auto it = using_views_.find(at); it != using_views_.end()) {
+            // The text of a template sees the directives of its own unit, not those of the unit that asks for the instance.
+            if (instance) return using_seen(it->second, unit_at_pos());
+            // Older text also has the directives of the unit that read it first.
+            const usize pos = view_pos();
+            const bool old = pos < tu_start_ && pos >= user_start_;
+            if (!using_seen(it->second, tu_count_)
+                && !(old && using_seen(it->second, usize(std::ranges::upper_bound(past_tu_starts_, pos) - past_tu_starts_.begin()) - 1)))
+                return false;
+        }
+    if (at <= view_pos() || instance) return true;
     for (Type* c = cur_class_; c; c = c->sd->outer)
         if (c->sd->tmpl) return true;
     return false;
@@ -622,10 +636,10 @@ const Entry* Parser::lookup_in(u32 ns, u32 sym, bool via_using, const NsSeen* se
     need_decl(sym);
     if (sym >= table_.size()) return nullptr;
     const auto& st = table_[sym];
-    const Entry* unnamed = nullptr;
+    const Entry *unnamed = nullptr, *hidden_ns = nullptr;
     for (usize i = st.size(); i-- > 0;) {
         if (st[i].depth != 0 || type_lookup_hides(st[i])) continue;
-        if (view_filter_ && st[i].kind == EntryKind::Type && !st[i].rt && view_hides(st[i].p)) [[unlikely]]
+        if (entry_hides(st[i])) [[unlikely]]
             continue;
         if (st[i].member
             && (st[i].kind != EntryKind::Type || !static_cast<Type*>(st[i].p)->is_struct()
@@ -635,10 +649,15 @@ const Entry* Parser::lookup_in(u32 ns, u32 sym, bool via_using, const NsSeen* se
         bool via_unnamed = false;
         while (n != ns && n && nss_[n].inl) via_unnamed |= nss_[n].sym == 0, n = nss_[n].parent;
         if (n != ns) continue;
+        if (st[i].kind == EntryKind::Namespace && !st[i].rt && ns_has_twin(sym) && ns_view_hides(u64(st[i].value))) [[unlikely]] {
+            if (!hidden_ns && st[i].ns == ns) hidden_ns = &st[i];
+            continue;
+        }
         if (!via_unnamed) return &st[i];
         if (!unnamed) unnamed = &st[i];
     }
     if (unnamed) return unnamed;
+    if (hidden_ns) return hidden_ns;
     if (via_using)
         for (usize i = 0; i < nss_[ns].usings.size(); ++i)
             if (nss_[ns].usings[i] != ns && using_visible(nss_[ns].using_pos[i])
@@ -691,7 +710,9 @@ void Parser::ns_prefix_to(u32 n, String& s) const {
     s += p;
 }
 
-const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const Entry* skip) const {
+const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const Entry* skip, bool hidden_too) const {
+    const bool twins = ns_has_twin(sym);
+    bool hidden = false;
     const Entry* best = nullptr;
     int best_rank = 1 << 30;
     for (usize i = st.size(); i-- > 0;) {
@@ -702,7 +723,7 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const
             if (x.depth < floor_) continue;
             return &x;
         }
-        if (view_filter_ && x.kind == EntryKind::Type && !x.rt && view_hides(x.p)) [[unlikely]]
+        if (entry_hides(x, true)) [[unlikely]]
             continue;
         if (&x == skip) continue;
         int r = x.rt && !ns_effective(x.ns) ? lib_rank(sym) : ns_rank(x.ns);
@@ -713,13 +734,15 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const
         bool direct = best && r == best_rank && x.kind == EntryKind::Namespace && best->kind == EntryKind::Namespace
             && encloses(x.ns, cur_ns_) && !encloses(best->ns, cur_ns_);
         if (r >= 0 && (over_member || nearer || direct || (r < best_rank && !(x.member && best && !best->member)))) {
+            if (!hidden_too && twins && x.kind == EntryKind::Namespace && !x.rt && ns_view_hides(u64(x.value))) [[unlikely]] {
+                hidden = true;
+                continue;
+            }
             best = &x;
             best_rank = r;
         }
     }
-    if (view_filter_ && !skip && sym < ns_dup_syms_.size() && ns_dup_syms_[sym] && best && best->kind == EntryKind::Namespace
-        && !best->rt && ns_view_hides(u64(best->value)))
-        if (const Entry* other = lookup_ns(st, sym, nullptr, best)) return other;
+    if (!best && hidden) return lookup_ns(st, sym, nullptr, skip, true);
     return best;
 }
 
@@ -804,7 +827,7 @@ void Parser::note_deleted_template(TemplateDef* td, usize semi) {
 }
 
 bool Parser::hidden_friend(Func* m) const {
-    if (m->friend_of) return true;
+    if (m->friend_of()) return true;
     return m->inst_of && friend_tmpls_.contains(m->inst_of);
 }
 
@@ -868,6 +891,7 @@ void Parser::declare(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc loc) {
                 && cond_decl_depth_ >= floor_ && !stack.back().member && stack.back().kind == EntryKind::Var
                 && !static_cast<Var*>(stack.back().p)->cap_ref) [[unlikely]]
                 redeclared_in_body(sym, loc);
+            hold_entries(stack);
             stack.push_back(
                 {kind, d, p, value, in_runtime(), cur_ns_,
                  class_body_depth_ > 0
@@ -906,6 +930,7 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
     if (sym >= table_.size()) table_.resize(sym + 64);
     forget_lookup(sym);
     auto& stack = table_[sym];
+    hold_entries(stack);
     if ((force_global_ || (sym == lazy_decl_sym_ && lazy_decl_sym_)) && depth() > 0) {
         usize i = 0;
         while (i < stack.size() && stack[i].depth == 0) ++i;
@@ -930,7 +955,7 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         && stack.back().ns == cur_ns_ && !member_shadow
         && (stack.back().kind == EntryKind::EnumConst || stack.back().kind == EntryKind::Var
             || stack.back().kind == EntryKind::Func)
-        && (static_cast<Type*>(p)->is_enum || static_cast<Type*>(p)->is_struct()) && !stack.back().rt)
+        && (static_cast<Type*>(p)->is_enum || static_cast<Type*>(p)->is_struct()) && !stack.back().rt && !entry_hides(stack.back(), true))
         return;
     if (cxx() && kind == EntryKind::Type && !stack.empty() && stack.back().depth == depth() && depth() == 0
         && stack.back().ns == cur_ns_ && stack.back().kind == EntryKind::Template && !stack.back().rt
@@ -959,10 +984,16 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         && stack.back().kind == EntryKind::Var
         && (in_tu_main(loc.line ? loc : peek().loc())
             || (tu_main_lines_ && header_static_again(&stack.back(), loc.line ? loc : peek().loc())));
+    // Another unit can use the name for a namespace that this unit does not see.
+    bool hidden_ns = view_filter_ && cxx() && depth() == 0 && class_body_depth_ == 0 && !in_runtime() && kind != EntryKind::Namespace
+        && any_of(stack, [&](const Entry& x) {
+               return x.kind == EntryKind::Namespace && !x.rt && x.ns == cur_ns_ && ns_view_hides(u64(x.value));
+           });
+    if (hidden_ns) note_ns_twin(sym);
     if (!stack.empty() && stack.back().depth == depth() && kind != EntryKind::Func
         && stack.back().kind != EntryKind::Func && !shadows_runtime && kind != EntryKind::Namespace
         && (depth() > 0 || stack.back().ns == cur_ns_)
-        && !(view_filter_ && stack.back().kind == EntryKind::Type && !stack.back().rt && view_hides(stack.back().p))
+        && !entry_hides(stack.back(), true) && !hidden_ns
         && !(
             (kind == EntryKind::Type || kind == EntryKind::Template || kind == EntryKind::EnumConst)
             && stack.back().kind == kind
@@ -1009,14 +1040,6 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         if ((kind != EntryKind::Namespace || p) && in_tu_main(at)
             && ((kind != EntryKind::Func && kind != EntryKind::Var) || decl_internal_)) {
             tu_local(sym, p, at);
-            if (Type* ty = cxx() ? nullptr : kind == EntryKind::Type ? static_cast<Type*>(p)
-                                   : kind == EntryKind::Var ? static_cast<Var*>(p)->ty
-                                   : kind == EntryKind::Func ? static_cast<Func*>(p)->ty : nullptr)
-                if (auto [t, fresh] = tu_prev_typedefs_.try_emplace(sym, ty); !fresh && !same_type_cv(t->second, ty))
-                    tu_distinct_typedefs_.insert(sym);
-            if (!cxx() && kind == EntryKind::EnumConst)
-                if (auto [v, fresh] = tu_prev_consts_.try_emplace(sym, value); !fresh && v->second != value)
-                    tu_distinct_typedefs_.insert(sym);
         } else if (kind == EntryKind::Var && !in_runtime() && (decl_internal_ || (cur_ns_ && nss_[cur_ns_].sym == 0))) {
             header_statics_.push_back({sym, static_cast<Var*>(p)}), static_cast<Var*>(p)->header_static = 1;
             if (Var* o = !stack.empty() && stack.back().depth == 0 && stack.back().ns == cur_ns_
@@ -1034,6 +1057,10 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
                  in_user_std_}
     );
     if (depth() == 0 && pos_ >= first_pass_end_ && !demand_reading_) stack.back().seq = ++decl_seq_;
+    if (view_filter_ && depth() == 0) {
+        SrcLoc at = loc.line ? loc : peek().loc();
+        set_entry_view(stack.back(), sym, at), note_meaning(sym, stack.back(), at);
+    }
     if (unit_langs_) note_lib_entry(sym, stack.back());
     scopes_.back().push_back(sym);
 }
@@ -1058,7 +1085,7 @@ const Entry* Parser::lookup_here(u32 sym) const {
 
 const Entry* Parser::injected_entry(const void* p, EntryKind k) const {
     Entry*& e = injected_[p];
-    if (!e) e = arena().make<Entry>(), *e = {k, 0, const_cast<void*>(p), 0};
+    if (!e) e = node_arena().make<Entry>(), *e = {k, 0, const_cast<void*>(p), 0};
     return e;
 }
 
@@ -1074,7 +1101,7 @@ const Entry* Parser::injected_entry(const void* p, EntryKind k) const {
 const Entry* Parser::base_class_name(u32 sym) const {
     for (Type* c : {cur_class_, body_class_})
         if (c && c->is_struct())
-            if (Type* b = named_base(c, sym)) return injected_entry(b);
+            if (Type* b = named_base(c, sym)) return injected_entry(c->sd->spec_of && c->sd->spec_of->name == sym ? c : b);
     auto lib_based = [&](Type* c) {
         if (!c || !c->is_class()) return false;
         return c->sd->lib_base || (!c->sd->bases.empty() && const_cast<Parser*>(this)->lib_base_type(c));
@@ -1095,8 +1122,13 @@ const Entry* Parser::base_class_name(u32 sym) const {
         return nullptr;
     };
     for (Type* c0 : {cur_class_, body_class_})
-        for (Type* c = c0; c && c->is_struct() && c->sd; c = c->sd->outer)
+        for (Type* c = c0; c && c->is_struct() && c->sd; c = c->sd->outer) {
+            // The class's own member hides the one of a base.
+            if (c->sd->nested_named(sym)) return nullptr;
+            for (auto& [n, td] : c->sd->nested_templates)
+                if (n == sym) return injected_entry(td, EntryKind::Template);
             if (TemplateDef* td = in_bases(in_bases, c, true, 0)) return injected_entry(td, EntryKind::Template);
+        }
     return nullptr;
 }
 
@@ -1215,8 +1247,24 @@ const Entry* Parser::lookup_table(u32 sym) const {
     return lookup_global(st, sym);
 }
 
+// The text of a template sees the types that are declared before it.
+const Entry* Parser::earlier_type(const Vec<Entry>& st, u32 sym, const Entry* e) const {
+    u32 here = seq_at(pos_);
+    if (e->seq <= here) return e;
+    // A unit that reads the header again declares the same type again.
+    for (const Entry& x : st)
+        if (x.kind == EntryKind::Type && x.ns == e->ns && x.depth == 0 && !x.rt && !x.member && x.seq && x.seq <= here
+            && same_type_cv(static_cast<Type*>(x.p), static_cast<Type*>(e->p)))
+            return e;
+    const Entry* other = lookup_ns(st, sym, nullptr, e);
+    return other && other->kind == EntryKind::Type && other->depth == 0 && !other->rt && !other->member
+            && other->seq <= here ? other : e;
+}
+
 [[gnu::noinline]] const Entry* Parser::lookup_global(const Vec<Entry>& st, u32 sym) const {
     const Entry* e = nss_.size() > 1 ? lookup_ns_memo(st, sym) : lookup_global_entry(st);
+    if (e && st.size() > 1 && e->kind == EntryKind::Type && e->depth == 0 && !e->rt && !e->member && e->seq && !in_runtime()) [[unlikely]]
+        e = earlier_type(st, sym, e);
     if (e && (cur_class_ || body_class_)) [[unlikely]]
         return class_scope_first(sym, e);
     return e;
@@ -1249,7 +1297,7 @@ const Entry* Parser::lookup_ns_memo(const Vec<Entry>& st, u32 sym) const {
 
 const Entry* Parser::lookup_global_entry(const Vec<Entry>& st) const {
     for (usize i = st.size(); i-- > 0;) {
-        if ((st[i].depth != 0 && st[i].depth < floor_) || type_lookup_hides(st[i])) continue;
+        if ((st[i].depth != 0 && st[i].depth < floor_) || type_lookup_hides(st[i]) || entry_hides(st[i])) continue;
         if (st[i].depth == 0 && !st[i].rt && in_runtime()) {
             for (usize j = i; j-- > 0;)
                 if (st[j].depth == 0 && st[j].rt) return &st[j];

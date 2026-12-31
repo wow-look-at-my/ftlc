@@ -528,6 +528,7 @@ static bool lex_chunked(
             Token t = placed(c, t0, dl, ds);
             std::memcpy(static_cast<void*>(d++), &t, sizeof(Token));
         }
+        Vec<Token>().swap(c.toks);
         for (usize k = 0; k < c.lr.strings.size(); ++k) out.strings[c.str_at + k] = std::move(c.lr.strings[k]);
     });
     if (redo == ~usize{0}) return true;
@@ -809,8 +810,12 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     if (before_output) before_output(hook_arg, in.p, in.size(), out);
     if (!out.tokens.empty() && out.tokens.back().kind == Tok::Eof) out.tokens.pop_back();
     usize base = out.tokens.size();
-    out.tokens.reserve(base + in.size());
+    // A growth of a large buffer needs both buffers. Room that stays empty costs address space only.
+    bool large = lex_options.files && !lex_options.files->units.empty() && in.size() >> 22;
+    out.tokens.reserve(base + in.size() * (large ? 3 : 1));
     prefault(out.tokens.data() + base, in.size() * sizeof(Token));
+    // The raw tokens stay until the end of the last unit. This and the output of past units can go to the cold store.
+    if (large) Cold::add_range(in.p, in.size() * sizeof(Token), Cold::Kind::Tokens);
     if (ProgramFiles* pf = lex_options.files; pf && !lazy_bodies) {
         auto* t = const_cast<Token*>(in.p);
         pf->tok_begin.assign(1, 0);
@@ -853,6 +858,7 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     } else {
         out.tokens.insert(out.tokens.end(), in.p, in.p + in.size());
     }
+    if (large) Cold::remove_range(in.p, in.size() * sizeof(Token), keep_raw);
     if (out.providers && lex_options.cxx && (interner().find("__import") >= 0 || interner().find("__import_type") >= 0))
         out.providers(out.providers_arg, out, base);
     if (out.preprocessed && out.preprocessed(out.preprocessed_arg, out, base)) return;

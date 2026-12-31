@@ -35,17 +35,17 @@ String Parser::frame_desc(const Func* f, String* with) {
 
 String Parser::member_ptr_text(const TArg& a) const {
     Type* vt = a.vty ? Types::unqual(a.vty) : nullptr;
-    if (a.ty || !vt || !vt->mem_of || !vt->mem_of->is_struct() || a.vph || a.value <= 0) return {};
+    if (a.ty || !vt || !vt->mem_of() || !vt->mem_of()->is_struct() || a.vph || a.value <= 0) return {};
     String m;
     if (vt->base && vt->base->kind == TypeKind::Func) {
         if (const Func* fn = func_of_id(a.value)) m = interner().name(fn->method ? fn->method : fn->name);
     } else {
-        for (const Field& fd : vt->mem_of->sd->fields)
+        for (const Field& fd : vt->mem_of()->sd->fields)
             if (fd.offset + 1 == u64(a.value) && fd.name && !fd.bit_width && m.empty()
                 && same_type(Types::unqual(fd.ty), Types::unqual(vt->base)))
                 m = interner().name(fd.name);
     }
-    return m.empty() ? m : "&" + Types::gxx_display(vt->mem_of) + "::" + m;
+    return m.empty() ? m : "&" + Types::gxx_display(vt->mem_of()) + "::" + m;
 }
 
 String Parser::targ_value_text(const TArg& a, Type* vt, usize tp, String* type) const {
@@ -401,7 +401,7 @@ String Parser::display_struct_text(const Type* t) {
     }
     r += n;
     if (!td) return r;
-    const Vec<Pair<u32, TArg>>& args = sd->tmpl && sd->primary_args.empty() ? sd->bindings : sd->primary_args;
+    const Vec<Pair<u32, TArg>>& args = sd->tmpl && sd->primary_args.empty() ? sd->bindings : sd->primary_args.all();
     Vec<String> parts;
     Vec<const TArg*> targs;
     for (auto& [sym, a] : args) {
