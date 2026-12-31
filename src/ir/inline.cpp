@@ -2763,12 +2763,30 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     Vec<Vec<Inst*>> guard_calls(vector_only ? 0 : m.funcs.size());
     Vec<Vec<u32>> guard_callees(guard_calls.size());
     Vec<Vec<Function*>> callees(m.funcs.size());
+    // The passes behind the sections walk the call graph and look for a few functions. A look at a record brings its block
+    // back, so these passes use lists of positions and flags.
+    const usize flat = by_section ? m.funcs.size() : 0;
+    Vec<Vec<u32>> callee_at(flat), table_at(flat);
+    Vec<Vec<Function*>> outside(flat);
+    Vec<u8> root_at(flat, 0), runtime_at(flat, 0), late_at(flat, 0), released(flat, 0), rescanned(flat, 0);
+    auto add_callee = [&](usize k, Function* g) {
+        if (!by_section) return void(callees[k].push_back(g));
+        const u32 p = calls.position(g);
+        if (p == ~u32{0}) outside[k].push_back(g);
+        else callee_at[k].push_back(p);
+    };
+    auto each_callee = [&](usize k, auto&& fn) {
+        if (by_section)
+            for (u32 p : callee_at[k]) fn(p);
+        for (const Function* g : callees[k])
+            if (u32 p = calls.position(g); p != ~u32{0}) fn(p);
+    };
     Vec<u8> may_guard(guard_calls.size(), 0);
     auto guarded = [&](usize k) { return !guard_calls[k].empty() && guard_calls[k].size() <= 8; };
     auto collect = [&](Function& f, usize k) {
         for (Inst* i : insts_of(f))
             if (i->op == Op::Call) {
-                callees[k].push_back(i->callee);
+                add_callee(k, i->callee);
                 if (!vector_only && !(by_section && cut_dispatcher(f)) && recursive[id(i->callee)] && i->callee->blocks.size() > 1
                     && !(i->callee->attrs & FnAttr::NoInline) && !i->callee->calls_setjmp && inlining_edge(i, &f))
                     guard_calls[k].push_back(i), guard_callees[k].push_back(calls.position(i->callee));
@@ -2793,8 +2811,12 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     if (by_section) {
         for (usize k = 0; k < m.funcs.size(); ++k) {
             const Function* f = m.funcs[k];
-            if (is_root(m, f)) ++refs[k];
-            for (const Function* g : f->fnptr_table) refer(g, nullptr, 1, nullptr);
+            if (is_root(m, f)) ++refs[k], root_at[k] = 1;
+            runtime_at[k] = f->is_runtime;
+            for (const Function* g : f->fnptr_table) {
+                refer(g, nullptr, 1, nullptr);
+                if (u32 p = calls.position(g); p != ~u32{0}) table_at[k].push_back(p);
+            }
             for (const Function* g : calls.every_listed(k)) refer(g, f, 1, nullptr);
         }
         for (const auto& [f, name] : m.host_exports) refer(f, nullptr, 1, nullptr);
@@ -2814,13 +2836,13 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         for (usize s = from; s < to; ++s) bodies.insert(bodies.end(), sccs[s].begin(), sccs[s].end());
         for_each_function(m, bodies, [&](Function& f) {
             finish_body(f);
-            if (u32 k = calls.position(&f); k != ~u32{0}) collect(f, k), f.global_uses = scan_global_uses(f, m.globals.size());
+            if (u32 k = calls.position(&f); k != ~u32{0}) collect(f, k), late_at[k] = f.late_size != 0, f.global_uses = scan_global_uses(f, m.globals.size());
         });
         for_each_function(m, ready, [&](Function& f) { plan_guards(calls.position(&f)); });
         Vec<u32> gone;
         for (const Function* f : ready) {
             u32 k = calls.position(f);
-            for (const Function* g : callees[k]) refer(g, f, 1, nullptr);
+            for (u32 p : callee_at[k]) refs[p] += p != k;
             for (const Function* g : std::exchange(calls.every_listed(k), {})) refer(g, f, -1, &gone);
             finished[k] = 1;
             if (!refs[k]) gone.push_back(k);
@@ -2831,7 +2853,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             // A later pass can add a call of a runtime function.
             if (refs[k] || !finished[k] || f->is_runtime) continue;
             dead.push_back(f), guard_calls[k] = {}, guard_callees[k] = {}, f->late_size = 0, f->global_uses = {};
-            for (const Function* g : std::exchange(callees[k], {})) refer(g, f, -1, &gone);
+            for (u32 p : std::exchange(callee_at[k], {}))
+                if (p != k && --refs[p] == 0) gone.push_back(p);
+            released[k] = 1, late_at[k] = 0, outside[k] = {};
         }
         sort(dead), dead.erase(std::unique(dead.begin(), dead.end()), dead.end());
         for (const Function* f : dead) slots_now -= slots_of[id(f)];
@@ -2922,11 +2946,13 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             if (p != idle) last_read[p] = u32(k), may |= p < k && guard_level[p] != idle;
         if (!may) continue;
         u32 level = read_level[k];
-        for (const Function* g : callees[k])
-            if (u32 p = calls.position(g); p < k && guard_level[p] != idle) level = max(level, guard_level[p] + 1);
+        each_callee(k, [&](u32 p) {
+            if (p < k && guard_level[p] != idle) level = max(level, guard_level[p] + 1);
+        });
         guard_level[k] = level;
-        for (const Function* g : callees[k])
-            if (u32 p = calls.position(g); p != idle && p > k) read_level[p] = max(read_level[p], level + 1);
+        each_callee(k, [&](u32 p) {
+            if (p > k) read_level[p] = max(read_level[p], level + 1);
+        });
         if (guard_levels.size() <= level) guard_levels.resize(level + 1);
         guard_levels[level].push_back(u32(k));
     }
@@ -2960,9 +2986,10 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     for_each_function(m, later, [&](Function& f) { cleanup_function(m, f); });
     auto rescan = [&](usize k) {
         callees[k].clear();
+        if (by_section) callee_at[k].clear(), outside[k].clear(), rescanned[k] = 1;
         for (Block* b : m.funcs[k]->blocks)
             for (Inst* i : b->insts)
-                if (i->op == Op::Call) callees[k].push_back(i->callee);
+                if (i->op == Op::Call) add_callee(k, i->callee);
         if (by_section) m.funcs[k]->global_uses = scan_global_uses(*m.funcs[k], m.globals.size());
     };
     Vec<Function*> changed_funcs;
@@ -2971,6 +2998,66 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (changed_here[k]) changed_funcs.push_back(m.funcs[k]), changed_pos.push_back(u32(k));
     for_each_function(m, changed_funcs, [&](Function&, usize k) { rescan(changed_pos[k]); });
     if (by_section) Cold::report("guards");
+    // The calls by position, in one list. The lists of a section are neighbours in memory, so the copy takes that order.
+    Vec<usize> edge_start;
+    Vec<u32> edges, at_id;
+    auto collect_edges = [&] {
+        at_id.resize(n);
+        edge_start.assign(flat + 1, 0);
+        for (usize k = 0; k < flat; ++k) edge_start[k + 1] = edge_start[k] + callee_at[k].size();
+        edges.resize(edge_start[flat]);
+        constexpr usize chunk = 1024;
+        parallel_runs(n, chunk, edges.size() * 8 + n * 50, [&](usize, usize begin, usize end) {
+            for (usize j = begin; j < end; ++j) {
+                const u32 k = at_id[j] = calls.position(all[j]);
+                if (k != ~u32{0}) std::copy(callee_at[k].begin(), callee_at[k].end(), edges.begin() + i64(edge_start[k]));
+            }
+        });
+        std::fill(rescanned.begin(), rescanned.end(), u8(0));
+    };
+    auto reach = [&] {
+        Vec<u8> seen(flat, 0);
+        Vec<u32> work;
+        auto visit = [&](u32 p) {
+            if (p != ~u32{0} && !seen[p]) seen[p] = 1, work.push_back(p);
+        };
+        Vec<Function*> far;
+        auto visit_far = [&](Function* g) {
+            if (!g->reachable) g->reachable = true, far.push_back(g);
+        };
+        for (usize k = 0; k < flat; ++k)
+            if (root_at[k]) visit(u32(k));
+        for (const auto& [f, name] : m.host_exports) visit(calls.position(f));
+        do {
+            while (!work.empty() || !far.empty()) {
+                if (work.empty()) {
+                    Function* f = take_back(far);
+                    for (Inst* i : insts_of(*f))
+                        if (i->op == Op::Call) {
+                            if (u32 p = calls.position(i->callee); p != ~u32{0}) visit(p);
+                            else visit_far(i->callee);
+                        }
+                    continue;
+                }
+                const u32 k = take_back(work);
+                for (u32 p : table_at[k]) visit(p);
+                for (Function* g : outside[k]) visit_far(g);
+                if (rescanned[k])
+                    for (u32 p : callee_at[k]) visit(p);
+                else
+                    for (usize e = edge_start[k]; e < edge_start[k + 1]; ++e) visit(edges[e]);
+            }
+            if (m.asm_fixes)
+                for (const auto& [f, fixes] : *m.asm_fixes)
+                    if (u32 p = calls.position(f); p == ~u32{0} ? f->reachable : seen[p] != 0)
+                        for (const AsmFix& x : fixes)
+                            if (x.fn) {
+                                if (u32 q = calls.position(x.fn); q != ~u32{0}) visit(q);
+                                else visit_far(x.fn);
+                            }
+        } while (!work.empty() || !far.empty());
+        return seen;
+    };
     if (!vector_only) {
         auto deferred = [&](const Inst* c) {
             const Function* g = c->op == Op::Call ? c->callee : nullptr;
@@ -2980,7 +3067,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             return arg && !lowers_with_literal(m, c)
                 && (g->name == "strcmp" || g->name == "strncmp" || g->name == "strcpy" || g->name == "stpcpy");
         };
-        mark_reachable(m, callees, &calls.positions());
+        Vec<u8> seen;
+        if (by_section) collect_edges(), seen = reach();
+        else mark_reachable(m, callees, &calls.positions());
         Vec<Function*> kept;
         Vec<Vec<Inst*>> kept_calls;
         UnorderedMap<const Function*, u32> kept_pos;
@@ -2988,7 +3077,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         for (usize k = 0; k < m.funcs.size(); ++k) {
             Function* f = m.funcs[k];
             Vec<Inst*> cs;
-            if (f->is_runtime && f->reachable)
+            if (by_section ? runtime_at[k] && seen[k] : f->is_runtime && f->reachable)
                 for (Inst* i : insts_of(*f))
                     if (deferred(i)) cs.push_back(i);
             if (cs.empty()) continue;
@@ -3024,8 +3113,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     if (by_section) Cold::report("literals");
     if (late_calls) {
         Vec<Function*> lates;
-        for (Function* f : m.funcs)
-            if (f->late_size) lates.push_back(f);
+        Vec<u32> lates_at;
+        for (usize k = 0; k < m.funcs.size(); ++k)
+            if (by_section ? late_at[k] != 0 : m.funcs[k]->late_size != 0) lates.push_back(m.funcs[k]), lates_at.push_back(u32(k));
         for_each_function(m, lates, [&](Function& f) {
             Vec<Inst*> cs;
             auto collect = [&] {
@@ -3048,21 +3138,29 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             }
             inline_call_sites(f, cs);
         });
-        for (usize k = 0; k < m.funcs.size(); ++k)
-            if (m.funcs[k]->late_size) rescan(k), m.funcs[k]->late_size = 0;
+        for_each_function(m, lates, [&](Function& f, usize k) { rescan(lates_at[k]), f.late_size = 0; });
         any |= !lates.empty();
     }
     if (!any) return false;
     if (by_section) Cold::report("late");
-    drop_uncalled_functions(m, callees, &calls.positions());
     if (by_section) {
         // The passes that follow walk the functions in the order of their bodies.
-        usize was = m.funcs.size();
+        const Vec<u8> seen = reach();
+        Vec<Function*> dropped;
+        for (usize k = 0; k < flat; ++k)
+            if (!seen[k] && !released[k]) dropped.push_back(m.funcs[k]);
+        for_each_function(m, dropped, [](Function& f) { release_body(f); });
+        const usize left = usize(std::count(seen.begin(), seen.end(), u8(1)));
+        constexpr usize chunk = 1024;
+        parallel_runs(n, chunk, n * 200, [&](usize, usize begin, usize end) {
+            for (usize j = begin; j < end; ++j)
+                if (at_id[j] != ~u32{0}) all[j]->reachable = seen[at_id[j]] != 0;
+        });
         m.funcs.clear();
-        for (Function* f : all)
-            if (f->reachable && calls.position(f) != ~u32{0}) m.funcs.push_back(f);
-        if (m.funcs.size() != was) fatal("internal: the inliner lost a function");
-    }
+        for (usize j = 0; j < n; ++j)
+            if (at_id[j] != ~u32{0} && seen[at_id[j]]) m.funcs.push_back(all[j]);
+        if (m.funcs.size() != left) fatal("internal: the inliner lost a function");
+    } else drop_uncalled_functions(m, callees, &calls.positions());
     return !vector_only || vector_inlined;
 }
 
