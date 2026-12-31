@@ -46,16 +46,12 @@ bool Parser::header_static_again(const Entry* e, SrcLoc loc) const {
     if (!e || e->kind != EntryKind::Var || e->depth != 0 || e->ns != cur_ns_ || !tu_main_lines_ || !cxx()) return false;
     const Var* v = static_cast<const Var*>(e->p);
     u32 r = read_of_line(loc.line);
-    return v->header_static && r && r != read_of_line(v->loc.line);
+    return v->header_static && (r != read_of_line(v->loc.line) || (!r && v->unit != tu_count_));
 }
 
 Var* Parser::header_static_pick(Var* v) const {
-    auto read_in = [&](const Var* w) {
-        u32 r = read_of_line(w->loc.line);
-        return r && reads_have((*parse_setup.exact_reads)[tu_count_], r);
-    };
-    if (pos_ < tu_start_ || tu_count_ >= parse_setup.exact_reads->size() || !read_of_line(v->loc.line) || read_in(v))
-        return v;
+    auto read_in = [&](const Var* w) { return decl_seen(w->unit, w->loc.line); };
+    if (read_in(v)) return v;
     const auto& st = table_[v->name];
     auto at = std::ranges::find(st, static_cast<void*>(v), &Entry::p);
     for (usize i = st.size(); at != st.end() && i--;)
@@ -68,6 +64,11 @@ Var* Parser::header_static_pick(Var* v) const {
 [[gnu::noinline]] Var* Parser::header_static_use(Var* v, SrcLoc loc) {
     if (v->header_static == 2) v = header_static_pick(v);
     if (fn_ && !in_tu_main(fn_ == global_init_ || fn_ == tls_lazy_ ? loc : fn_->loc)) v->header_code_use = true;
+    if (!v->in_unit_statics) {
+        v->in_unit_statics = true, used_header_statics_.push_back(v);
+        for (Var::Reloc& r : v->relocs)
+            for (auto it = header_static_now_.find(r.target); it != header_static_now_.end(); it = header_static_now_.find(r.target)) r.target = it->second;
+    }
     return v;
 }
 
@@ -250,7 +251,7 @@ Expr* Parser::steal_temp(Expr* l, Expr* r) {
     if (!rv) return nullptr;
     if (!cxx() || rv->kind != ExprKind::Var || r->ty->kind != l->ty->kind) return nullptr;
     Var* t = rv->var;
-    if (!t->prvalue || t->alias || t->in_return_slot || t->no_dtor || t->global || !same_type(t->ty, l->ty))
+    if (!t->prvalue || t->alias() || t->in_return_slot || t->no_dtor || t->global || !same_type(t->ty, l->ty))
         return nullptr;
     if (std::find(temps_.rbegin(), temps_.rend(), t) == temps_.rend()) return nullptr;
     const Expr* pin = l->kind == ExprKind::Deref ? l->a : nullptr;
@@ -1739,7 +1740,7 @@ Expr* Parser::vector_push(Expr* v, Expr* x, SrcLoc loc, bool ordered, InitKind k
         Expr* last = x;
         for (; last->kind == ExprKind::Comma; last = last->b) pre = comma(pre, last->a);
         Var* tv = last->kind == ExprKind::Var ? last->var : nullptr;
-        if (tv && tv->prvalue && !tv->alias && !tv->at_ptr && !last->xvalue && last->ty->kind == TypeKind::Struct
+        if (tv && tv->prvalue && !tv->alias() && !tv->at_ptr() && !last->xvalue && last->ty->kind == TypeKind::Struct
             && !inert_push_arg(x, tv)) {
             if (observable() || has_exc_ || last->ty->sd != et->sd) {
                 Expr* xv = var_ref(tv, loc);
@@ -3296,13 +3297,13 @@ Expr* Parser::minmax_call(StringView name, bool adl, SrcLoc loc) {
     bool fast = name[0] != 'm';
     if (!fast && a.size() == 2 && a[0]->kind != ExprKind::InitList && a[1]->kind != ExprKind::InitList) {
         if (!explicit_t) check_minmax_deduction(name, a, loc);
-        auto decl = [](const Expr* e) { return Types::unqual(e->ty->bf_of ? e->ty->bf_of : e->ty); };
+        auto decl = [](const Expr* e) { return Types::unqual(e->ty->bf_of() ? e->ty->bf_of() : e->ty); };
         fast = a[0]->ty->is_arith() && a[1]->ty->is_arith()
             && (explicit_t ? explicit_t->is_arith() : same_type(decl(a[0]), decl(a[1])));
         if (fast && !explicit_t) explicit_t = decl(a[0]);
     }
     if (!fast && !explicit_t && a[0]->kind == ExprKind::InitList && !a[0]->args().empty() && !in_template_code()) {
-        auto decl = [&](Expr* e) { return Types::unqual(e->ty->bf_of ? e->ty->bf_of : decayed_type(e)); };
+        auto decl = [&](Expr* e) { return Types::unqual(e->ty->bf_of() ? e->ty->bf_of() : decayed_type(e)); };
         Expr* first = a[0]->args()[0];
         for (Expr* x : a[0]->args())
             if (first->kind != ExprKind::InitList && x->kind != ExprKind::InitList && !same_type(decl(x), decl(first)))
@@ -3361,7 +3362,7 @@ Expr* Parser::finish_minmax(StringView name, Type* explicit_t, Vec<Expr*>& a, Sr
         Expr* list = a[0];
         if (list->args().empty()) fatal(loc, "empty initializer list");
         Type* t = explicit_t ? Types::unqual(explicit_t) : decayed_type(list->args()[0]);
-        auto decl = [&](Expr* e) { return Types::unqual(e->ty->bf_of ? e->ty->bf_of : decayed_type(e)); };
+        auto decl = [&](Expr* e) { return Types::unqual(e->ty->bf_of() ? e->ty->bf_of() : decayed_type(e)); };
         for (Expr* x : list->args())
             if (!explicit_t && !in_template_code() && !same_type(decl(x), decl(list->args()[0])))
                 fatal(x->loc, "no matching function for call to '{}': the list's elements are '{}' and '{}'",
@@ -3576,11 +3577,11 @@ Expr* Parser::finish_hooked_call(u32 sym, Vec<Expr*>& a, bool qualified, bool ad
 Expr* Parser::invoke_expand(Vec<Expr*>& a, SrcLoc loc) {
     Expr* f = a[0];
     Vec<Expr*> rest(a.begin() + 1, a.end());
-    if (f->ty->mem_of) {
+    if (f->ty->mem_of()) {
         if (rest.empty()) fatal(loc, "invoke of a member pointer needs an object");
         Expr* obj = rest[0];
         rest.erase(rest.begin());
-        Type* mc = f->ty->mem_of;
+        Type* mc = f->ty->mem_of();
         if (obj->ty->is_class() && obj->ty->sd->tmpl && obj->ty->sd->tmpl->runtime
             && interner().name(obj->ty->sd->tmpl->name) == "reference_wrapper") {
             Vec<Expr*> none;
@@ -3592,7 +3593,7 @@ Expr* Parser::invoke_expand(Vec<Expr*>& a, SrcLoc loc) {
             else if (Expr* d = user_operator("operator*", {obj}, loc)) obj = d;
         }
         Expr* b = apply_member_ptr(obj, obj->ty->kind == TypeKind::Ptr, rvalue(f), loc);
-        if (b->ty->kind != TypeKind::Void || !b->ty->mem_of) {
+        if (b->ty->kind != TypeKind::Void || !b->ty->mem_of()) {
             if (rest.empty()) return b;
             return soft_error(loc, "invoke of a pointer to data member with arguments");
         }
@@ -3870,7 +3871,7 @@ Expr* Parser::swap_expand(Vec<Expr*>& a, bool own_only, bool std_named, SrcLoc l
             return true;
         };
         for (Func* f : cands) {
-            if ((f->runtime && !((own_only || unevaluated() || obj_const(x)) && f->hidden_in)) || (std_const && !f->runtime) || (f->inst_of != nullptr && !specialized(f))
+            if ((f->runtime && !((own_only || unevaluated() || obj_const(x)) && f->hidden_in())) || (std_const && !f->runtime) || (f->inst_of != nullptr && !specialized(f))
                 || f->ty->params.size() != f->hidden + 2u
                 || deleted_specs_.contains(f))
                 continue;
@@ -3905,6 +3906,11 @@ Expr* Parser::swap_expand(Vec<Expr*>& a, bool own_only, bool std_named, SrcLoc l
             }
         }
     }
+    if (cxx() && !in_runtime())
+        for (const Expr* e : {x, y})
+            if (comma_last(e)->bit_width)
+                fatal(e->loc, "cannot bind non-const lvalue reference of type '{}&' to a bit-field of type '{}'",
+                      Types::display(e->ty), Types::display(e->ty));
     if (own_only) fatal(loc, "no swap function of the arguments' namespaces takes these types");
     if (Type* et = unref(ty)->elem(); cxx() && a.size() == 2) {
         bool user = et->is_struct() && et->sd && et->sd->user_class;
@@ -4040,7 +4046,7 @@ Expr* Parser::finish_move(Expr* x, const MoveSyntax& syntax, SrcLoc loc) {
     else if (fwd_to && x->ty->is_class() && !same_type(Types::unqual(x->ty), Types::unqual(fwd_to))
              && !is_dependent(fwd_to) && !is_dependent(x->ty) && !(fwd_to->is_class() && is_base_of(fwd_to, x->ty, nullptr)))
         x = deref(bind_reference(ref(fwd_cv ? Types::qual(fwd_to, fwd_cv) : fwd_to), x), loc);
-    if (x->kind == ExprKind::FuncRef && !x->fn->next_overload && !template_refs_.contains(x->fn)
+    if (x->kind == ExprKind::FuncRef && !several_fns(x) && !template_refs_.contains(x->fn)
         && !overload_refs_.contains(x) && !mixed_refs_.contains(x)) {
         Expr* p = decay(x);
         return un(ExprKind::Deref, p->ty->base, p);
@@ -4186,8 +4192,8 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
                 : is(Tok::RParen) || is(Tok::RBrack) || is(Tok::RBrace)    ? -1
                                                                            : 0;
         expect(Tok::RParen);
-        if (!fn_ || !fn_->va) fatal(loc, "va_start used outside a variadic function");
-        return cast(assign(ap, var_ref(fn_->va, loc)), void_type);
+        if (!fn_ || !fn_->va()) fatal(loc, "va_start used outside a variadic function");
+        return cast(assign(ap, var_ref(fn_->va(), loc)), void_type);
     }
     if (name == "va_copy" || name == "__builtin_va_copy") {
         auto a = call_args();
@@ -4324,8 +4330,8 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
                 if (t->kind != TypeKind::Array) fatal(loc, "offsetof: subscript of a non-array");
                 t = t->base;
                 Expr* index = conditional();
-                if (i64 v; cxx() || constant_int(index, &v)) {
-                    off += u64(const_int(index)) * t->size;
+                if (i64 v; constant_int(index, &v)) {
+                    off += u64(v) * t->size;
                 } else {
                     index = binary(ExprKind::Mul, cast(index, ulong_type), int_lit(i64(t->size), ulong_type, loc), loc);
                     scaled = scaled ? binary(ExprKind::Add, scaled, index, loc) : index;
@@ -4629,7 +4635,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
             && toks_[pos_ - 2].kind == Tok::Ident;
         auto a = call_args();
         Expr* x = rvalue(builtin_operand(arg_at(a, 0), false, loc));
-        auto has = [&](const char* h) { return contains(lx_.includes, StringView(h)); };
+        auto has = [&](const char* h) { return includes_header(h); };
         bool cpp = cxx()
             && (std_named || using_std_ || lib_using(sym) || in_runtime()
                 || global_lib_usings_.contains(sym) || ns_used_lib_at_.contains(u64(cur_ns_) << 32 | sym)

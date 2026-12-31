@@ -4,6 +4,7 @@
 #pragma once
 #include <bit>
 
+#include "support/coldstore.h"
 #include "support/common.h"
 #include "arch/x64/isa_bits.h"
 
@@ -152,6 +153,14 @@ template <bool Succs> class EdgeListT {
         cut();
     }
     void reserve(usize k) { v_.reserve(k); }
+    void moved_from(const EdgeListT& o) { v_.moved_from(o.v_); }
+    // For a move of the whole body: the graph stays the same.
+    [[nodiscard]] BlockList& moving() { return v_; }
+    template <class Pred>
+    void erase_if(Pred pred) {
+        v_.resize(usize(std::remove_if(v_.begin(), v_.end(), pred) - v_.begin()));
+        cut();
+    }
     void erase(Block* const* pos) {
         v_.erase(pos);
         cut();
@@ -179,7 +188,8 @@ struct alignas(64) Inst {
     bool crossing : 1 = false;
     bool int_addr : 1 = false;
     bool call_copy : 1 = false;
-    bool spare : 2 = false;
+    bool late : 1 = false;
+    bool mark : 1 = false;
     bool fresh = false;
     bool lifetime = false;
     u8 tbaa = 0;
@@ -222,8 +232,108 @@ static_assert(sizeof(Inst) == 64, "Inst: one cache line");
 inline constexpr u32 asm_plain_access = 16;
 [[nodiscard]] inline bool is_asm(const Inst* i, AsmOp k) { return i->op == Op::Syscall && asm_kind(i) == k; }
 
+// The instructions of a block. A finished list is in the memory of its body: it moves with the body, and its end frees nothing.
+class InstList {
+   public:
+    using value_type = Inst*;
+    using iterator = Inst**;
+    using const_iterator = Inst* const*;
+    InstList() = default;
+    InstList(const InstList& o) { assign(o.begin(), o.end()); }
+    InstList(InstList&& o) noexcept { swap(o); }
+    explicit InstList(const Vec<Inst*>& v) { assign(v.data(), v.data() + v.size()); }
+    InstList& operator=(InstList o) noexcept { return swap(o), *this; }
+    ~InstList() { free_own(); }
+    explicit operator Vec<Inst*>() const { return Vec<Inst*>(begin(), end()); }
+    void swap(InstList& o) noexcept {
+        std::swap(p_, o.p_), std::swap(n_, o.n_);
+        const u32 cap = o.cap_, lent = o.lent_;
+        o.cap_ = cap_, o.lent_ = lent_, cap_ = cap, lent_ = lent;
+    }
+    [[nodiscard]] bool empty() const { return !n_; }
+    [[nodiscard]] usize size() const { return n_; }
+    [[nodiscard]] usize capacity() const { return cap_; }
+    [[nodiscard]] bool lent() const { return lent_; }
+    Inst** data() { return p_; }
+    Inst* const* data() const { return p_; }
+    iterator begin() { return p_; }
+    iterator end() { return p_ + n_; }
+    const_iterator begin() const { return p_; }
+    const_iterator end() const { return p_ + n_; }
+    auto rbegin() const { return std::reverse_iterator(end()); }
+    auto rend() const { return std::reverse_iterator(begin()); }
+    Inst*& operator[](usize k) { return p_[k]; }
+    Inst* operator[](usize k) const { return p_[k]; }
+    Inst* front() const { return p_[0]; }
+    Inst*& back() { return p_[n_ - 1]; }
+    Inst* back() const { return p_[n_ - 1]; }
+    void reserve(usize n) {
+        if (n > cap_) grow(n);
+    }
+    void push_back(Inst* i) {
+        if (n_ == cap_) grow(usize{n_} + 1);
+        p_[n_++] = i;
+    }
+    void pop_back() { --n_; }
+    void clear() { n_ = 0; }
+    void resize(usize n) {
+        reserve(n);
+        while (n_ < n) p_[n_++] = nullptr;
+        n_ = u32(n);
+    }
+    iterator insert(const_iterator at, Inst* i) { return insert(at, &i, &i + 1); }
+    // The new instructions are not in this list.
+    template <class It>
+    iterator insert(const_iterator at, It first, It last) {
+        const usize k = usize(at - p_), n = usize(std::distance(first, last));
+        if (n_ + n > cap_) grow(n_ + n);
+        if (n_ > k) std::memmove(p_ + k + n, p_ + k, (n_ - k) * sizeof(Inst*));
+        n_ += u32(n);
+        std::copy(first, last, p_ + k);
+        return p_ + k;
+    }
+    iterator erase(const_iterator at) { return erase(at, at + 1); }
+    iterator erase(const_iterator first, const_iterator last) {
+        iterator to = p_ + (first - p_);
+        if (first != last) std::memmove(to, last, usize(end() - last) * sizeof(Inst*)), n_ -= u32(last - first);
+        return to;
+    }
+    template <class It>
+    void assign(It first, It last) {
+        n_ = 0;
+        insert(p_, first, last);
+    }
+    void shrink_to_fit() {
+        if (!lent_ && cap_ > n_) *this = InstList(*this);
+    }
+    bool operator==(const InstList& o) const { return std::equal(begin(), end(), o.begin(), o.end()); }
+    // The list goes to this memory, which has room for exactly its size and outlives the body.
+    void move_to(void* to) {
+        if (n_) std::memcpy(to, p_, n_ * sizeof(Inst*));
+        free_own();
+        p_ = static_cast<Inst**>(to), cap_ = n_, lent_ = true;
+    }
+
+   private:
+    void free_own() {
+        if (!lent_) std::free(p_);
+    }
+    void grow(usize n) {
+        const usize cap = max(n, n_ ? usize{cap_} * 2 : n);
+        auto* p = static_cast<Inst**>(std::malloc(cap * sizeof(Inst*)));
+        if (!p || cap >> 31) fatal("out of memory");
+        if (n_) std::memcpy(p, p_, n_ * sizeof(Inst*));
+        free_own();
+        p_ = p, cap_ = u32(cap), lent_ = false;
+    }
+    Inst** p_ = nullptr;
+    u32 n_ = 0;
+    u32 cap_ : 31 = 0;
+    u32 lent_ : 1 = 0;
+};
+
 struct alignas(64) Block {
-    Vec<Inst*> insts;
+    InstList insts;
     i32 id = 0;
     bool cold = false;
     bool dispatch = false;
@@ -243,6 +353,7 @@ struct alignas(64) Block {
     BlockList dom_children;
     i32 dom_pre = -1, dom_post = -1;
     bool in_handler = false;
+    bool mark = false;
     [[nodiscard]] bool dom_holds(const Block* b) const {
         return dom_pre >= 0 && b->dom_pre >= dom_pre && b->dom_post <= dom_post;
     }
@@ -285,7 +396,9 @@ struct alignas(64) Block {
         edited();
     }
     usize erase_inst(const Inst* i) {
-        usize n = std::erase(insts, i);
+        const usize was = insts.size();
+        insts.erase(std::remove(insts.begin(), insts.end(), i), insts.end());
+        const usize n = was - insts.size();
         if (n) edited();
         return n;
     }
@@ -311,7 +424,7 @@ struct alignas(64) Block {
         edited();
     }
     void set_insts(Vec<Inst*> v) {
-        insts = std::move(v);
+        insts.assign(v.data(), v.data() + v.size());
         edited();
     }
     template <class Edit>
@@ -323,9 +436,9 @@ struct alignas(64) Block {
     inline void placed(Inst* i);
     inline void stamped(const Inst* i) const;
     struct PhiRange {
-        const Vec<Inst*>& v;
+        const InstList& v;
         struct It {
-            const Vec<Inst*>& v;
+            const InstList& v;
             usize k;
             Inst* operator*() const { return v[k]; }
             void operator++() { ++k; }
@@ -354,11 +467,52 @@ struct alignas(64) Block {
 };
 static_assert(offsetof(Block, succs) + sizeof(Block::succs) <= 64, "Block: the walks' fields in line 0");
 
-struct BodyFreeLists {
-    Inst* insts = nullptr;
-    Block* blocks = nullptr;
+// The first slot is this header.
+struct alignas(64) BodyPage {
+    static constexpr u32 slot_size = 64, block_slots = 3;
+    BodyPage* next = nullptr;
+    u64 free = 0;
+    u64 blocks = 0;
+    u32 slots = 0;
+    bool temp = false;
+    void* at(u32 slot) { return reinterpret_cast<char*>(this) + usize{slot} * slot_size; }
+    void* take_inst() {
+        u32 k = u32(std::countr_zero(free));
+        free &= free - 1;
+        return at(k);
+    }
+    // The page has free slots in a row.
+    void* take_block() {
+        u32 k = u32(std::countr_zero(free & free >> 1 & free >> 2));
+        free &= ~(u64{7} << k), blocks |= u64{1} << k;
+        return at(k);
+    }
 };
-extern thread_local BodyFreeLists body_free_lists;
+static_assert(sizeof(BodyPage) == BodyPage::slot_size && sizeof(Inst) == BodyPage::slot_size
+              && sizeof(Block) <= BodyPage::block_slots * BodyPage::slot_size);
+struct BodyPages {
+    BodyPage *first = nullptr, *last = nullptr, *inst_at = nullptr, *block_at = nullptr;
+    u32 count = 0;
+    [[gnu::always_inline]] void* new_inst() {
+        BodyPage* p = inst_at;
+        if (!p || !p->free) [[unlikely]]
+            p = inst_page();
+        u32 k = u32(std::countr_zero(p->free));
+        p->free &= p->free - 1;
+        return p->at(k);
+    }
+    [[gnu::always_inline]] static u64 block_room(const BodyPage* p) { return p->free & p->free >> 1 & p->free >> 2; }
+    void* new_block() {
+        BodyPage* p = block_at;
+        if (!p || !block_room(p)) p = block_page();
+        u32 k = u32(std::countr_zero(block_room(p)));
+        p->free &= ~(u64{7} << k), p->blocks |= u64{1} << k;
+        return p->at(k);
+    }
+    [[gnu::noinline]] BodyPage* inst_page();
+    [[gnu::noinline]] BodyPage* block_page();
+    BodyPage* add_page();
+};
 
 struct DebugType {
     enum Kind : u8 { Base, Pointer, Reference, Struct, Union, Array, Opaque } kind = Base;
@@ -387,6 +541,9 @@ struct DebugVar {
     bool param, indirect;
 };
 
+// The cold store can pack this memory.
+Arena& function_arena();
+
 struct SwitchCase {
     u64 lo, hi;
     u32 succ;
@@ -407,7 +564,7 @@ struct GlobalUses {
 struct Function {
     String name;
     GlobalUses global_uses;
-    Vec<Function*> lowered_callees;
+    RareVec<Function*> lowered_callees;
     Vec<u8> no_capture;
     void* code = nullptr;
     void* memo = nullptr;
@@ -420,18 +577,19 @@ struct Function {
     bool reachable = false;
     bool avx512_target = false;
     u32 decl_line = 0;
-    Vec<u8> restrict_params;
-    Vec<u32> deref_params;
+    RareVec<u8> restrict_params;
+    RareVec<u32> deref_params;
     u64 asm_impossible_at = 0;
     Vec<Ty> params;
     Vec<Block*> blocks;
-    Vec<SwitchTable> switches;
-    Vec<SwitchCase> switch_cases;
-    Vec<f32> switch_weights;
+    BodyPages pages;
+    RareVec<SwitchTable> switches;
+    RareVec<SwitchCase> switch_cases;
+    RareVec<f32> switch_weights;
     u32 cfg_epoch = 0;
     void cfg_changed() { ++cfg_epoch; }
     u32 ir_epoch = 0;
-    Vec<u32> inst_stamps;
+    RareVec<u32> inst_stamps;
 #ifdef FTL_CHECKED
     Vec<u64> inst_hashes, op_hashes;
 #endif
@@ -477,6 +635,7 @@ struct Function {
     bool constant_p = false;
     bool naked_asm = false;
     u8 lowered_scan = 0;
+    bool cleaned = false;
     bool cross_valid = false;
     bool float_selects = true;
     bool reg_ret = false;
@@ -503,19 +662,15 @@ struct Function {
         u8 align;
         RetPiece p;
     };
-    Vec<ArgPiece> arg_pieces;
-    Vec<Function*> fnptr_table;
-    Vec<Vec<u8>> local_consts;
-    Vec<i32> local_const_globals;
-    Vec<u32> lines;
-    Vec<DebugVar> debug_vars;
+    RareVec<ArgPiece> arg_pieces;
+    RareVec<Function*> fnptr_table;
+    RareVec<Vec<u8>> local_consts;
+    RareVec<i32> local_const_globals;
+    RareVec<u32> lines;
+    RareVec<DebugVar> debug_vars;
 
     Inst* new_inst(Op op, Ty ty) {
-        BodyFreeLists& fl = body_free_lists;
-        void* p = fl.insts;
-        if (p) fl.insts = *static_cast<Inst**>(p);
-        else p = arena().alloc(sizeof(Inst), alignof(Inst));
-        Inst* i = new (p) Inst;
+        Inst* i = new (pages.new_inst()) Inst;
         i->op = op;
         i->ty = ty;
         i->id = next_id++;
@@ -523,18 +678,14 @@ struct Function {
         return i;
     }
     [[gnu::always_inline]] Inst* new_lowered_inst(Op op, Ty ty) {
-        Inst* i = new (arena().alloc(sizeof(Inst), alignof(Inst))) Inst;
+        Inst* i = new (pages.new_inst()) Inst;
         i->op = op;
         i->ty = ty;
         i->id = next_id++;
         return i;
     }
     Block* new_block() {
-        BodyFreeLists& fl = body_free_lists;
-        void* p = fl.blocks;
-        if (p) fl.blocks = *static_cast<Block**>(p);
-        else p = arena().alloc(sizeof(Block), alignof(Block));
-        Block* b = new (p) Block();
+        Block* b = new (pages.new_block()) Block();
         b->fn = this;
         b->id = i32(blocks.size());
         blocks.push_back(b);
@@ -777,6 +928,8 @@ struct Module {
     Function* main = nullptr;
     i64 exc_flag = -1;
     bool lazy_guards = false;
+    // The program has more functions than large_program.
+    bool large = false;
     bool global_uses_ready = false;
     bool avx2 = false;
     bool zmm = false;

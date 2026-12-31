@@ -19,54 +19,76 @@ struct Func;
 struct StructDef;
 struct Expr;
 struct TemplateDef;
+struct DepNode;
+
+// The part of a node that few nodes have. A copy of the node gets its own.
+template <class T>
+struct OwnMore {
+    T* p = nullptr;
+    OwnMore() = default;
+    OwnMore(const OwnMore& o) : p(o.p ? node_arena().make<T>(*o.p) : nullptr) {}
+    OwnMore& operator=(const OwnMore& o) {
+        p = o.p ? node_arena().make<T>(*o.p) : nullptr;
+        return *this;
+    }
+};
 
 struct Type {
     u32 size = 0, align = 1;
     TypeKind kind;
-    bool variadic = false;
-    bool copy_in = false;
-    bool is_enum = false;
-    bool enum_uns = false;
-    bool param_named = false;
-    bool nullp = false;
-    bool rref = false;
-    bool ntv = false;
+    bool variadic : 1 = false;
+    bool copy_in : 1 = false;
+    bool is_enum : 1 = false;
+    bool enum_uns : 1 = false;
+    bool param_named : 1 = false;
+    bool nullp : 1 = false;
+    bool rref : 1 = false;
+    bool ntv : 1 = false;
     u8 vph = 0;
     u8 nt_ref = 0;
-    bool const_pointee = false;
-    bool atomic = false;
-    bool std_vector = false;
-    bool std_string = false;
-    bool nx = false;
-    bool fn_const = false;
-    bool fn_vol = false;
-    bool noproto = false;
+    bool const_pointee : 1 = false;
+    bool atomic : 1 = false;
+    bool std_vector : 1 = false;
+    bool std_string : 1 = false;
+    bool nx : 1 = false;
+    bool fn_const : 1 = false;
+    bool fn_vol : 1 = false;
+    bool noproto : 1 = false;
     u8 mref = 0;
-    bool vol = false;
-    bool pack = false;
+    bool vol : 1 = false;
+    bool pack : 1 = false;
     u8 chr = 0;
     u8 alt = 0;
     u8 cv = 0, pcv = 0;
     u16 bitw = 0;
     Type* base = nullptr;
-    Type* bf_of = nullptr;
     i64 count = 0;
     static constexpr i64 unknown_count = -1;
     static constexpr i64 ctad_count = -2;
     Vec<Type*> params;
-    Type* mem_of = nullptr;
     StructDef* sd = nullptr;
     TemplateDef* tmpl = nullptr;
     Type* ptr_cache = nullptr;
     Type* unq = nullptr;
     Type* quals = nullptr;
     static constexpr u8 cv_const = 1, cv_volatile = 2;
-    union {
+    // What few types have: more() makes it.
+    struct More {
+        Type* bf_of = nullptr;
+        struct Var* nt_obj = nullptr;
+        struct Func* nt_fn = nullptr;
+        Type* mem_of = nullptr;
         Expr* vla = nullptr;
-        const struct DepNode* dep;
+        const struct DepNode* dep = nullptr;
     };
-    struct Var* nt_obj = nullptr;
-    struct Func* nt_fn = nullptr;
+    OwnMore<More> more_;
+    [[nodiscard]] Type* bf_of() const { return more_.p ? more_.p->bf_of : nullptr; }
+    [[nodiscard]] Var* nt_obj() const { return more_.p ? more_.p->nt_obj : nullptr; }
+    [[nodiscard]] Func* nt_fn() const { return more_.p ? more_.p->nt_fn : nullptr; }
+    [[nodiscard]] Type* mem_of() const { return more_.p ? more_.p->mem_of : nullptr; }
+    [[nodiscard]] Expr* vla() const { return more_.p ? more_.p->vla : nullptr; }
+    [[nodiscard]] const DepNode* dep() const { return more_.p ? more_.p->dep : nullptr; }
+    More& more() { return more_.p ? *more_.p : *(more_.p = node_arena().make<More>()); }
 
     bool is_integer() const { return kind >= TypeKind::Bool && kind <= TypeKind::ULong; }
     bool is_float() const { return kind == TypeKind::Double || kind == TypeKind::Float; }
@@ -108,10 +130,10 @@ struct Field {
     u32 offset = 0;
     u32 init_pos = 0;
     u32 align = 0;
+    u16 packed_align = 0;
     u8 bit_width = 0;
     u8 bit_offset = 0;
     u8 bit_group = 0;
-    u16 packed_align = 0;
     bool variant = false;
     bool in_union = false;
     bool uses_this = false;
@@ -220,6 +242,12 @@ struct StructDef {
     i32 class_id = -1;
     u32 cid_offset = 0;
     SrcLoc pos_init{};
+    u32 ob_memo = UINT32_MAX;
+    u32 body_begin = 0, body_end = 0;
+    u32 def_pos = 0, def_unit = 0;
+    u32 field_pack = 0, field_pack_n = 0;
+    u32 nx_defer = 0;
+    u32 key_name = 0, key_ns = 0;
     u8 default_cmp = 0;
     bool has_volatile = false;
     bool mem_inits = false;
@@ -230,6 +258,8 @@ struct StructDef {
     bool poly_repeat = false;
     bool str_view = false;
     bool deprecated = false, nodiscard = false;
+    // Units have different definitions of the class.
+    bool split = false;
     bool std_vector = false;
     bool std_string = false;
     bool vec_members = false;
@@ -247,23 +277,17 @@ struct StructDef {
     bool user_class = false, friends_unknown = false;
     u8 acc_paths = 0;
     u8 nzi_memo = 0, zp_memo = 0, dmt_memo = 0, mi_memo = 0, tc_memo = 0;
-    u32 ob_memo = UINT32_MAX;
-    Type* lib_base_memo = nullptr;
-    u64 lib_base_at = UINT64_MAX;
-    u64 base_bits = 0;
     bool base_bits_known = false;
     bool local_class = false;
     bool shadows_lib = false;
     bool coro_closure = false;
     bool default_eq = false;
+    bool key_twin = false;
     bool deleted_members = false;
     bool no_implicit_eq = false;
     u8 default_cmp_by_value = 0;
     bool constrained_default = false;
     u8 nc_memo = 0;
-    u32 body_begin = 0, body_end = 0;
-    u32 def_pos = 0, def_unit = 0;
-    u32 field_pack = 0, field_pack_n = 0;
     bool packed_layout = false;
     u8 pragma_pack = 0;
     bool unpacked_member = false;
@@ -273,32 +297,34 @@ struct StructDef {
     bool fn_wrapper = false;
     i8 default_cmp_cat = -1;
     bool in_synth_cat = false;
+    Type* lib_base_memo = nullptr;
+    u64 lib_base_at = UINT64_MAX;
+    u64 base_bits = 0;
     struct SpecialMembers {
         u8 deleted = 0, constraint = 0;
         bool declared = false;
         bool del(u8 bits) const { return deleted & bits; }
     } sm;
     Type* inherit_ctors = nullptr;
-    Vec<Type*> inherit_more;
-    Vec<u32> using_members;
-    Vec<u32> unsat_names;
-    Vec<Pair<u32, Type*>> using_from;
-    Vec<Pair<u32, struct Var*>> local_statics;
+    RareVec<Type*> inherit_more;
+    RareVec<u32> using_members;
+    RareVec<u32> unsat_names;
+    RareVec<Pair<u32, Type*>> using_from;
+    RareVec<Pair<u32, struct Var*>> local_statics;
     struct LocalName {
         u32 sym;
         u8 kind;
         void* p;
         i64 value;
     };
-    Vec<LocalName> local_names;
-    Vec<u32> local_usings, local_lib_usings;
+    RareVec<LocalName> local_names;
+    RareVec<u32> local_usings, local_lib_usings;
     Vec<Field> fields;
-    Vec<Pair<u32, u32>> unnamed_bits;
-    Vec<u32> field_index;
+    RareVec<Pair<u32, u32>> unnamed_bits;
+    RareVec<u32> field_index;
     MethodList methods;
     struct MethodIndex* method_index = nullptr;
     struct LazyMembers* lazy_members = nullptr;
-    u32 nx_defer = 0;
     Vec<BaseSpec> bases;
     Type* lib_base = nullptr;
     bool lib_derived(int depth = 0) const {
@@ -308,7 +334,7 @@ struct StructDef {
             if (b.ty && b.ty->sd && b.ty->sd->lib_derived(depth + 1)) return true;
         return false;
     }
-    Vec<VBase> vbases;
+    RareVec<VBase> vbases;
     Vec<Pair<u32, Var*>> statics;
     Vec<Pair<u32, Type*>> nested;
     void add_nested(u32 sym, Type* t);
@@ -317,19 +343,19 @@ struct StructDef {
             if (nested[i].first == sym) return nested[i].second;
         return nullptr;
     }
-    Vec<Pair<u32, u8>> nonpub;
-    Vec<Pair<u32, TemplateDef*>> nested_templates;
+    RareVec<Pair<u32, u8>> nonpub;
+    RareVec<Pair<u32, TemplateDef*>> nested_templates;
     struct Enumerator {
         u32 sym;
         i64 v;
         Type* ty;
     };
-    Vec<Enumerator> enumerators;
+    RareVec<Enumerator> enumerators;
     TemplateDef* tmpl = nullptr;
     Vec<Pair<u32, TArg>> bindings;
-    Vec<Pair<u32, TArg>> primary_args;
+    RareVec<Pair<u32, TArg>> primary_args;
     TemplateDef* partial = nullptr;
-    Vec<TemplateDef*> member_templates;
+    RareVec<TemplateDef*> member_templates;
     TemplateDef* spec_of = nullptr;
     Type* outer = nullptr;
     Type* local_in = nullptr;
@@ -337,9 +363,8 @@ struct StructDef {
     Func* dtor = nullptr;
     Func* full_dtor = nullptr;
     Func* closure_of = nullptr;
-    Vec<Func*> vtable;
+    RareVec<Func*> vtable;
     String key_text;
-    u32 key_name = 0, key_ns = 0;
 };
 inline void sym_bit_set(Vec<u64>& v, u32 sym) {
     if ((sym >> 6) >= v.size()) v.resize((sym >> 6) + 1 + (sym >> 7), 0);
@@ -388,6 +413,11 @@ Type* complete_arrays();
 Type* ref(Type* base);
 Type* unqual_elems(Type* a);
 Type* array(Type* base, i64 count);
+// One object per meaning for the types that nothing changes later. The parse of a large program turns it on.
+void share(bool on);
+// Takes a reference that the caller just made and finished, and that nothing else holds. The result can be an older one.
+Type* settled(Type* ref);
+Type* pack(Vec<Type*> elems);
 inline Type* loop_compared_array(Type* t) {
     if (t->kind != TypeKind::Array || t->count <= 0 || !t->base->size || t->compare_unrolls_within(64)) return nullptr;
     i64 n = 1;
@@ -416,61 +446,83 @@ struct Var {
     i32 id = -1;
     u32 dflt_pos = 0;
     u32 ce_slot = ~0u;
+    u32 unit = 0;
+    SrcLoc loc;
     u16 align = 0;
     u8 cv = 0;
+    u8 no_dtor = 0;
+    bool global : 1 = false;
+    bool tls : 1 = false;
+    bool tls_dyn : 1 = false;
+    bool tls_undef : 1 = false;
+    bool weak_undef : 1 = false;
+    bool undefined : 1 = false;
+    bool lazy_guard : 1 = false;
+    bool addr_taken : 1 = false;
+    bool written : 1 = false;
+    bool referenced : 1 = false;
+    bool is_const : 1 = false;
+    bool restrict_ptr : 1 = false;
+    bool has_init : 1 = false;
+    bool const_init : 1 = false;
+    bool outer_auto : 1 = false;
+    bool const_image : 1 = false;
+    bool const_agg : 1 = false;
+    bool ro_image : 1 = false;
+    u8 is_temp : 2 = 0;
+    bool cap_ref : 1 = false;
+    bool fold_only : 1 = false;
+    bool nttp : 1 = false;
+    bool prvalue : 1 = false;
+    bool in_return_slot : 1 = false;
+    bool header_code_use : 1 = false;
+    bool spec_def : 1 = false;
+    bool unused_cand : 1 = false;
+    bool viewed : 1 = false;
+    // A declaration with C linkage: every unit sees the variable.
+    bool c_linkage : 1 = false;
     static constexpr u8 obj_const = 1;
     static constexpr u8 pointee_const = 2;
     static constexpr u8 obj_vol = 4;
     static constexpr u8 closure_const = 8;
-    bool global = false;
-    bool tls = false;
-    bool tls_dyn = false;
-    bool tls_undef = false;
-    bool weak_undef = false;
-    bool undefined = false;
-    bool lazy_guard = false;
-    bool addr_taken = false;
-    bool written = false;
-    bool referenced = false;
-    bool is_const = false;
-    bool restrict_ptr = false;
-    bool has_init = false;
-    bool const_init = false;
-    bool outer_auto = false;
-    bool const_image = false;
-    bool const_agg = false;
-    bool ro_image = false;
-    u8 is_temp = 0;
     static constexpr u8 call_copy = 2;
-    bool cap_ref = false;
-    bool fold_only = false;
-    bool nttp = false;
-    bool prvalue = false;
-    u8 no_dtor = 0;
     static constexpr u8 stolen = 2;
-    bool in_return_slot = false;
-    u8 header_static = 0;
-    bool header_code_use = false;
-    bool spec_def = false;
-    bool unused_cand = false;
-    SrcLoc loc;
+    u8 header_static : 2 = 0;
+    // In the list of the header variables that the present unit uses.
+    bool in_unit_statics : 1 = false;
     Type* ty;
-    struct Func* cleanup = nullptr;
-    i64 const_value = 0;
-    Var* alias = nullptr;
-    Var* at_ptr = nullptr;
-    Var* bf_obj = nullptr;
-    const struct Field* bf = nullptr;
-    Type* sb_decl_ty = nullptr;
-    Var* dtor_flag = nullptr;
-    Vec<u8> data;
+    // What few variables have: more() makes it.
+    struct More {
+        Var* at_ptr = nullptr;
+        Var* bf_obj = nullptr;
+        const struct Field* bf = nullptr;
+        Type* sb_decl_ty = nullptr;
+        Var* dtor_flag = nullptr;
+        struct Func* cleanup = nullptr;
+        i64 const_value = 0;
+        Var* alias = nullptr;
+    };
+    [[nodiscard]] Var* at_ptr() const { return more_.p ? more_.p->at_ptr : nullptr; }
+    [[nodiscard]] Var* bf_obj() const { return more_.p ? more_.p->bf_obj : nullptr; }
+    [[nodiscard]] const Field* bf() const { return more_.p ? more_.p->bf : nullptr; }
+    [[nodiscard]] Type* sb_decl_ty() const { return more_.p ? more_.p->sb_decl_ty : nullptr; }
+    [[nodiscard]] Var* dtor_flag() const { return more_.p ? more_.p->dtor_flag : nullptr; }
+    [[nodiscard]] Func* cleanup() const { return more_.p ? more_.p->cleanup : nullptr; }
+    [[nodiscard]] i64 const_value() const { return more_.p ? more_.p->const_value : 0; }
+    [[nodiscard]] Var* alias() const { return more_.p ? more_.p->alias : nullptr; }
+    More& more() { return more_.p ? *more_.p : *(more_.p = node_arena().make<More>()); }
+    void set_const(i64 x) { if (x || more_.p) more().const_value = x; }
+    RareVec<u8> data;
     struct Reloc {
         u32 offset;
         i32 string_index;
         Var* target = nullptr;
         i64 addend = 0;
     };
-    Vec<Reloc> relocs;
+    RareVec<Reloc> relocs;
+
+   private:
+    OwnMore<More> more_;
 };
 
 enum class ExprKind : u8 {
@@ -495,14 +547,31 @@ inline const Vec<Stmt*> no_stmts;
 struct AstArena {
     usize cur = 0, end = 0;
     Vec<Pair<void*, usize>> chunks;
+    // The argument and statement lists of the arena. Each one owns heap memory.
+    Vec<void*> lists;
     void* refill(usize size, usize align);
+    [[nodiscard]] bool owns(const void* p) const {
+        for (usize k = chunks.size(); k-- > 0;)
+            if (reinterpret_cast<uptr>(p) - reinterpret_cast<uptr>(chunks[k].first) < chunks[k].second) return true;
+        return false;
+    }
+    void* alloc(usize size, usize align) {
+        usize p = (cur + align - 1) & ~(align - 1);
+        if (p + size > end) return refill(size, align);
+        cur = p + size;
+        return reinterpret_cast<void*>(p);
+    }
 };
-inline AstArena ast_arena;
-inline void* ast_alloc(usize size, usize align) {
-    usize p = (ast_arena.cur + align - 1) & ~(align - 1);
-    if (p + size > ast_arena.end) return ast_arena.refill(size, align);
-    ast_arena.cur = p + size;
-    return reinterpret_cast<void*>(p);
+// The nodes of function bodies have their own arena when units follow. See front/body_pack.h.
+inline AstArena ast_arena, body_ast;
+inline AstArena* ast_at = &ast_arena;
+inline bool body_packing = false;
+inline void* ast_alloc(usize size, usize align) { return ast_at->alloc(size, align); }
+template <class T, class... A>
+Vec<T>* new_list(A&&... from) {
+    auto* v = new (ast_alloc(sizeof(Vec<T>), alignof(Vec<T>))) Vec<T>(std::forward<A>(from)...);
+    if (ast_at == &body_ast) ast_at->lists.push_back(v);
+    return v;
 }
 void release_ast();
 
@@ -550,7 +619,8 @@ struct Expr {
     const Vec<Expr*>& args() const { return has_args(kind) && list ? *list : no_exprs; }
     const Vec<Expr*>& cargs() const { return args(); }
     void set_args(Vec<Expr*>&& v) {
-        list = new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>(std::move(v));
+        if (ast_at == &body_ast && !body_ast.owns(this)) [[unlikely]] return void(args_slow() = std::move(v));
+        list = new_list<Expr*>(std::move(v));
     }
     Expr* third() const { return kind == ExprKind::Cond ? c : nullptr; }
     Stmt* body_stmt() const { return kind == ExprKind::StmtExpr ? stmt : nullptr; }
@@ -621,6 +691,36 @@ static_assert(sizeof(Stmt) == (sizeof(void*) == 8 ? 56 : 40));
 
 struct LazyBody;
 
+// The body of a function: nodes, or their packed form. A reader of the nodes unpacks them; a test for a body does not.
+class FuncBody {
+   public:
+    FuncBody() = default;
+    FuncBody(const FuncBody& o) : v_(o.v_) { note(); }
+    FuncBody& operator=(const FuncBody& o) { return v_ = o.v_, note(), *this; }
+    FuncBody& operator=(Stmt* s) { return v_ = reinterpret_cast<uptr>(s), note(), *this; }
+    explicit operator bool() const { return v_ != 0; }
+    operator Stmt*() const {
+        if (v_ & 1) [[unlikely]] unpack();
+        return reinterpret_cast<Stmt*>(v_);
+    }
+    Stmt* operator->() const { return *this; }
+    // A test for a body is a conversion to bool: a comparison would unpack it.
+    bool operator==(std::nullptr_t) const = delete;
+    [[nodiscard]] bool packed() const { return v_ & 1; }
+    [[nodiscard]] Stmt* nodes() const { return reinterpret_cast<Stmt*>(v_); }
+    [[nodiscard]] const u8* bytes() const { return reinterpret_cast<const u8*>(v_ & ~uptr{1}); }
+    void set_packed(const u8* p) { v_ = reinterpret_cast<uptr>(p) | 1; }
+
+   private:
+    void note();
+    void unpack() const;
+    uptr v_ = 0;
+};
+void note_body(FuncBody* b);
+inline void FuncBody::note() {
+    if (body_packing && v_ && !(v_ & 1)) note_body(this);
+}
+
 using ParamCv = SmallVec<u8, 8>;
 struct Func {
     u32 name;
@@ -634,6 +734,15 @@ struct Func {
     i32 vslot = -1;
     u32 drop_mask = 0;
     u32 seq = 0;
+    mutable u32 seen_unit = 0;
+    u32 nx_defer = 0;
+    u32 inline_unit = 0;
+    u32 unit = 0;
+    u32 c_ext_unit = 0;
+    SrcLoc loc;
+    SrcLoc def_loc{};
+    u32 sig_key = 0;
+    u16 attrs = 0;
     u8 hidden = 0;
     u8 fp_id = 0;
     u8 ret_cv = 0;
@@ -641,92 +750,118 @@ struct Func {
     u8 constexpr_kind = 0;
     u8 access = 0;
     bool runtime = false;
-    bool user_def = false;
-    bool c_runtime = false;
-    bool hides_rt = false;
     u8 c_linkage = 0;
-    bool referenced = false;
+    bool is_pure = false;
+    bool is_ctor = false;
+    bool is_explicit = false;
+    u8 written_auto = 0;
+    u8 default_cmp_fn = 0;
+    u8 default_cmp_ok = 0;
+    bool may_throw = false;
+    bool exc_checks = false;
+    u8 lib_nodiscard = 0;
+    bool user_def : 1 = false;
+    bool c_runtime : 1 = false;
+    bool hides_rt : 1 = false;
+    bool referenced : 1 = false;
     bool extern_c : 1 = false;
     bool body_errors : 1 = false;
     bool own_entry : 1 = false;
     bool view_kept : 1 = false;
     bool view_exact : 1 = false;
-    bool exact_older : 1 = false;
+    bool friend_named : 1 = false;
+    bool file_local : 1 = false;
+    bool placed : 1 = false;
     bool probe_from : 1 = false;
     bool gated : 1 = false;
-    bool is_static = false, is_virtual = false, is_pure = false, is_ctor = false, is_explicit = false;
-    bool is_override = false;
-    bool is_final = false;
-    bool xobj = false;
-    bool ret_by_auto = false;
-    u8 written_auto = 0;
-    bool const_method = false;
-    bool vol_method = false;
-    bool mutable_lambda = false;
-    bool static_lambda = false;
-    bool default_assign = false;
-    u8 default_cmp_fn = 0;
-    u8 default_cmp_ok = 0;
-    bool defaulted = false;
-    bool req_unsat = false;
-    bool ineligible = false;
-    bool implicit = false;
-    bool tmpl_inst = false;
-    bool on_placeholders = false;
-    bool spec_declared = false;
-    bool may_throw = false;
-    bool ce_plain = false;
-    bool exc_checks = false;
-    bool is_noexcept = false;
-    bool strict_noexcept = false;
-    bool noexcept_false = false;
-    u32 nx_defer = 0;
-    bool queued = false;
-    bool body_use = false;
-    bool declared_inline = false;
-    u32 inline_unit = 0;
-    u32 c_ext_unit = 0;
-    bool inline_out_of_class = false;
-    bool in_class = false;
-    bool dispatcher = false;
-    bool fp_thunk = false;
-    bool vol_locals = false;
-    bool rt_vol = false;
-    bool uses_alloca = false;
-    bool always_inline = false;
-    bool conv_by_name = false;
-    u8 lib_nodiscard = 0;
-    u16 attrs = 0;
-    SrcLoc loc;
-    SrcLoc def_loc{};
+    bool is_virtual : 1 = false;
+    bool is_override : 1 = false;
+    bool is_final : 1 = false;
+    bool xobj : 1 = false;
+    bool ret_by_auto : 1 = false;
+    bool const_method : 1 = false;
+    bool vol_method : 1 = false;
+    bool mutable_lambda : 1 = false;
+    bool default_assign : 1 = false;
+    bool defaulted : 1 = false;
+    bool req_unsat : 1 = false;
+    bool ineligible : 1 = false;
+    bool implicit : 1 = false;
+    bool tmpl_inst : 1 = false;
+    bool on_placeholders : 1 = false;
+    bool spec_declared : 1 = false;
+    bool ce_plain : 1 = false;
+    bool is_noexcept : 1 = false;
+    bool strict_noexcept : 1 = false;
+    bool noexcept_false : 1 = false;
+    bool queued : 1 = false;
+    bool body_use : 1 = false;
+    bool declared_inline : 1 = false;
+    // A friend declaration in a class says inline: that holds for the definition in every unit.
+    bool friend_inline : 1 = false;
+    bool inline_out_of_class : 1 = false;
+    bool in_class : 1 = false;
+    bool dispatcher : 1 = false;
+    bool fp_thunk : 1 = false;
+    bool vol_locals : 1 = false;
+    bool rt_vol : 1 = false;
+    bool uses_alloca : 1 = false;
+    bool always_inline : 1 = false;
+    bool conv_by_name : 1 = false;
+    bool is_static : 1 = false;
+    bool static_lambda : 1 = false;
     Type* ty;
-    Stmt* body = nullptr;
-    Vec<Pair<i64, Func*>> fp_table;
+    FuncBody body;
     LazyBody* lazy = nullptr;
     Func* used_from = nullptr;
     Func* queued_by = nullptr;
-    Func* sole_user = nullptr;
-    Type* first_class = nullptr;
+    // What few functions have: more() makes it.
+    struct More {
+        Vec<Pair<i64, Func*>> fp_table;
+        Vec<u32> label_addrs;
+        Type* friend_of = nullptr;
+        Type* hidden_in = nullptr;
+        Func* dispatch_of = nullptr;
+        Var* va = nullptr;
+        // Per operand of an operator: what the parameter can take. See Parser::operand_fit.
+        uptr operand_fit[2] = {};
+        Type* first_class = nullptr;
+        Func* sole_user = nullptr;
+    };
+    [[nodiscard]] const Vec<Pair<i64, Func*>>& fp_table() const { return rare().fp_table; }
+    [[nodiscard]] const Vec<u32>& label_addrs() const { return rare().label_addrs; }
+    [[nodiscard]] Type* friend_of() const { return rare().friend_of; }
+    [[nodiscard]] Type* hidden_in() const { return rare().hidden_in; }
+    [[nodiscard]] Func* dispatch_of() const { return rare().dispatch_of; }
+    [[nodiscard]] Var* va() const { return rare().va; }
+    [[nodiscard]] uptr operand_fit(usize i) const { return rare().operand_fit[i]; }
+    [[nodiscard]] Type* first_class() const { return rare().first_class; }
+    [[nodiscard]] Func* sole_user() const { return rare().sole_user; }
+    More& more() { return more_.p ? *more_.p : *(more_.p = node_arena().make<More>()); }
+    // A hash of the parameters of the type sig_of. See Parser::signature_key.
+    const Type* sig_of = nullptr;
     Func* link = nullptr;
     Func* next_overload = nullptr;
     TemplateDef* inst_of = nullptr;
     Type* cls = nullptr;
-    Type* friend_of = nullptr;
-    Type* hidden_in = nullptr;
-    Func* dispatch_of = nullptr;
-    Var* va = nullptr;
     Vec<Var*> params;
     Vec<Var*> locals;
-    Vec<u32> pack_syms;
+    RareVec<u32> pack_syms;
     ParamCv param_cv;
-    Vec<u32> defaults;
-    Vec<u32> label_addrs;
+    RareVec<u32> defaults;
     void* lower_node = nullptr;
 
     bool defaults_from(usize first) const {
         for (usize i = first; i + hidden < ty->params.size(); ++i)
             if (i >= defaults.size() || !defaults[i]) return false;
         return true;
+    }
+
+   private:
+    OwnMore<More> more_;
+    [[nodiscard]] const More& rare() const {
+        static const More none;
+        return more_.p ? *more_.p : none;
     }
 };
 

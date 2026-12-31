@@ -126,7 +126,7 @@ static bool canonicalize_constants(Function& f, Replacer* into) {
         revive(c);
         c->block = e;
     }
-    e->edit_insts([&](Vec<Inst*>& v) { v.insert(v.begin(), pool.begin(), pool.end()); });
+    e->edit_insts([&](InstList& v) { v.insert(v.begin(), pool.begin(), pool.end()); });
     if (!into) rep.apply(f);
     return merged;
 }
@@ -1124,7 +1124,7 @@ void local_value_numbering(const Module& m, Function& f) {
         }
         st.pop_back();
     }
-    f.blocks[0]->edit_insts([&](Vec<Inst*>& v) { v.insert(v.begin(), new_consts.begin(), new_consts.end()); });
+    f.blocks[0]->edit_insts([&](InstList& v) { v.insert(v.begin(), new_consts.begin(), new_consts.end()); });
     for (auto [e, st] : new_exts) {
         const auto& v = st->block->insts;
         st->block->insert_at(usize(std::find(v.begin(), v.end(), st) - v.begin()) + 1, e);

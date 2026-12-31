@@ -70,7 +70,7 @@ static void place_made(Block* b, Vec<Item>& made, Vec<Inst*>& seq) {
         if (!b->insts[at]->dead) seq.push_back(b->insts[at]);
         for (; m < made.size() && made[m].key == i32(at); ++m) seq.push_back(made[m].v);
     }
-    b->edit_insts([&](Vec<Inst*>& v) { v.assign(seq.begin(), seq.end()); });
+    b->edit_insts([&](InstList& v) { v.assign(seq.begin(), seq.end()); });
 }
 
 struct Tree {

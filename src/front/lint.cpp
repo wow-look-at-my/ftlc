@@ -108,7 +108,7 @@ Expr* Parser::scalar_list_cast(Type* ty, Expr* list, SrcLoc loc) {
 
 void Parser::check_qual_drop(Expr* e, Type* to) {
     warn_write_strings(e, to);
-    if (to->kind == TypeKind::Ptr && !to->nullp && !to->mem_of && !(to->pcv & Type::cv_const)
+    if (to->kind == TypeKind::Ptr && !to->nullp && !to->mem_of() && !(to->pcv & Type::cv_const)
         && Types::unqual(to->base)->kind == TypeKind::Void && !in_runtime()
         && (e->kind == ExprKind::Str || (e->kind == ExprKind::AddrOf && e->a->kind == ExprKind::Str))) {
         diag_kind(DiagKind::FailedConversion, {{DiagEntity::Type, e->ty}, {DiagEntity::Type, to}});
@@ -128,20 +128,20 @@ void Parser::check_qual_drop(Expr* e, Type* to) {
         && (e->ty->pcv & ~to->pcv & Type::cv_volatile) && same_type(e->ty->base, to->base) && !in_runtime())
         invalid_conversion(e->loc, e->ty, to);
     if (to->kind == TypeKind::Ptr && to->base->kind == TypeKind::Func && to->base->nx && !in_runtime()) {
-        Type* f = e->kind == ExprKind::FuncRef && !e->fn->next_overload && !template_refs_.contains(e->fn)
+        Type* f = e->kind == ExprKind::FuncRef && !several_fns(e) && !template_refs_.contains(e->fn)
                 && !target_overload(e, to->base)
             ? ptr(visible_func_type(e->fn))
             : member_fn_overload_for(e, to) ? to : e->ty;
-        if (f->kind == TypeKind::Ptr && !f->mem_of == !to->mem_of && f->base->kind == TypeKind::Func && !f->base->nx
+        if (f->kind == TypeKind::Ptr && !f->mem_of() == !to->mem_of() && f->base->kind == TypeKind::Func && !f->base->nx
             && same_or_drops_nx(to, f))
             invalid_conversion(e->loc, f, to);
     }
-    if (cxx() && to->kind == TypeKind::Ptr && e->ty->kind == TypeKind::Ptr && !to->mem_of && !e->ty->mem_of
+    if (cxx() && to->kind == TypeKind::Ptr && e->ty->kind == TypeKind::Ptr && !to->mem_of() && !e->ty->mem_of()
         && (e->ty->pcv & ~to->pcv) && to->base->is_class() && e->ty->base->is_class()
         && !same_type(Types::unqual(to->base), Types::unqual(e->ty->base)) && is_base_of(to->base, e->ty->base, nullptr)
         && (!in_runtime() || soft_depth > 0))
         invalid_conversion(e->loc, e->ty, to);
-    if (cxx() && to->kind == TypeKind::Ptr && !to->mem_of && e->ty->kind == TypeKind::Ptr && !e->ty->mem_of
+    if (cxx() && to->kind == TypeKind::Ptr && !to->mem_of() && e->ty->kind == TypeKind::Ptr && !e->ty->mem_of()
         && !e->ty->nullp && Types::unqual(e->ty->base)->kind == TypeKind::Void
         && Types::unqual(to->base)->kind != TypeKind::Void && e->kind != ExprKind::Int && (!in_runtime() || soft_depth > 0))
         invalid_conversion(e->loc, e->ty, to);
@@ -165,7 +165,7 @@ const Type* Parser::string_literal_type(const Expr* e) const {
 }
 
 bool Parser::string_to_mutable(const Expr* e, const Type* to) const {
-    if (!cxx() || to->kind != TypeKind::Ptr || to->mem_of || to->nullp || (Types::pointee_cv(to) & Type::cv_const))
+    if (!cxx() || to->kind != TypeKind::Ptr || to->mem_of() || to->nullp || (Types::pointee_cv(to) & Type::cv_const))
         return false;
     const Type* at = string_literal_type(e);
     return at && at->kind == TypeKind::Array && same_type(Types::unqual(at->base), Types::unqual(to->base));
@@ -179,7 +179,7 @@ void Parser::warn_write_strings(const Expr* e, const Type* to) {
 [[gnu::always_inline]] void Parser::check_implicit_conv(Expr* e, Type* to) {
     if (implicit_conv_candidate(e, to)) [[unlikely]]
         implicit_conv_test(e, to);
-    if (to->mem_of && e->ty && e->ty->mem_of) [[unlikely]]
+    if (to->mem_of() && e->ty && e->ty->mem_of()) [[unlikely]]
         mem_ptr_conv_check(e, to);
     if (!int_divs_.empty() && to->is_float()) [[unlikely]]
         check_int_division(e, to);
@@ -189,24 +189,24 @@ void Parser::warn_write_strings(const Expr* e, const Type* to) {
     Type* f = e->ty;
     bool fn = f->kind == TypeKind::Ptr && to->kind == TypeKind::Ptr && f->base->kind == TypeKind::Func
         && to->base->kind == TypeKind::Func;
-    if ((!fn && (f->kind == TypeKind::Ptr || to->kind == TypeKind::Ptr)) || (in_runtime() && soft_depth == 0) || !f->mem_of->is_class()
-        || !to->mem_of->is_class() || (in_template_code() && f->mem_of->sd != to->mem_of->sd))
+    if ((!fn && (f->kind == TypeKind::Ptr || to->kind == TypeKind::Ptr)) || (in_runtime() && soft_depth == 0) || !f->mem_of()->is_class()
+        || !to->mem_of()->is_class() || (in_template_code() && f->mem_of()->sd != to->mem_of()->sd))
         return;
-    if (fn && (f->pcv != to->pcv || f->mem_of->sd == to->mem_of->sd || !is_base_of(f->mem_of, to->mem_of, nullptr))) return;
-    if ((f->mem_of->sd == to->mem_of->sd || is_base_of(f->mem_of, to->mem_of, nullptr))
+    if (fn && (f->pcv != to->pcv || f->mem_of()->sd == to->mem_of()->sd || !is_base_of(f->mem_of(), to->mem_of(), nullptr))) return;
+    if ((f->mem_of()->sd == to->mem_of()->sd || is_base_of(f->mem_of(), to->mem_of(), nullptr))
         && (fn || (same_type(f->base, to->base) && !(f->base->cv & ~to->base->cv)))) {
-        if (f->mem_of->sd == to->mem_of->sd) return;
-        if (!nv_base_offset(f->mem_of, to->mem_of, nullptr) || base_subobjects(f->mem_of, to->mem_of) != 1) {
+        if (f->mem_of()->sd == to->mem_of()->sd) return;
+        if (!nv_base_offset(f->mem_of(), to->mem_of(), nullptr) || base_subobjects(f->mem_of(), to->mem_of()) != 1) {
             if (sfinae_fails(true)) return;
-            if (nv_base_offset(f->mem_of, to->mem_of, nullptr))
-                fatal(e->loc, "'{}' is an ambiguous base of '{}'", Types::display(f->mem_of),
-                      Types::display(to->mem_of));
-            fatal(e->loc, "pointer to member conversion via virtual base '{}'", Types::display(f->mem_of));
+            if (nv_base_offset(f->mem_of(), to->mem_of(), nullptr))
+                fatal(e->loc, "'{}' is an ambiguous base of '{}'", Types::display(f->mem_of()),
+                      Types::display(to->mem_of()));
+            fatal(e->loc, "pointer to member conversion via virtual base '{}'", Types::display(f->mem_of()));
         }
-        check_base_access(f->mem_of, to->mem_of, e->loc);
+        check_base_access(f->mem_of(), to->mem_of(), e->loc);
         return;
     }
-    if (!fn && f->mem_of->sd == to->mem_of->sd && qual_converts(f, to)) return;
+    if (!fn && f->mem_of()->sd == to->mem_of()->sd && qual_converts(f, to)) return;
     diag_kind(DiagKind::FailedConversion, {{DiagEntity::Type, f}, {DiagEntity::Type, to}});
     fatal(e->loc, "cannot convert '{}' to '{}'", Types::display(f), Types::display(to));
 }
@@ -220,8 +220,8 @@ void Parser::warn_write_strings(const Expr* e, const Type* to) {
 [[gnu::noinline]] void Parser::implicit_conv_test(Expr* e, Type* to) {
     Type* f = e->ty;
     if (f == to) return;
-    if (to->kind == TypeKind::Ptr && !to->mem_of && to->base->kind == TypeKind::Func
-        && (f->kind == TypeKind::Func || (f->kind == TypeKind::Ptr && !f->mem_of && f->base->kind == TypeKind::Func)))
+    if (to->kind == TypeKind::Ptr && !to->mem_of() && to->base->kind == TypeKind::Func
+        && (f->kind == TypeKind::Func || (f->kind == TypeKind::Ptr && !f->mem_of() && f->base->kind == TypeKind::Func)))
         return fn_ptr_conv_check(e, to);
     bool from_ptr = f->kind == TypeKind::Ptr || f->kind == TypeKind::Array || f->kind == TypeKind::Func;
     if (!cxx() && from_ptr && to->kind == TypeKind::Ptr) return c_ptr_conv_check(e, to);
@@ -235,7 +235,7 @@ void Parser::warn_write_strings(const Expr* e, const Type* to) {
     if (in_runtime() || in_template_code() || e->kind == ExprKind::InitList) return;
     Type* ft;
     if (e->kind == ExprKind::FuncRef) {
-        if (e->fn->next_overload || template_refs_.contains(e->fn) || overload_refs_.contains(e)
+        if (several_fns(e) || template_refs_.contains(e->fn) || overload_refs_.contains(e)
             || mixed_refs_.contains(e) || target_overload(e, to->base))
             return;
         ft = visible_func_type(e->fn);
@@ -276,7 +276,7 @@ bool Parser::c_types_compatible(Type* a, Type* b) {
                 && c_types_compatible(a->base, b->base);
         case TypeKind::Array:
             if (a->count != b->count && a->count != Type::unknown_count && b->count != Type::unknown_count
-                && !a->vla && !b->vla)
+                && !a->vla() && !b->vla())
                 return false;
             return a->base->cv == b->base->cv && a->base->vol == b->base->vol && c_types_compatible(a->base, b->base);
         case TypeKind::Func: {
@@ -328,15 +328,15 @@ bool Parser::c_compatible(const Type* a, const Type* b, int depth) {
 
 [[gnu::noinline]] void Parser::implicit_conv_check(Expr* e, Type* to) {
     Type* f = e->ty;
-    if (f->kind == TypeKind::Ptr && f->mem_of) return;
+    if (f->kind == TypeKind::Ptr && f->mem_of()) return;
     const char* how = nullptr;
     if (f->kind == TypeKind::Ptr && f->nullp) {
-        if (!to->is_arith() || to->mem_of || (!cxx() && to->kind == TypeKind::Bool)) return;
+        if (!to->is_arith() || to->mem_of() || (!cxx() && to->kind == TypeKind::Bool)) return;
         how = "cannot convert '%s' to '%s'";
     } else if (f->is_float()) {
         how = "cannot convert '%s' to '%s'";
     } else if (f->is_integer() || is_i128(f)) {
-        if (to->mem_of || (e->kind == ExprKind::Int && e->ival == 0)) return;
+        if (to->mem_of() || (e->kind == ExprKind::Int && e->ival == 0)) return;
         if (i64 v; !cxx() && constant_int(e, &v) && v == 0) return;
         auto zero128 = [&](auto& self, Expr* x) -> bool {
             while (x->a && (x->kind == ExprKind::Deref || x->kind == ExprKind::Cast || x->kind == ExprKind::Comma
@@ -366,7 +366,7 @@ bool Parser::c_compatible(const Type* a, const Type* b, int depth) {
     } else if (to->nullp && f->kind != TypeKind::Func) {
         if (e->kind == ExprKind::Int && e->ival == 0) return;
         how = "cannot convert '%s' to '%s'";
-    } else if (to->kind == TypeKind::Ptr && !to->nullp && !to->mem_of && f->kind != TypeKind::Func) {
+    } else if (to->kind == TypeKind::Ptr && !to->nullp && !to->mem_of() && f->kind != TypeKind::Func) {
         Type* tb = Types::unqual(to->base);
         Type* fb = Types::unqual(f->base);
         if (tb->kind == TypeKind::Void || tb == fb || fb->kind == TypeKind::Void) return;
@@ -377,7 +377,7 @@ bool Parser::c_compatible(const Type* a, const Type* b, int depth) {
             if (fb->is_class() && fb->sd) complete_lazy(fb);
             if (!lib_base_of(tb, fb) && !(fb->is_class() && is_base_of(tb, fb, nullptr))) how = "cannot convert '%s' to '%s'";
         } else if (tb->is_arith() && fb->is_arith() && !tb->is_enum && !fb->is_enum && !same_type(tb, fb)
-                   && !(tb->mem_of && fb->mem_of && similar_ptr(ptr(f->base), to))) {
+                   && !(tb->mem_of() && fb->mem_of() && similar_ptr(ptr(f->base), to))) {
             how = "cannot convert '%s' to '%s'";
         } else if (cxx() && ((tb->is_class() && tb->sd && (fb->is_arith() || fb->kind == TypeKind::Ptr))
                              || (fb->is_class() && fb->sd && (tb->is_arith() || tb->kind == TypeKind::Ptr)))) {
@@ -1487,7 +1487,7 @@ void Parser::warn_array_bounds(const Expr* base, const Expr* idx) {
     Type* t = unref(base->ty);
     i64 n = 0;
     if (t->kind == TypeKind::Array) {
-        if (t->vla || t->count <= 0) return;
+        if (t->vla() || t->count <= 0) return;
         n = t->count;
     } else if (t->is_class() && t->sd && t->sd->tmpl && t->sd->tmpl->runtime
                && is_hook(t->sd->tmpl->name, HookId::lib_array)) {

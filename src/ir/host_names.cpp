@@ -37,7 +37,7 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
         auto number = [](const Type* t) { return t->is_scalar() && t->size <= 8; };
         bool numbers =
             (f->ty->base->kind == TypeKind::Void || number(f->ty->base)) && std::ranges::all_of(f->ty->params, number);
-        if (f->va || !numbers)
+        if (f->va() || !numbers)
             fatal(f->loc, "'{}' is imported or exported: its parameters and result must be numbers or pointers",
                   irf->name);
         if constexpr (target_os_unix) {

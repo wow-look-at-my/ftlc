@@ -60,6 +60,7 @@
 #define __FTL_NR_clone                  __FTL_NR_ARCH(56, 220)
 #define __FTL_NR_execve                 __FTL_NR_ARCH(59, 221)
 #define __FTL_NR_exit                   __FTL_NR_ARCH(60, 93)
+#define __FTL_NR_waitid                 __FTL_NR_ARCH(247, 95)
 #define __FTL_NR_wait4                  __FTL_NR_ARCH(61, 260)
 #define __FTL_NR_kill                   __FTL_NR_ARCH(62, 129)
 #define __FTL_NR_uname                  __FTL_NR_ARCH(63, 160)

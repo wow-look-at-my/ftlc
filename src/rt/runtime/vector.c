@@ -23,6 +23,7 @@ __attribute__((noinline)) char* __ftl_vec_reservation(long bytes) {
   __ftl_mem_live += len - 16;
   *(long*)h = (len - 16) | (255L << 48);
   *(long*)(h + 8) = __FTL_TAG(h + 16);
+  for (int i = 0; i < 256; i++) if (!__ftl_reserved[i] && __FTL_CASP(&__ftl_reserved[i], 0, (long)h) == 0) break;
   return h + 16;
 }
 __attribute__((noinline)) int __ftl_vec_set_capacity_slow(struct __ftl_vec* v, long c, long esz) {

@@ -106,6 +106,58 @@ struct StringEq {
 template <typename V> using StringMap = std::unordered_map<std::string, V, StringHash, StringEq>;
 template <typename T> using Vec       = std::vector<T>;
 
+// A vector that is empty in most of its owners: an empty one takes one pointer.
+template <typename T>
+class RareVec {
+   public:
+    using value_type = T;
+    RareVec() = default;
+    RareVec(const RareVec& o) : v_(o.empty() ? nullptr : new Vec<T>(*o.v_)) {}
+    RareVec(RareVec&& o) noexcept : v_(std::exchange(o.v_, nullptr)) {}
+    RareVec& operator=(RareVec o) noexcept { return std::swap(v_, o.v_), *this; }
+    RareVec(Vec<T> v) : v_(v.empty() ? nullptr : new Vec<T>(std::move(v))) {}
+    ~RareVec() { delete v_; }
+    [[nodiscard]] const Vec<T>& all() const {
+        static const Vec<T> none;
+        return v_ ? *v_ : none;
+    }
+    operator const Vec<T>&() const& { return all(); }
+    operator Vec<T>() && { return take(); }
+    Vec<T>& own() { return v_ ? *v_ : *(v_ = new Vec<T>); }
+    Vec<T> take() {
+        Vec<T> r;
+        if (v_) r = std::move(*v_), clear();
+        return r;
+    }
+    [[nodiscard]] bool empty() const { return !v_ || v_->empty(); }
+    [[nodiscard]] usize size() const { return v_ ? v_->size() : 0; }
+    [[nodiscard]] usize capacity() const { return v_ ? v_->capacity() : 0; }
+    T* data() { return v_ ? v_->data() : nullptr; }
+    const T* data() const { return v_ ? v_->data() : nullptr; }
+    T* begin() { return data(); }
+    T* end() { return data() + size(); }
+    const T* begin() const { return data(); }
+    const T* end() const { return data() + size(); }
+    T& operator[](usize k) { return (*v_)[k]; }
+    const T& operator[](usize k) const { return (*v_)[k]; }
+    T& back() { return v_->back(); }
+    void push_back(T x) { own().push_back(std::move(x)); }
+    template <typename... A> T& emplace_back(A&&... a) { return own().emplace_back(std::forward<A>(a)...); }
+    template <typename... A> void resize(usize n, const A&... x) { if (n || v_) own().resize(n, x...); }
+    template <typename... A> void assign(A... a) { own().assign(a...); }
+    template <typename... A> void insert(const T* at, A... a) {
+        const auto k = at - data();
+        Vec<T>& v = own();
+        v.insert(v.begin() + k, a...);
+    }
+    void reserve(usize n) { if (n) own().reserve(n); }
+    void clear() { delete std::exchange(v_, nullptr); }
+    bool operator==(const RareVec& o) const { return all() == o.all(); }
+
+   private:
+    Vec<T>* v_ = nullptr;
+};
+
 template <typename V>
 auto take_back(V& v) {
     typename V::value_type x = std::move(v.back());
@@ -228,6 +280,10 @@ class SmallVec {
         p_ = inline_buf();
         n_ = 0;
         cap_ = N;
+    }
+    // After a copy of the bytes of o to here.
+    void moved_from(const SmallVec& o) {
+        if (p_ == reinterpret_cast<const T*>(o.buf_)) p_ = inline_buf();
     }
     bool operator==(const SmallVec& o) const { return n_ == o.n_ && std::equal(begin(), end(), o.begin()); }
 

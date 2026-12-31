@@ -1287,3 +1287,4 @@ unsigned long getauxval(unsigned long type) {
   if (!e) errno = 2;
   return e ? e[1] : 0;
 }
+char* secure_getenv(const char* name) { return __ftl_auxval(23) ? 0 : getenv(name); }

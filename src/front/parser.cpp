@@ -5,18 +5,69 @@
 
 namespace Ftl {
 
+// Tables of the front end can name nodes of a body that ends with the unit.
+void Parser::pack_bodies() {
+    BodyKeep keep;
+    // These lists only grow. The nodes that they got in earlier units stay already, but the last entry can get more.
+    auto grown = [&](usize list, usize size, auto&& add) {
+        usize& seen = kept_nodes_[list];
+        for (usize k = seen ? seen - 1 : 0; k < size; ++k) add(k);
+        seen = size;
+    };
+    for (usize k = 0; const Func* f : {global_init_, tls_lazy_})
+        if (++k; f) grown(k - 1, f->body->list().size(), [&](usize i) { keep.stmts.push_back(f->body->list()[i]); });
+    grown(2, constinit_later_.size(), [&](usize i) { keep.exprs.push_back(constinit_later_[i].second); });
+    grown(3, constexpr_dyn_.size(), [&](usize i) { keep.exprs.push_back(constexpr_dyn_[i].init); });
+    for (const auto* list : {&noproto_calls_, &thr_printfs_}) keep.exprs.insert(keep.exprs.end(), list->begin(), list->end());
+    for (const auto* list : {&ld_used_ifs_, &thr_used_ifs_}) keep.stmts.insert(keep.stmts.end(), list->begin(), list->end());
+    for (const WrIf& w : wr_ifs_) keep.stmts.push_back(w.s);
+    pack_unit_bodies(keep);
+}
+
+
+// A trial parse can make the class of a static member. The class stays, but the uses that the initializer made do not.
+void Parser::use_static_inits() {
+    auto visit = [&](auto& self, const Expr* e) -> void {
+        if (!e) return;
+        if ((e->kind == ExprKind::Call || e->kind == ExprKind::FuncRef) && e->fn && e->fn->lazy && !e->fn->body && !e->fn->queued) use(e->fn);
+        self(self, e->a), self(self, e->b), self(self, e->third());
+        for (const Expr* x : e->args()) self(self, x);
+    };
+    Vec<u8> done;
+    for (bool more = true; more; drain_lazy()) {
+        more = false;
+        done.resize(lazy_statics_.size());
+        for (usize k = 0; k < done.size(); ++k) {
+            const LazyStatic s = lazy_statics_[k];
+            if (done[k] || !s.var->referenced) continue;
+            more = done[k] = true;
+            Override in_init(fn_, s.fn);
+            visit(visit, s.fn->body->list()[s.index]->expr);
+        }
+    }
+}
+
 Program Parser::run() {
+    begin_bodies(tables_late_ && !view_on_);
     if (has_exc_) init_exceptions();
     install_diag_context();
+    if (unit_c_std && !unit_c_std->empty()) use_c_std((*unit_c_std)[0]);
     while (peek().kind != Tok::Eof) {
         if (tu_main_lines_) {
             if (peek().kind == Tok::Ident && peek().sym == sym_tu_end_) {
                 next();
+                usize from = tu_start_;
                 end_translation_unit();
+                if (body_packing) pack_bodies();
+                held_entries_.clear();
+                // Later units read few of these tokens: templates, and definitions that another unit repeats.
+                if (cold_tokens_ >> 24) Cold::pack_range(&toks_[from], (tu_start_ - from) * sizeof(Token));
+                if (unit_c_std && tu_count_ < unit_c_std->size()) use_c_std((*unit_c_std)[tu_count_]);
                 if (unit_langs_) set_lang(lang_at(pos_));
                 continue;
             }
             if (unit_langs_) mixed_step();
+            if (!c_unit_ready_ && pos_ >= user_start_) c_unit_ready_ = true, c_unit_begin();
         }
         if (pos_ < user_start_ && lib_attr_ahead() && lib_fn_attributes()) continue;
         if (pos_ >= lazy_decl_end_ && !layouts_adopted_) adopt_layouts();
@@ -29,6 +80,7 @@ Program Parser::run() {
         else top_level();
     }
     lib_prefix_ = false;
+    begin_tables();
     if (debug_env().demand_all && lx_.lib_load) [[unlikely]] {
         Vec<u32> keys;
         library_demand_keys(lx_.lib_load, keys);
@@ -38,10 +90,23 @@ Program Parser::run() {
         run_collectors();
         collect_inits();
     }
+    if (unit_c_std)
+        for (const CStd& s : *unit_c_std)
+            if (s.version < c_stdc_version) use_c_std(s);
     finish_noproto_calls(true);
+    // A callback of another signature needs the conversion that a thunk makes.
+    auto callback_differs = [&](const Func* a, const Func* b) {
+        auto callback = [](const Type* t) { return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func; };
+        for (usize i = 0; i < a->ty->params.size() && i < b->ty->params.size(); ++i)
+            if (Type *x = a->ty->params[i], *y = b->ty->params[i];
+                callback(x) && callback(y) && sig_key(x->base) != sig_key(y->base))
+                return true;
+        return false;
+    };
     auto link_to = [&](Func* af, Func* tf, bool symbol = false) {
         if (af != tf && !af->body && !af->link && tf->body && !af->runtime
-            && ((symbol && unit_langs_ && (af->c_linkage == 1) != (tf->c_linkage == 1)) || !alias_thunk(af, tf)))
+            && ((symbol && unit_langs_ && (af->c_linkage == 1) != (tf->c_linkage == 1) && !callback_differs(af, tf))
+                || !alias_thunk(af, tf)))
             af->link = tf;
     };
     unit_weak_end();
@@ -59,26 +124,34 @@ Program Parser::run() {
             for (auto& [g, off, f] : prog_.weak_inits)
                 if (f == wf) std::memcpy(g->data.data() + off, &id, target_ptr_size);
         }
+    static const u32 sym_main = interner().intern("main");
+    UnorderedSet<u32> defined;
+    for (const Func* f : prog_.funcs)
+        if (f->body && !f->runtime) defined.insert(f->name);
     for (Func* f : prog_.funcs)
         if (!f->body && !f->runtime && !f->link && f->referenced && !f->cls
             && (unit_langs_ ? f->c_linkage == 1 : !cxx()))
-            if (Func* r = runtime_func(interner().name(f->name)); r && r != f && r->c_runtime
-                && none_of(prog_.funcs,
-                                        [&](const Func* d) { return d->name == f->name && d->body && !d->runtime; }))
-                alias_thunk(f, r);
-    for (auto [f, first] : asm_same_func_) link_to(first, f, true);
-    for (auto [f, first] : asm_same_func_) {
-        while (first->link) first = first->link;
-        link_to(f, first, true);
-    }
-    if (unit_langs_) set_lang(lib_cxx_);
-    if (unit_langs_ || !c_view_first_.empty())
+            if (Func* r = runtime_func(interner().name(f->name)); r && r != f && r->c_runtime && !defined.contains(f->name))
+                if (alias_thunk(f, r)) defined.insert(f->name);
+    // A view that got the body becomes the end of its chain.
+    auto bodies_last = [&] {
+        if (!unit_langs_ && c_view_first_.empty()) return;
         for (Func* f : prog_.funcs)
             if (f->link && f->body) {
                 Func* r = f;
                 while (r->link) r = r->link;
                 if (!r->body) f->link = nullptr, r->link = f;
             }
+    };
+    bodies_last();
+    asm_same_func_.insert(asm_same_func_.end(), c_same_symbol_.begin(), c_same_symbol_.end());
+    for (auto [f, first] : asm_same_func_) link_to(first, f, true);
+    for (auto [f, first] : asm_same_func_) {
+        while (first->link) first = first->link;
+        link_to(f, first, true);
+    }
+    if (unit_langs_) set_lang(lib_cxx_);
+    bodies_last();
     if (user_malloc_ && runtime_func("__ftl_um_all"))
         for (auto [from, to] : {Pair<const char*, const char*>{"alloc", "alloc"}, {"node_take", "alloc"},
                  {"node_alloc", "alloc"}, {"node_free", "node_free"}, {"", "calloc"}, {"alloc_exc", "alloc_exc"},
@@ -102,11 +175,17 @@ Program Parser::run() {
     if (stack_protector)
         for (const char* f : {"__ftl_ssp_init", "__stack_chk_fail"}) prog_.roots.push_back(rt(f));
     drain_lazy();
+    use_static_inits();
     f64 fv;
     for (auto [init, g, loc, name, instance] : constexpr_dyn_)
         if (i64 v; (!instance || g->referenced)
             && !(init->ty->is_float() ? const_eval_float(init, &fv) : const_eval(init, &v)))
             constexpr_failed(name, loc);
+    // No unit holds the explicit instantiation: the program gets its own copy.
+    if (!parse_setup.main_optional)
+        for (Func* f : Vec<Func*>(extern_members_))
+            if (Vec<u32> path; const Type* inst = enclosing_instance(f->cls, &path)) define_extern_members(inst->sd);
+    drain_lazy();
     define_decl_only_instances();
     if (!contracts_.empty()) check_undefined_contracts();
     if (!res_classes_.empty()) report_resource_classes();
@@ -120,6 +199,9 @@ Program Parser::run() {
         prog_.roots.push_back(rt(HookId::rt_sincos2));
         drain_lazy();
     }
+    // A late return type can change a signature.
+    dispatchers_settled_ = 0;
+    drain_lazy();
     if (cxx() || unit_langs_) check_template_names();
     if (diag_errors()) diag_finish();
     lint_end();
@@ -139,7 +221,7 @@ Program Parser::run() {
         drain_lazy();
     }
     for (Func* f : prog_.funcs)
-        if (!f->runtime && f->body && interner().name(f->name) == "main") prog_.main = f;
+        if (f->name == sym_main && !f->runtime && f->body) prog_.main = f;
     if (Func* m = prog_.main; m && (unit_langs_ ? m->c_linkage != 1 : cxx()) && !m->cls && !m->ns
         && m->ty->base->kind != TypeKind::Int)
         fatal(m->loc, "'main' must return 'int'");
@@ -157,7 +239,7 @@ Program Parser::run() {
         tls_flag_->data.assign(int_type->size, 0);
         tls_flag_->data[0] = 1;
         tls_flag_->has_init = tls_flag_->is_const = tls_flag_->const_init = tls_flag_->ro_image = true;
-        tls_flag_->const_value = 1;
+        tls_flag_->set_const(1);
     }
     if (Func* f = runtime_func(HookId::rt_tls_fini); f && !f->body) {
         Override in_fini(fn_, f);
@@ -244,7 +326,7 @@ Program Parser::run() {
         prog_.main->body = b;
     }
     for (Func* f : prog_.funcs)
-        if (!f->runtime && f->body && interner().name(f->name) == "main") prog_.main = f;
+        if (f->name == sym_main && !f->runtime && f->body) prog_.main = f;
     if (!prog_.main && !tu_main_lines_ && !parse_setup.main_optional) fatal("no definition of 'main'");
     if constexpr (target_has_host_names)
         if (!prog_.main && global_init_ && !global_init_->body->list().empty()) prog_.roots.push_back(global_init_);
@@ -255,6 +337,7 @@ Program Parser::run() {
     prog_.vec_grow[1] = hook(HookId::rt_vec_grow);
     if (view_on_) prog_.view = build_view();
     prog_.fn_ids = first_func_id + i64(func_by_id_.size()) - 1;
+    Types::share(false);
     return std::move(prog_);
 }
 
@@ -635,6 +718,11 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
         sym_cleanup_mark = interner().intern("__ftl_cleanup");
     u32 sym_likely = interner().intern("likely"), sym_unlikely = interner().intern("unlikely"),
         sym_likely_mark = interner().intern("__ftl_likely"), sym_unlikely_mark = interner().intern("__ftl_unlikely");
+    // Each unit of a mixed program has its own language.
+    const Vec<u8>* langs = parse_setup.unit_langs;
+    static const u32 sym_tu_end = interner().intern("__ftl_tu_end");
+    usize unit = 0;
+    if (langs) cxx = (*langs)[0];
     u32 sym_alignas_kw = cxx ? sym_alignas : sym_alignas2;
     u32 sym_may_alias = interner().intern("may_alias"), sym_may_alias2 = interner().intern("__may_alias__");
     auto is_may_alias = [&](u32 sym) { return sym == sym_may_alias || sym == sym_may_alias2; };
@@ -657,7 +745,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
     Vec<u8> special;
     for (u32 sym :
          {sym_attr, sym_attr2, sym_alignas, sym_alignas2, sym_asm, sym_asm2, sym_asm3, sym_restrict, sym_restrict2,
-          sym_restrict3, sym_ext}) {
+          sym_restrict3, sym_ext, sym_tu_end}) {
         if (sym >= special.size()) special.resize(sym + 1, 0);
         special[sym] = 1;
     }
@@ -849,7 +937,6 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
     };
     usize region_next = 0, region_filed = SIZE_MAX;
     LexResult::AttrRec region{};
-    static const u32 sym_tu_end = interner().intern("__ftl_tu_end");
     auto enter_regions = [&](usize i) {
         if ((region.fn || region.isa) && t[i].kind == Tok::Ident && t[i].sym == sym_tu_end)
             region = {};
@@ -910,6 +997,11 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             w += i - s;
             if (i >= n) break;
             if (i == stop) continue;
+        }
+        if (t[i].kind == Tok::Ident && t[i].sym == sym_tu_end) {
+            if (langs && ++unit < langs->size()) cxx = (*langs)[unit], sym_alignas_kw = cxx ? sym_alignas : sym_alignas2;
+            t[w++] = t[i++];
+            continue;
         }
         if ((!align_mark.empty() || packed_mark.sym)
             && (t[i].kind == Tok::LBrace || t[i].kind == Tok::Semi || (alias_mark && t[i].kind == Tok::Assign))) {
@@ -1432,6 +1524,7 @@ void set_target_vector_bytes(int bytes) { target_vector_bytes = bytes; }
 u32 Parser::read_of_line(u32 line) const {
     if (line >= diag_foreign_base) [[unlikely]]
         return parse_setup.foreign_reads ? line : 0;
+    if (!parse_setup.line_reads) return 0;
     const auto& lr = *parse_setup.line_reads;
     auto it = std::ranges::upper_bound(lr, line, {}, &Pair<u32, u32>::first);
     return it == lr.begin() ? 0 : std::prev(it)->second;
@@ -1450,46 +1543,283 @@ bool Parser::reads_have(const Vec<u32>& reads, u32 read) const {
     });
 }
 
+// True when the unit of the current token includes this shared read only after that token.
+bool Parser::read_later(u32 read) const {
+    if (!read || view_pos() < tu_start_ || !parse_setup.read_at || tu_count_ >= parse_setup.read_at->size()) return false;
+    if (read_pos_unit_ != tu_count_ + 1) {
+        read_pos_unit_ = tu_count_ + 1;
+        read_pos_.clear();
+        const auto& all = (*parse_setup.read_at)[tu_count_];
+        auto place = [](SrcLoc l) { return u64{l.line} << 32 | l.col; };
+        // One pass finds the tokens of every place. A unit can have thousands of reads.
+        UnorderedMap<u64, Vec<usize>> found;
+        for (const auto& [r, loc] : all) found.try_emplace(place(loc));
+        for (usize k = tu_start_;; ++k) {
+            if (auto f = found.find(place(toks_[k].loc())); f != found.end()) f->second.push_back(k);
+            if (toks_[k].kind == Tok::Eof || (toks_[k].kind == Tok::Ident && toks_[k].sym == sym_tu_end_)) break;
+        }
+        usize at = tu_start_;
+        for (const auto& [r, loc] : all) {
+            auto here = [&](usize k) { return place(toks_[k].loc()) == place(loc); };
+            if (at == tu_start_ || !here(at - 1)) {
+                const Vec<usize>& ks = found.find(place(loc))->second;
+                auto k = std::ranges::lower_bound(ks, at);
+                if (k == ks.end()) continue;
+                for (at = *k; here(at);) ++at;
+            }
+            read_pos_.push_back({r, at});
+        }
+        std::ranges::sort(read_pos_, {}, &Pair<u32, usize>::first);
+    }
+    auto it = std::ranges::lower_bound(read_pos_, read, {}, &Pair<u32, usize>::first);
+    return it != read_pos_.end() && it->first == read && view_pos() < it->second;
+}
+// The unit whose names the current token sees. An instance of a shared template sees the names of the unit that needs it.
+usize Parser::unit_at_pos() const {
+    usize at = view_pos();
+    if (at >= tu_start_ || at < user_start_ || !parse_setup.exact_reads || tu_count_ >= parse_setup.exact_reads->size()) return tu_count_;
+    if (u32 r = view_home_ ? 0 : read_of_line(toks_[at].loc().line); r && reads_have((*parse_setup.unit_reads)[tu_count_], r)) return tu_count_;
+    return usize(std::ranges::upper_bound(past_tu_starts_, at) - past_tu_starts_.begin()) - 1;
+}
+bool Parser::includes_header(StringView h) const {
+    const Vec<Vec<String>>* units = in_runtime() ? nullptr : parse_setup.unit_includes;
+    usize unit = units ? unit_at_pos() : 0;
+    return contains(units && unit < units->size() ? (*units)[unit] : lx_.includes, h);
+}
+// True when the text of `line`, first read in `unit`, is part of the unit that holds the current token.
+bool Parser::decl_seen(u32 unit, u32 line) const {
+    usize at = unit_at_pos();
+    if (unit == at || !parse_setup.exact_reads || at >= parse_setup.exact_reads->size()) return true;
+    u32 r = read_of_line(line);
+    return r && reads_have((*parse_setup.exact_reads)[at], r);
+}
+// True when neither the unit of the text nor, for an instance, the present unit reads a declaration of the template.
+bool Parser::tmpl_unseen(const TemplateDef* td) const {
+    if (!cxx() || in_runtime() || td->runtime || td->owner || !unseen_exact(td)) return false;
+    if (!in_instance()) return true;
+    const Vec<u32>& reads = (*parse_setup.exact_reads)[tu_count_];
+    return none_of(tu_view_decls_.find(td)->second, [&](Pair<u32, u32> e) {
+        return e.first == tu_count_ || (e.second && reads_have(reads, e.second));
+    });
+}
+bool Parser::tmpls_unseen(const TemplateDef* td) const {
+    if (!cxx() || in_runtime() || td->is_class || td->is_var || (td->plain && !fns_unseen(td->plain))) return false;
+    usize at = unit_at_pos();
+    for (; td; td = td->next) {
+        if (td->runtime || td->owner || td->seen_unit == at + 1) return false;
+        if (!tu_view_decls_.contains(td) || !unseen_exact(td)) return td->seen_unit = u32(at + 1), false;
+    }
+    return true;
+}
+bool Parser::fn_unseen(const Func* f) const {
+    usize at = unit_at_pos();
+    if (!f->placed || f->extern_c || f->c_linkage || f->runtime || f->seen_unit == at + 1) return false;
+    if (f->view_kept ? !unseen_exact(f) : decl_seen(f->unit, f->loc.line)) return f->seen_unit = u32(at + 1), false;
+    return true;
+}
+void Parser::note_var_view(Var* v, SrcLoc loc) {
+    if (!view_filter_ || !cxx() || in_runtime() || v->header_static || v->c_linkage) return;
+    if (user_extern_c_) {
+        v->c_linkage = true, v->viewed = false;
+        return;
+    }
+    Pair<u32, u32> at{u32(tu_count_), read_of_line(loc.line)};
+    Vec<Pair<u32, u32>>& all = var_views_[v];
+    if (all.empty() || all.back() != at) all.push_back(at);
+    v->viewed = true;
+}
+bool Parser::var_unseen(const Var* v) const {
+    if ((!v->viewed && !v->header_static) || !cxx() || in_runtime()) return false;
+    if (v->header_static) return !decl_seen(v->unit, v->loc.line) && !home_reads(v->unit, read_of_line(v->loc.line));
+    usize at = unit_at_pos();
+    if (!parse_setup.exact_reads || at >= parse_setup.exact_reads->size()) return false;
+    const Vec<u32>& reads = (*parse_setup.exact_reads)[at];
+    return none_of(var_views_.find(v)->second, [&](Pair<u32, u32> e) {
+        return e.first == at || (e.second && reads_have(reads, e.second)) || home_reads(e.first, e.second);
+    });
+}
+// A declaration with external linkage names the variable of the earlier units.
+void Parser::show_linked_var(u32 name, SrcLoc loc) {
+    if (!view_filter_ || !cxx() || in_runtime() || decl_internal_ || name >= table_.size()) return;
+    for (const Entry& x : table_[name])
+        if (x.kind == EntryKind::Var && x.depth == 0 && !x.rt && !x.member && x.ns == cur_ns_ && !static_cast<Var*>(x.p)->header_static
+            && var_unseen(static_cast<Var*>(x.p)))
+            note_var_view(static_cast<Var*>(x.p), loc), forget_lookup(name);
+}
+
+// True when the current unit reads no declaration of any function in the chain.
+bool Parser::fns_unseen(const Func* f) const {
+    if (!cxx() || in_runtime()) return false;
+    for (; f; f = f->next_overload)
+        if (!fn_unseen(f)) return false;
+    return true;
+}
 bool Parser::unseen_exact(const void* p) const {
     auto it = tu_view_decls_.find(p);
-    if (it == tu_view_decls_.end() || pos_ < tu_start_ || tu_count_ >= parse_setup.exact_reads->size()) return false;
-    const Vec<u32>& reads = (*parse_setup.exact_reads)[tu_count_];
+    usize at = unit_at_pos();
+    if (it == tu_view_decls_.end() || at >= parse_setup.exact_reads->size()) return false;
+    const Vec<u32>& reads = (*parse_setup.exact_reads)[at];
     return none_of(it->second, [&](Pair<u32, u32> e) {
-        return e.first == tu_count_ || (e.second && reads_have(reads, e.second));
+        return e.first == at || (e.second && reads_have(reads, e.second));
     });
 }
 
 bool Parser::ns_view_hides(u64 id) const {
+    if (in_runtime() || !cxx()) return false;
+    // The text of a template finds the namespaces of its own unit, also when another unit asks for the instance.
+    if (view_pos() < tu_start_ || in_instance()) return parse_setup.exact_reads && unseen_exact(ns_view_key(id));
     if (id < ns_view_seen_.size() && ns_view_seen_[id] == tu_count_ + 1) return false;
     if (view_hides(ns_view_key(id))) return true;
-    if (pos_ >= tu_start_ && !class_inst_depth_ && !(fn_ && fn_->inst_depth)) {
-        if (id >= ns_view_seen_.size()) ns_view_seen_.resize(nss_.size());
-        ns_view_seen_[id] = u32(tu_count_ + 1);
-    }
+    if (id >= ns_view_seen_.size()) ns_view_seen_.resize(nss_.size());
+    ns_view_seen_[id] = u32(tu_count_ + 1);
     return false;
+}
+// The functions of the chain that the unit sees; empty when it sees all of them or none.
+Vec<Func*> Parser::seen_fns(Func* head) {
+    Vec<Func*> seen;
+    if (!fn_views_ || !cxx() || in_runtime()) return seen;
+    for (bool home : {false, true}) {
+        Override at_home(view_home_, home);
+        usize all = 0;
+        for (Func* f = head; f; f = f->next_overload, ++all)
+            if (!fn_hidden(f)) seen.push_back(f);
+        if (seen.size() == all) return {};
+        if (!seen.empty() || view_pos() >= tu_start_) break;
+    }
+    return seen;
 }
 bool Parser::fn_view_hides(Func* f) {
     if (f->view_exact) [[unlikely]]
-        return pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth) ? f->exact_older : unseen_exact(f);
-    if (pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth) || in_runtime()) return false;
+        return in_runtime() ? false : unseen_exact(f);
+    if (in_runtime()) return false;
+    if (view_pos() < tu_start_ || in_instance()) {
+        // The text can be older than the use. Only an instance also sees what the present unit declares.
+        const Vec<Vec<u32>>& all = *parse_setup.unit_reads;
+        usize text = unit_at_pos();
+        auto sees = [&](Pair<u32, u32> e, usize at) { return e.first == at || at >= all.size() || (e.second && reads_have(all[at], e.second)); };
+        const bool both = in_instance();
+        return none_of(tu_view_decls_.find(f)->second, [&](Pair<u32, u32> e) { return (both && sees(e, tu_count_)) || sees(e, text); });
+    }
     Vec<Pair<u32, u32>>& v = tu_view_decls_.find(f)->second;
     if (v.back().first == tu_count_) return false;
     if (view_hides(f)) return true;
     v.push_back({static_cast<u32>(tu_count_), 0});
     return false;
 }
-bool Parser::view_hides(const void* p, bool enums) const {
-    if (pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth) || in_runtime() || !cxx()
+// The text of a template or of a reused header sees the classes that its unit read before it.
+bool Parser::class_unseen(const void* p) const {
+    auto it = tu_view_decls_.find(p);
+    usize at = unit_at_pos();
+    if (it == tu_view_decls_.end() || at >= parse_setup.unit_reads->size()) return false;
+    const Vec<u32>& reads = (*parse_setup.unit_reads)[at];
+    return none_of(it->second, [&](Pair<u32, u32> e) {
+        return e.first == at || (e.second && reads_have(reads, e.second) && !(at == tu_count_ && read_later(e.second)));
+    });
+}
+bool Parser::view_hides(const void* p, bool enums, bool class_name) const {
+    if (in_runtime() || !cxx()) return false;
+    if (class_name && (view_pos() < tu_start_ || in_instance())) return class_unseen(p);
+    if (view_pos() < tu_start_ || in_instance()
         || tu_count_ >= parse_setup.unit_reads->size())
         return false;
     const auto& views = enums ? tu_view_enums_ : tu_view_decls_;
     auto it = views.find(p);
     if (it == views.end()) return false;
-    const Vec<u32>& reads = (*parse_setup.unit_reads)[tu_count_];
-    for (usize i = it->second.size(); i--;)
-        if (auto [unit, read] = it->second[i]; unit == tu_count_ || (read && reads_have(reads, read)))
-            return false;
-    return true;
+    const Vec<u32> &reads = (*parse_setup.unit_reads)[tu_count_], &exact = (*parse_setup.exact_reads)[tu_count_];
+    bool file = false, later = false;
+    for (usize i = it->second.size(); i--;) {
+        auto [unit, read] = it->second[i];
+        if (unit == tu_count_) return false;
+        if (!read || !reads_have(reads, read)) continue;
+        if (!reads_have(exact, read)) file = true;
+        else if (read_later(read)) later = true;
+        else return false;
+    }
+    return later || class_name || !file;
+}
+
+void Parser::note_meaning(u32 sym, const Entry& e, SrcLoc loc) {
+    if (!cxx() || in_runtime() || e.member || (e.kind != EntryKind::Type && e.kind != EntryKind::EnumConst)) return;
+    const void* p = e.kind == EntryKind::Type ? e.p : nullptr;
+    Vec<NameMeaning>& all = name_meanings_[sym];
+    auto differs = [&](const NameMeaning& m) { return !same_meaning(m, {0, 0, 0, 0, p, e.value}); };
+    if (!names_differ_.contains(sym) && any_of(all, differs))
+        names_differ_.insert(sym);
+    all.push_back({pos_, cur_ns_, u32(tu_count_), loc.line, p, e.value});
+}
+// The same text in units can name different types: a typedef or an enumerator of each unit. True when the first `n`
+// tokens at `a` and at `b` hold such a name.
+bool Parser::names_differ(usize a, usize b, usize n) const {
+    bool ahead = b > pos_;
+    if (names_differ_.empty() || !cxx() || (ahead && !names_ahead_)) return false;
+    // The parser does not know all names before a class that is still ahead. It knows the classes that are split.
+    auto split = [](const NameMeaning& m) {
+        const Type* t = static_cast<const Type*>(m.p);
+        while (t && t->is_ptr()) t = t->base;
+        return t && t->is_struct() && t->sd && t->sd->split ? t->sd : nullptr;
+    };
+    auto meaning = [&](usize at, u32 sym) {
+        const NameMeaning* found = nullptr;
+        Tok before = at ? toks_[at - 1].kind : Tok::Eof;
+        // The qualifier picks the scope of `Space::name`. A member name has no meaning here.
+        if (before == Tok::Dot || before == Tok::Arrow) return found;
+        bool qualified = before == Tok::ColonColon;
+        u32 space = qualified && at > 1 && toks_[at - 2].kind == Tok::Ident ? toks_[at - 2].sym : 0;
+        usize unit = at >= tu_start_ ? tu_count_
+            : usize(std::ranges::upper_bound(past_tu_starts_, at) - past_tu_starts_.begin()) - 1;
+        for (const NameMeaning& m : name_meanings_.find(sym)->second) {
+            u32 r = m.unit == unit || m.at >= at ? 0 : read_of_line(m.line);
+            if (m.at < at && (qualified ? nss_[m.ns].sym == space : encloses(m.ns, cur_ns_)) && (!found || ns_depth(m.ns) >= ns_depth(found->ns))
+                && (m.unit == unit || (r && unit < parse_setup.exact_reads->size()
+                                       && reads_have((*parse_setup.exact_reads)[unit], r))))
+                found = &m;
+        }
+        return found;
+    };
+    for (usize k = 0; k < n; ++k) {
+        if (toks_[a + k].kind != Tok::Ident || !names_differ_.contains(toks_[a + k].sym)) continue;
+        const NameMeaning *x = meaning(a + k, toks_[a + k].sym), *y = meaning(b + k, toks_[b + k].sym);
+        if (x && y && !same_meaning(*x, *y)) {
+            if (ahead) {
+                const StructDef *c = split(*x), *d = split(*y);
+                if (!c || !d || c->name != d->name || c->ns != d->ns) continue;
+            }
+            if (debug_env().splits)
+                std::fprintf(stderr, "names %s: %s | %s\n", String(interner().name(toks_[a + k].sym)).c_str(), diag_where(toks_[x->at].loc()).c_str(), diag_where(toks_[y->at].loc()).c_str());
+            return true;
+        }
+    }
+    return false;
+}
+
+// Marks an entry of a shared header, so that only the units that read this text see the name.
+void Parser::set_entry_view(Entry& e, u32 sym, SrcLoc loc) {
+    bool own_name = e.kind == EntryKind::Type && static_cast<Type*>(e.p)->is_class()
+        && class_head_name(static_cast<Type*>(e.p), sym) && !in_header_unnamed();
+    if (!cxx() || in_runtime() || in_user_std_ || e.member || own_name || in_tu_main(loc)
+        || (e.kind != EntryKind::Type && e.kind != EntryKind::EnumConst
+            && !(e.kind == EntryKind::Template && (static_cast<TemplateDef*>(e.p)->is_class || static_cast<TemplateDef*>(e.p)->is_var))))
+        return;
+    Pair<u32, u32> v{u32(tu_count_), read_of_line(loc.line)};
+    if (entry_views_.empty() || entry_views_.back() != v) entry_views_.push_back(v);
+    e.view = u32(entry_views_.size());
+}
+bool Parser::entry_view_hides(u32 view) const {
+    usize unit = unit_at_pos();
+    auto [at, read] = entry_views_[view - 1];
+    return unit < parse_setup.exact_reads->size() && at != unit
+        && !(read && reads_have((*parse_setup.exact_reads)[unit], read) && !(unit == tu_count_ && read_later(read)))
+        && !home_reads(at, read);
+}
+// The current unit can read the header of the token's text with another result. Then the text also sees the names of its
+// first unit.
+bool Parser::home_reads(u32 unit, u32 read) const {
+    usize at = view_pos();
+    if (at >= tu_start_ || at < user_start_ || !parse_setup.exact_reads || tu_count_ >= parse_setup.exact_reads->size()) return false;
+    u32 r = read_of_line(toks_[at].loc().line);
+    if (r && reads_have((*parse_setup.exact_reads)[tu_count_], r)) return false;
+    usize home = usize(std::ranges::upper_bound(past_tu_starts_, at) - past_tu_starts_.begin()) - 1;
+    return unit == home || (read && reads_have((*parse_setup.exact_reads)[home], read));
 }
 
 bool Parser::lang_at(usize pos) const {
@@ -1509,7 +1839,18 @@ void Parser::end_translation_unit() {
     };
     drain_lazy();
     unit_weak_end();
-    for (usize i = unit_member_defs_ ? 0 : poly_unit_start_; i < poly_classes_.size(); ++i)
+    Vec<usize> look;
+    for (TemplateDef* td : unit_member_owners_)
+        for (const auto& [key, inst] : td->class_inst)
+            if (inst && inst->is_struct() && inst->sd->class_id > 0 && usize(inst->sd->class_id) <= poly_unit_start_)
+                look.push_back(usize(inst->sd->class_id) - 1);
+    sort(look), look.erase(std::unique(look.begin(), look.end()), look.end());
+    if (verify_memos()) [[unlikely]]
+        for (usize i = 0; i < poly_unit_start_; ++i)
+            if (const TemplateDef* td = poly_classes_[i]->sd->tmpl; td && contains(unit_member_owners_, td) && !contains(look, i))
+                fatal(SrcLoc{}, "internal: an instance is missing ({})", Types::display(poly_classes_[i]));
+    for (usize i = poly_unit_start_; i < poly_classes_.size(); ++i) look.push_back(i);
+    for (usize i : look)
         for (Func* m : poly_classes_[i]->sd->methods) {
             const TemplateDef* td = poly_classes_[i]->sd->tmpl;
             if (!m->is_virtual || m->body) continue;
@@ -1527,19 +1868,24 @@ void Parser::end_translation_unit() {
         for (; statics_unit_start_ < static_objs_.size(); ++statics_unit_start_)
             if (Func* d = full_dtor(static_objs_[statics_unit_start_].obj->ty->elem())) use(d);
         more = lazy_queue_.size() > queued;
+        auto need = [&](Func* f) {
+            if (!f->body && !f->queued && f->lazy && !f->runtime) f->queued = more = true, lazy_queue_.push_back(f);
+        };
         for (usize k = fid_unit_start_; k < func_by_id_.size(); ++k)
-            if (Func* f = func_by_id_[k]; !f->body && !f->queued && f->lazy && !f->runtime)
-                f->queued = more = true, lazy_queue_.push_back(f);
+            if (constraint_ids_.contains(func_by_id_[k])) constraint_only_.push_back(func_by_id_[k]);
+            else need(func_by_id_[k]);
+        erase_if(constraint_only_, [&](Func* f) { return !constraint_ids_.contains(f) && (need(f), true); });
+        fid_unit_start_ = func_by_id_.size();
         if (more) drain_lazy();
     }
     fid_unit_start_ = func_by_id_.size();
     poly_unit_start_ = poly_classes_.size();
-    unit_member_defs_ = false;
+    unit_member_owners_.clear();
     define_decl_only_instances();
     if (!contracts_.empty()) check_undefined_contracts();
     finish_noproto_calls(false);
     bool group_end = unit_langs_ ? lang_at(pos_ - 1) != lang_at(pos_) || !lang_at(pos_ - 1) : !cxx();
-    if (group_end) header_statics_.clear();
+    if (group_end) header_statics_.clear(), used_header_statics_.clear(), header_static_now_.clear();
     else unit_header_statics();
     if (group_end) {
         tu_local_.insert(tu_local_.end(), group_local_.begin(), group_local_.end());
@@ -1559,7 +1905,7 @@ void Parser::end_translation_unit() {
                 if (fn || st[i].kind == EntryKind::Template) {
                     Func** tail = &kept;
                     for (Func* f = fn ? static_cast<Func*>(p) : static_cast<TemplateDef*>(p)->plain; f; f = f->next_overload)
-                        if (f->hidden_in || (fn && !(f->attrs & FnAttr::Internal) && !f->runtime))
+                        if (hidden_class(f) || (fn && !(f->attrs & FnAttr::Internal) && !f->runtime))
                             *tail = f, tail = &f->next_overload;
                     *tail = nullptr;
                 }
@@ -1576,6 +1922,7 @@ void Parser::end_translation_unit() {
             }))
             outer_var(h.sym, h.ns, h.ty, h.tls, h.is_const, SrcLoc{}, true);
     tu_hdr_externs_.clear();
+    ctor_memo_.clear(), takes_memo_.clear(), ++befriend_epoch_;
     for (auto& [key, t] : tu_tags_) {
         if (auto it = tags_.find(key); it != tags_.end() && it->second == t) tags_.erase(it);
         auto p = tu_tag_pos_.find(t);
@@ -1588,8 +1935,7 @@ void Parser::end_translation_unit() {
     tu_local_.clear();
     tu_funcs_.clear();
     tu_tags_.clear();
-    tu_distinct_tags_.clear();
-    tu_distinct_typedefs_.clear();
+    c_unit_ready_ = false;
     tu_unit_defs_.clear();
     for (auto& e : tu_enums_) {
         auto [prev, fresh] = tu_prev_enums_.try_emplace(e.key, TuTag{e.t, e.pos});
@@ -1598,6 +1944,7 @@ void Parser::end_translation_unit() {
     tu_enums_.clear();
     tu_unit_defs_built_ = false;
     ++tu_count_;
+    past_tu_starts_.push_back(tu_start_);
     tu_start_ = pos_;
     for (usize k = 1; k < nss_.size(); ++k)
         if (nss_[k].sym == 0 && (!nss_[k].header || group_end)) {
@@ -1702,6 +2049,7 @@ void Parser::undo_unit_edits(Vec<UnitUndo>& log) {
                 Func* g = static_cast<Func*>(st[i].p);
                 while (g->next_overload && g->next_overload != u.p) g = g->next_overload;
                 if (g->next_overload) {
+                    cut_chain(static_cast<Func*>(st[i].p));
                     g->next_overload = nullptr;
                     break;
                 }
@@ -1719,6 +2067,7 @@ void Parser::undo_unit_edits(Vec<UnitUndo>& log) {
                 Func* prev = nullptr;
                 Func* f = head->plain;
                 while (f && f->ns != head->ns) prev = f, f = f->next_overload;
+                cut_chain(head->plain);
                 if (prev) prev->next_overload = nullptr;
                 head->plain = f;
             }
@@ -1755,6 +2104,7 @@ void Parser::unit_funcs_end() {
             for (Func* g = head; g; g = g->next_overload) found |= g == f, lib |= g->runtime;
             if (!found) continue;
             if (lib && !gone) break;
+            cut_chain(head);
             if (head == f) head = f->next_overload;
             else
                 for (Func* g = head; g; g = g->next_overload)
@@ -1786,30 +2136,39 @@ Func* Parser::unhide_func(u32 name, Type* ty, const ParamCv& pcv) {
 }
 
 void Parser::unit_header_statics() {
-    UnorderedMap<Var*, Var*> copies;
-    for (auto& [sym, v] : header_statics_) {
+    // The next unit can keep a variable that this unit does not use.
+    for (Var* v : std::exchange(used_header_statics_, {})) {
+        v->in_unit_statics = false;
         if (v->tls_dyn || !v->global || v->header_code_use) continue;
-        auto& st = table_[sym];
+        if (!v->referenced && !v->addr_taken) continue;
+        auto& st = table_[v->name];
         usize i = st.size();
         while (i > 0 && !(st[i - 1].depth == 0 && st[i - 1].p == v)) --i;
         if (i == 0) continue;
-        Var* c = new_var(sym, v->ty);
+        Var* c = new_var(v->name, v->ty);
         *c = *v;
         c->id = -1;
-        c->referenced = c->addr_taken = false;
+        c->referenced = c->addr_taken = c->in_unit_statics = false;
         prog_.globals.push_back(c);
         st[i - 1].p = c;
-        copies[v] = c;
-        v = c;
+        header_static_now_[v] = c;
     }
-    for (auto& [old, c] : copies)
-        for (Var::Reloc& r : c->relocs)
-            if (auto it = copies.find(r.target); it != copies.end()) r.target = it->second;
 }
 
 void Parser::c_names() {
-    auto included = [&](const char* h) { return contains(lx_.includes, h); };
-    bool c17 = c_before_c23, stdbool = included("stdbool.h");
+    if (!unit_c_std || !parse_setup.unit_includes) return c_names(user_start_, prog_end_, c_before_c23, lx_.includes);
+    for (usize i = user_start_, k = 0; i < prog_end_ && k < unit_c_std->size(); ++i, ++k) {
+        usize end = i;
+        while (end < prog_end_ && !(toks_[end].kind == Tok::Ident && toks_[end].sym == sym_tu_end_)) ++end;
+        if (!(unit_langs_ ? (*unit_langs_)[k] : cxx()))
+            c_names(i, end, (*unit_c_std)[k].version < 202311, (*parse_setup.unit_includes)[k]);
+        i = end;
+    }
+}
+
+void Parser::c_names(usize from, usize to_pos, bool c17, const Vec<String>& headers) {
+    auto included = [&](const char* h) { return contains(headers, h); };
+    bool stdbool = included("stdbool.h");
     bool complex_kw = included("complex.h") || included("tgmath.h");
     bool tls_kw = !c17 || included("threads.h");
     u32 sym_complex = interner().intern("complex"), sym_complex_kw = interner().intern("_Complex"),
@@ -1819,14 +2178,14 @@ void Parser::c_names() {
         name[u8(k)] = 1;
     name[u8(Tok::KwNullptr)] = name[u8(Tok::KwConstexpr)] = c17;
     for (Tok k : {Tok::KwBool, Tok::KwTrue, Tok::KwFalse}) name[u8(k)] = c17 && !stdbool;
-    for (usize i = user_start_; i < prog_end_; ++i) {
+    for (usize i = from; i < to_pos; ++i) {
         Token& t = toks_[i];
         if (t.kind == Tok::Ident) {
             u32 to = t.sym == sym_complex && complex_kw ? sym_complex_kw : t.sym == sym_tls && tls_kw ? sym_tls_kw : 0;
-            if (to && !(unit_langs_ && lang_at(i))) t.sym = to;
+            if (to) t.sym = to;
             continue;
         }
-        if (!name[u8(t.kind)] || (unit_langs_ && lang_at(i))) continue;
+        if (!name[u8(t.kind)]) continue;
         t.sym = u32(t.kind) - u32(Tok::KwInt);
         t.kind = Tok::Ident;
         t.suffix = 0;
@@ -1867,11 +2226,18 @@ void Parser::set_lang(bool cxx) {
     }
 }
 
+static Parser* last_parser = nullptr;
+void release_parser() {
+    delete exchange(last_parser, nullptr);
+}
 Program parse(LexResult& lx, usize user_start, bool cxx) {
     Types::init();
     strip_attributes(lx, user_start, cxx);
     if (lx.plugin_attr_lists) plugin_attributes(lx, user_start);
-    Program prog = skip_teardown ? (new Parser(lx, user_start, cxx))->run() : Parser(lx, user_start, cxx).run();
+    release_parser();
+    last_parser = new Parser(lx, user_start, cxx);
+    Program prog = last_parser->run();
+    if (!skip_teardown) release_parser();
     diag_ctx = {};
     Types::struct_display = nullptr;
     Types::enum_display = nullptr;
@@ -1884,26 +2250,54 @@ bool Parser::link_earlier_unit_instance(Func* f) {
             if (i == x) return String(k);
         return String("?");
     };
+    auto place = [](Func* x) { return u64{x->name} << 32 | sig_key(x); };
     for (u32 i = u32(earlier_named_.size()); i < prog_.funcs.size(); ++i) {
-        u32 n = prog_.funcs[i]->name;
-        if (n >= last_named_.size()) last_named_.resize(max<usize>(n + 1, last_named_.size() * 2), UINT32_MAX);
-        earlier_named_.push_back(exchange(last_named_[n], i));
+        auto [it, fresh] = last_named_.try_emplace(place(prog_.funcs[i]), i);
+        earlier_named_.push_back(fresh ? UINT32_MAX : exchange(it->second, i));
     }
     Vec<Func*> named;
-    for (u32 i = f->name < last_named_.size() ? last_named_[f->name] : UINT32_MAX; i != UINT32_MAX; i = earlier_named_[i])
-        named.push_back(prog_.funcs[i]);
+    if (auto it = last_named_.find(place(f)); it != last_named_.end())
+        for (u32 i = it->second; i != UINT32_MAX; i = earlier_named_[i]) named.push_back(prog_.funcs[i]);
+    if (verify_memos()) [[unlikely]]
+        for (Func* g : prog_.funcs)
+            if (g->name == f->name && same_type(g->ty, f->ty) && !contains(named, g)) fatal(f->loc, "internal: earlier_named_ ({})", Types::signature(g));
     if (named.empty()) return false;
     reverse(named);
-    String sig = Types::signature(f), fk = key(f);
+    // The key of an instance takes a walk over all instances of its template.
+    Optional<String> fk;
     for (Func* g : named)
         if (g != f && g->name == f->name && g->inst_of && g->inst_of != f->inst_of && g->body && !g->runtime
-            && same_type(g->ty, f->ty) && Types::signature(g) == sig && key(g) == fk) {
+            && same_type(g->ty, f->ty) && Types::signature(g) == Types::signature(f)
+            && key(g) == (fk ? *fk : fk.emplace(key(f)))) {
             f->link = g;
             f->lazy = nullptr;
             use(g);
             return true;
         }
     return false;
+}
+
+// `extern template class` promises that some unit instantiates the members that are not inline.
+bool Parser::extern_member(Func* f, const Type* inst, bool is_inline) {
+    if (is_inline || f->declared_inline || f->constexpr_kind >= 2 || f->ty->base == auto_ret_ || f->ty->base == auto_ref_ret_
+        || f->ty->base == decltype_auto_ret_)
+        return false;
+    auto it = extern_insts_.find(inst->sd);
+    if (it == extern_insts_.end() || !it->second) return false;
+    extern_members_.push_back(f);
+    return true;
+}
+
+void Parser::define_extern_members(const StructDef* inst) {
+    extern_insts_[inst] = false;
+    for (usize k = extern_members_.size(); k-- > 0;) {
+        Func* f = extern_members_[k];
+        const Type* c = f->cls;
+        while (c->sd != inst && c->sd->outer) c = c->sd->outer;
+        if (c->sd != inst) continue;
+        extern_members_.erase(extern_members_.begin() + isize(k));
+        if (!f->body) lazy_queue_.push_back(f);
+    }
 }
 
 void Parser::define_decl_only_instances() {
@@ -1926,12 +2320,15 @@ void Parser::define_decl_only_instances() {
             if (const Entry* e = lookup_in(td->ns, td->name); e && e->kind == EntryKind::Template)
                 for (int alike = 1; alike >= 0 && !td->def; --alike)
                     for (auto* t = static_cast<TemplateDef*>(e->p); t && !td->def; t = t->next)
-                        if (t != td && t->params.size() == td->params.size() && t->sig_params == td->sig_params
-                            && (!alike || t->sig_shape == td->sig_shape) && t->constraints() == td->constraints()
-                            && t->ns == td->ns && !t->runtime && t->pos >= tu_start_)
+                        if (t != td && t->pos >= tu_start_ && !t->runtime && t->ns == td->ns
+                            && t->params.size() == td->params.size() && t->sig_params == td->sig_params
+                            && (alike ? param_spelling(t) == param_spelling(td) : t->sig_shape == td->sig_shape)
+                            && t->constraints() == td->constraints())
                             td->def = t->def ? t->def : t->fwd_decl ? nullptr : t;
         f->lazy = lazy;
-        attach_late_template_definition(f);
+        // Another overload can have the same shape: its parameters need not even form with these arguments.
+        if (td->def == sv_def) attach_late_template_definition(f);
+        else softly([&] { return attach_late_template_definition(f), true; });
         td->def = sv_def;
         if (toks_[f->lazy->pos].kind == Tok::Semi) f->lazy = nullptr, decl_only_insts_.push_back({f, lazy});
         else parse_lazy(f);

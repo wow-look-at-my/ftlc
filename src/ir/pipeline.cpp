@@ -23,6 +23,11 @@ u64 function_size(const Function& f) {
 Vec<u32> function_order(Module& m, const Vec<Function*>& funcs, FunctionSizes*& last, u64& work) {
     last = in_parallel_job() ? nullptr : &m.function_sizes;
     if (last && &funcs != &m.funcs) *last = {}, last = nullptr;
+    if (Cold::active()) {
+        work = 0;
+        for (const Function* f : funcs) work += u64{f->pages.count} * BodyPage::block_slots;
+        return Cold::address_order(funcs.size(), [&](usize k) { return funcs[k]->pages.first; });
+    }
     bool known = last && last->list == funcs.data() && last->n == funcs.size() && !funcs.empty();
     return largest_first(
         funcs.size(), [&](usize k) { return known ? last->sizes[k] : function_size(*funcs[k]); }, work,
@@ -184,6 +189,24 @@ void cleanup_function(const Module& m, Function& f) {
         rounds(f);
         if (sroa(f, {.vectors = false, .small = true, .fields = true})) rounds(f);
     }
+}
+
+// The part of the cleanup that needs no other function. A large program takes it with the lowering: the lowered form of
+// all functions together is several times larger.
+void clean_lowered(Function& f, usize globals, bool coroutines) {
+    if (f.dispatch_arg >= 0 || f.constant_p || f.naked_asm || f.calls_setjmp) return;
+    // A coroutine keeps its locals in memory until it is split.
+    auto splits = [](const Function* g) { return g->name.starts_with("__ftl_co_"); };
+    if (coroutines && (splits(&f) || any_inst(f, [&](const Inst* i) { return i->op == Op::Call && i->callee && splits(i->callee); }))) return;
+    f.cleaned = true;
+    bool uses = !f.global_uses.loads.empty() || !f.global_uses.taken_in.empty() || !f.global_uses.escaped.empty();
+    f.global_uses = {};
+    simplify_cfg(f);
+    promote_allocas(f);
+    simplify_rounds(f, 8, true);
+    sweep_body(f);
+    move_body(f);
+    if (uses) f.global_uses = scan_global_uses(f, globals);
 }
 
 static bool all_small_locals_escape(const Function& f) {
@@ -662,7 +685,7 @@ static void merge_zero_fills(Function& f, const Vec<Pair<Block*, u32>>& zs) {
         Block* b = zs[q].first;
         widened.clear();
         dropped.clear();
-        const Vec<Inst*>& in = b->insts;
+        const auto& in = b->insts;
         for (; q < zs.size() && zs[q].first == b; ++q) {
             usize k = zs[q].second;
             Inst* z = in[k];
@@ -868,8 +891,40 @@ static bool same_body(const Function& a, const Function& b) {
     return true;
 }
 
-static Vec<i32> identical_functions(const Module& m) {
+static Vec<i32> identical_functions(Module& m) {
     Vec<i32> rep_of(m.funcs.size(), -1);
+    if (Cold::active()) {
+        // One look at each body: only equal keys bring bodies back.
+        Vec<u64> keys(m.funcs.size(), 0);
+        for_each_function(m, m.funcs, [&](Function& f, usize k) {
+            if (shareable(m, f)) keys[k] = Hasher().add_u64(body_prefix_key(f, ~0u)).add_u64(facts_key(f)).finish().lo | 1;
+        });
+        UnorderedMap<u64, u32> group_of;
+        Vec<Vec<u32>> groups;
+        for (usize k = 0; k < m.funcs.size(); ++k) {
+            if (!keys[k]) continue;
+            auto [it, fresh] = group_of.try_emplace(keys[k], u32(groups.size()));
+            if (fresh) groups.emplace_back();
+            groups[it->second].push_back(u32(k));
+        }
+        erase_if(groups, [](const Vec<u32>& group) { return group.size() < 2; });
+        // A group with equal keys is one task: no function has a twin outside it.
+        u64 work = 0;
+        for (const Vec<u32>& group : groups)
+            for (u32 k : group) work += m.funcs[k]->pages.count;
+        Vec<u32> order = Cold::address_order(groups.size(), [&](usize g) { return m.funcs[groups[g][0]]->pages.first; });
+        parallel_for(order, 64 * work * work_ns, [&](u32 g) {
+            Vec<u32> reps;
+            for (u32 k : groups[g]) {
+                auto twin = std::ranges::find_if(reps, [&](u32 r) {
+                    return facts_key(*m.funcs[k]) == facts_key(*m.funcs[r]) && same_body(*m.funcs[k], *m.funcs[r]);
+                });
+                if (twin != reps.end()) rep_of[k] = i32(*twin);
+                else reps.push_back(k);
+            }
+        });
+        return rep_of;
+    }
     Vec<u64> keys(m.funcs.size());
     UnorderedMap<u64, u32> shapes;
     for (usize k = 0; k < m.funcs.size(); ++k) {
@@ -943,7 +998,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
             if (changed || !(lower & scan_taken)) {
                 lower = scan_calls(f, scan.callees[k], scan.vector_insts[k]);
             } else {
-                scan.callees[k] = std::move(f.lowered_callees);
+                scan.callees[k] = f.lowered_callees.take();
                 scan.vector_insts[k] = (lower & scan_vector_insts) != 0;
 #ifdef FTL_CHECKED
                 Vec<Function*> now;
@@ -971,7 +1026,8 @@ void optimize(Module& m, int level, FunctionSink* sink) {
         bool inlined = inline_calls(m, true, &scan);
         if (any_of(m.funcs, [](Function* f) { return f->reg_ret && f->naked_asm; })) {
             for (Function* f : m.funcs) f->reg_ret &= f->naked_asm;
-            return_in_registers(m);
+            const RegisterPlan results(m, false);
+            for_each_function(m, m.funcs, [&](Function& f) { results.rewrite(f); });
         }
         if (sink) sink->begin(m);
         memo_lookup(m, sink, inlined ? -1 : 0);
@@ -1055,7 +1111,10 @@ void optimize(Module& m, int level, FunctionSink* sink) {
         cleanup_function(m, f);
         if (level >= 2 && eliminate_tail_recursion(f)) cleanup_function(m, f);
         if (combine_sincos(f, sincos)) eliminate_dead_code(f);
+        sweep_body(f);
+        gather_lists(f);
     });
+    Cold::report("cleaned");
     if (level >= 2) {
         Vec<Function*> candidates;
         compute_write_summaries(m, &candidates);
@@ -1067,17 +1126,22 @@ void optimize(Module& m, int level, FunctionSink* sink) {
             m.function_sizes = std::move(sizes);
         }
     }
+    Cold::report("summaries");
     bool new_noreturn = infer_noreturn(m);
+    Cold::report("noreturn");
     if (level >= 2 && inline_calls(m)) {
+        Cold::report("sections");
         mark_allocators();
         fold_unwritten_globals(m);
     }
+    Cold::report("inlined");
     if (level >= 2) propagate_constant_arguments(m);
-    pass_in_registers(m);
-    if constexpr (target_has_two_word_return) return_in_registers(m);
-    else
-        for (Function* f : m.funcs) f->reg_ret = false;
-    if (level >= 2) compute_no_capture(m);
+    Cold::report("arguments");
+    const RegisterPlan registers(m, true);
+    if (level >= 2) compute_no_capture(m, registers);
+    else if (!registers.empty()) for_each_function(m, m.funcs, [&](Function& f) { registers.rewrite(f); });
+    RegisterPlan::finish(m);
+    Cold::report("capture");
     for (Function*& s : sincos)
         if (!contains(m.funcs, s)) s = nullptr;
     Function *memset_fn = nullptr, *memmove_fn = nullptr;
@@ -1090,7 +1154,9 @@ void optimize(Module& m, int level, FunctionSink* sink) {
     if (sink) sink->begin(m);
     memo_lookup(m, sink, level);
     Vec<i32> rep_of = sink && sink->copies && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
+    Cold::report("copies");
     bool verify = verify_memos();
+    if (Cold::active()) clear_released_bodies(true);
     auto phase = [&](Function& f) {
         optimize_function(m, f, level, sincos, memset_fn, memmove_fn, new_noreturn);
         note_undefined_calls(f);
@@ -1111,7 +1177,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
                     fatal("internal: {}'s code differs from its identical {}'s", f.name, r.name);
             } else if (sink->take_copy(f, r)) {
                 f.local_consts = r.local_consts, f.asm_impossible_at = r.asm_impossible_at;
-                release_body(f);
+                drop_body(f);
             } else phase(f);
         }
     resolve_local_constants(m);

@@ -22,3 +22,5 @@ jobs:
       - uses: wow-look-at-my/dats@lkgb
         with:
           tests: dats/
+      - name: Test suite
+        run: bash tests/run.sh build/stage2

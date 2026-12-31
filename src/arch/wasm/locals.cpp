@@ -22,14 +22,13 @@ Vec<i32> share_locals(
     Vec<Pair<u32, i32>> uses, phi_uses;
     Backend::cross_block_uses(f, is_folded, reads, uses, phi_uses);
     Vec<i32> idx, val;
-    usize words = 0;
-    Vec<u64> live_in;
+    Backend::LiveRows live_in;
     auto defines = [](const Inst* i) { return i->op == Op::Phi || Backend::defines_value(i); };
-    Vec<u64> live_out = Backend::solve_liveness(f, uses, phi_uses, nullptr, defines,
-                                                Backend::LivenessSets{idx, val, words, live_in});
+    Backend::LiveRows live_out = Backend::solve_liveness(f, uses, phi_uses, nullptr, defines,
+                                                Backend::LivenessSets{idx, val, live_in});
     if (early) {
         early->assign(nb, 0);
-        Backend::LivenessSets sets{idx, val, words, live_in};
+        Backend::LivenessSets sets{idx, val, live_in};
         for (usize b = 0; b < nb; ++b) {
             const Block* x = f.blocks[b];
             const Inst* t = x->terminator();
@@ -54,15 +53,14 @@ Vec<i32> share_locals(
         if (cls[k] < 0) return;
         lo[k] = min(lo[k], p), hi[k] = max(hi[k], p);
     };
-    auto each_bit = [&](const Vec<u64>& sets, usize b, auto&& fn) {
-        for (usize w = 0; w < words; ++w)
-            for (u64 m = sets[b * words + w]; m; m &= m - 1) fn(val[w * 64 + usize(__builtin_ctzll(m))]);
+    auto each_bit = [&](const Backend::LiveRows& sets, usize b, auto&& fn) {
+        sets.each(b, [&](usize g) { fn(val[g]); });
     };
     Vec<i32> block_end(nb);
     i32 p = 0;
     for (usize b = 0; b < nb; ++b) {
         i32 from = p++;
-        if (words) each_bit(live_in, b, [&](i32 v) { at(v, from); });
+        each_bit(live_in, b, [&](i32 v) { at(v, from); });
         for (Inst* i : f.blocks[b]->insts) {
             if (i->op == Op::Phi) {
                 at(i->id, from);
@@ -74,7 +72,7 @@ Vec<i32> share_locals(
             if (Backend::defines_value(i)) at(i->id, q);
         }
         block_end[b] = p++;
-        if (words) each_bit(live_out, b, [&](i32 v) { at(v, block_end[b]); });
+        each_bit(live_out, b, [&](i32 v) { at(v, block_end[b]); });
     }
     for (Block* b : f.blocks)
         for (Inst* phi : b->phis())

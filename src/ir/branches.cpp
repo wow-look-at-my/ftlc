@@ -852,7 +852,7 @@ static void sink_to_successor(Function& f) {
     for (Block* b : f.blocks) {
         Inst* t = b->terminator();
         if (!t || t->op != Op::CondBr) continue;
-        const Vec<Inst*>& v = b->insts;
+        const auto& v = b->insts;
         for (usize k = v.size() - 1; k-- > 0;) {
             Inst* a = v[k];
             if (!cand[a->id]) continue;
@@ -997,7 +997,7 @@ bool sink_into_arms(Function& f) {
     Vec<Pair<Block*, Inst*>> moves;
     for (Block* b : f.blocks) {
         if (b->succs.size() < 2) continue;
-        const Vec<Inst*>& v = b->insts;
+        const auto& v = b->insts;
         bool writes = false;
         moves.clear();
         for (usize k = v.size() - 1; k-- > 0;) {
@@ -1054,7 +1054,7 @@ void sink_increments(Function& f) {
     InstMap<u8> moved(f);
     Vec<u32> uses, total;
     Vec<Inst*> user;
-    auto read_at = [&](const Vec<Inst*>& v, Inst* u, usize j) {
+    auto read_at = [&](const auto& v, Inst* u, usize j) {
         if ((u->op != Op::Shl || !u->ops[1]->is_const()) && (u->op != Op::Add || u->ops[1]->is_const())) return j;
         if (uses.empty()) count_operand_uses(f, uses, user);
         for (int depth = 0; depth < 2; ++depth) {
@@ -1072,7 +1072,7 @@ void sink_increments(Function& f) {
         return j;
     };
     for (Block* b : f.blocks) {
-        const Vec<Inst*>& v = b->insts;
+        const auto& v = b->insts;
         for (usize k = 0; k + 1 < v.size(); ++k) {
             Inst* a = v[k];
             if ((a->op != Op::Add && a->op != Op::Sub) || !a->ops[1]->is_const() || a->ops[0]->is_const()
@@ -1127,7 +1127,7 @@ void sink_increments(Function& f) {
                 continue;
             }
             moved[a] = 1;
-            b->edit_insts([&](Vec<Inst*>& s) {
+            b->edit_insts([&](InstList& s) {
                 std::rotate(s.begin() + k, s.begin() + (k + 1), s.begin() + (last + 1));
             });
             --k;
@@ -1159,7 +1159,7 @@ void sink_single_uses(Function& f) {
     Vec<u64> key(n, 0);
     Vec<u8> pinned(n, 0);
     for (Block* b : f.blocks) {
-        const Vec<Inst*>& v = b->insts;
+        const auto& v = b->insts;
         bool moved = false;
         for (usize k = 0; k < v.size(); ++k) {
             key[v[k]->id] = u64(k + 1) << 32;
@@ -1179,7 +1179,7 @@ void sink_single_uses(Function& f) {
             moved = true;
         }
         if (moved)
-            b->edit_insts([&](Vec<Inst*>& w) {
+            b->edit_insts([&](InstList& w) {
                 stable_sort(w, [&](const Inst* x, const Inst* y) { return key[x->id] < key[y->id]; });
             });
     }

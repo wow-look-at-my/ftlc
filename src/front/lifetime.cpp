@@ -28,7 +28,7 @@ Var* Parser::local_object(const Expr* e) const {
     Var* v = nullptr;
     if (e->kind == ExprKind::Var) {
         v = e->var;
-        if (!v || v->ty->kind == TypeKind::Ref || v->prvalue || v->alias || v->at_ptr || v->bf_obj) return nullptr;
+        if (!v || v->ty->kind == TypeKind::Ref || v->prvalue || v->alias() || v->at_ptr() || v->bf_obj()) return nullptr;
     } else if (e->kind == ExprKind::Deref && e->a && e->a->kind == ExprKind::Var) {
         v = e->a->var;
         if (!v || v->ty->kind != TypeKind::Ref || !v->ty->copy_in

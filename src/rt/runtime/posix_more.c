@@ -927,6 +927,7 @@ char* dlerror(void) {
   return failed ? "FTLC does not support dynamic loading" : 0;
 }
 int dladdr(const void* addr, Dl_info* info) { return 0; }
+int dlinfo(void* handle, int request, void* arg) { return __ftl_dl_failed = 1, -1; }
 #if !defined(__x86_64__)
 void* memset(void* d, int c, unsigned long n) {
   unsigned char* p = (unsigned char*)d;

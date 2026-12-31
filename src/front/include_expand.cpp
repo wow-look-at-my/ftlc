@@ -85,7 +85,8 @@ String read_source(const char* path) {
     return s;
 }
 
-StringView read_included_file(const char* path, String& owned) {
+// A caller that copies the text passes keep = false, and 'owned' then holds it.
+StringView read_included_file(const char* path, String& owned, bool keep = true) {
     if (int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC); fd >= 0) {
         struct stat st;
         bool known = fstat(fd, &st) == 0;
@@ -95,7 +96,9 @@ StringView read_included_file(const char* path, String& owned) {
         }
         if (known && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < (1 << 20)) {
             usize want = usize(st.st_size), n = 0;
-            char* buf = static_cast<char*>(Ftl::arena().alloc(want, 1));
+            if (!keep) owned.resize(want);
+            char* buf = keep ? static_cast<char*>(Ftl::arena().alloc(want + 1, 1)) : owned.data();
+            buf[want] = 0;
             for (long k; n < want && (k = read(fd, buf + n, want - n)) > 0;) n += usize(k);
             close(fd);
             if (n == want) {
@@ -112,8 +115,8 @@ StringView read_included_file(const char* path, String& owned) {
 }
 
 String (*included_text_filter)(StringView) = nullptr;
-StringView read_included(const char* path, String& owned) {
-    StringView s = read_included_file(path, owned);
+StringView read_included(const char* path, String& owned, bool keep = true) {
+    StringView s = read_included_file(path, owned, keep);
     if (included_text_filter) owned = included_text_filter(s), s = owned;
     return s;
 }
@@ -472,6 +475,7 @@ struct IncludePlan : Ftl::ProgramFiles {
     Vec<u32> end_lines;
     UnorderedMap<String, u32> ids, canon_ids;
     Vec<Unique<String>> late_owned;
+    UnorderedMap<u32, StringView> late_text;
     Vec<u32> head_lines;
     Vec<Pair<Vec<String>, usize>> searches;
     Vec<u8> search_cxx;
@@ -553,11 +557,11 @@ struct IncludePlan : Ftl::ProgramFiles {
                                  : (twin - n + 1 < p->late_files.size() ? p->late_files[twin - n + 1].second : p->next_line)
                         - p->late_files[twin - n].second;
             } else {
-                String& owned = *p->late_owned.emplace_back(std::make_unique<String>());
-                body = read_included(found.c_str(), owned);
-                if (owned.empty()) owned = String(body);
-                body = owned;
-                lines = u32(std::ranges::count(owned, '\n')) + 2;
+                // One header has a file number for each include path that finds it. They share its text.
+                StringView& text = p->late_text[p->id[file]];
+                if (!text.data()) text = read_included(found.c_str(), *p->late_owned.emplace_back(std::make_unique<String>()));
+                body = text;
+                lines = u32(std::ranges::count(body, '\n')) + 2;
             }
             p->late_files.push_back({body, p->next_line});
             p->map.push_back({.file = found, .first = p->next_line, .orig_line = 1});
@@ -766,6 +770,22 @@ struct IncludePlan : Ftl::ProgramFiles {
         for (usize f = roots; f < begin.size(); ++f)
             if (!reached[f] && id_file[id[f]] == f && search_cxx[search_of[f]]) blank(begin[f], file_end(f));
     }
+    // Where the text says `define NAME`. One scan serves every name of every computed #include.
+    UnorderedMap<String, Vec<usize>> defines;
+    usize defines_to = 0;
+    void index_defines() {
+        if (defines_to == text.size()) return;
+        for (usize at = text.find("define", defines_to); at != String::npos; at = text.find("define", at + 6)) {
+            usize n = text.find_first_not_of(" \t", at + 6);
+            if (n == String::npos) break;
+            if (StringView w = IncludeText::word(text, n); w.data() == text.data() + n && !w.empty()) defines[String(w)].push_back(n);
+        }
+        defines_to = text.size();
+    }
+    bool in_dead_text(usize at) const {
+        auto it = std::ranges::upper_bound(dead_text, at, {}, &Pair<usize, usize>::first);
+        return it != dead_text.begin() && at < it[-1].second;
+    }
     bool read_computed(bool& ok, String& builtins) {
         ok = true, builtins.clear();
         bool fresh = false;
@@ -773,12 +793,13 @@ struct IncludePlan : Ftl::ProgramFiles {
             Vec<String> names = c.names;
             bool other = false, named = false;
             for (usize k = 0; k < names.size(); ++k)
-                for (usize at = text.find(names[k]); at != String::npos; at = text.find(names[k], at + 1)) {
-                    usize d = at, e = at + names[k].size();
-                    while (d > 0 && (text[d - 1] == ' ' || text[d - 1] == '\t')) --d;
-                    if (d < 6 || text.compare(d - 6, 6, "define") != 0 || (e < text.size() && is_ident_char(text[e]))
-                        || any_of(dead_text, [&](Pair<usize, usize> r) { return at >= r.first && at < r.second; }))
-                        continue;
+                for (usize j = 0;; ++j) {
+                    // A file that this loop adds can define the name too.
+                    index_defines();
+                    auto places = defines.find(names[k]);
+                    if (places == defines.end() || j == places->second.size()) break;
+                    usize at = places->second[j], e = at + names[k].size();
+                    if (in_dead_text(at)) continue;
                     if (e < text.size() && text[e] == '(') continue;
                     usize q = text.find_first_not_of(" \t", e);
                     if (q != String::npos && text.compare(q, 2, "\\\n") == 0) q = text.find_first_not_of(" \t", q + 2);
@@ -921,7 +942,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                     auto [file, fresh] = file_of(found, dir_at, search_of[f], system[f]);
                     if (fresh) {
                         String owned;
-                        StringView body = read_included(found.c_str(), owned);
+                        StringView body = read_included(found.c_str(), owned, false);
                         usize off_b = usize(b - text.data()), off_e = usize(e - text.data()),
                               off_h = usize(h - text.data()), off_c = usize(counted - text.data());
                         add(body, {});
@@ -935,6 +956,7 @@ struct IncludePlan : Ftl::ProgramFiles {
             line += u32(Ftl::count_byte(counted, e, '\n'));
         }
         next_line = line;
+        defines = {};
         if (!builtins.empty()) {
             own_file("<command line>", 0);
             first_line.push_back(next_line);

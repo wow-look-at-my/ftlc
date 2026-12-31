@@ -3,12 +3,14 @@
 
 #include "front/ast.h"
 #include "front/lexer.h"
+#include "support/coldstore.h"
 
 namespace Ftl {
 
 void* AstArena::refill(usize size, usize align) {
     usize chunk = size + align > arena_chunk_size ? size + align : arena_chunk_size;
     void* m = chunk == arena_chunk_size ? new_arena_chunk() : std::malloc(chunk);
+    if (chunk == arena_chunk_size && this == &ast_arena) Cold::add(m, Cold::Kind::Tree);
     chunks.push_back({m, chunk});
     cur = reinterpret_cast<usize>(m);
     end = cur + chunk;
@@ -17,17 +19,28 @@ void* AstArena::refill(usize size, usize align) {
     return reinterpret_cast<void*>(p);
 }
 void release_ast() {
-    for (auto [m, n] : ast_arena.chunks) release_arena_chunk(m, n);
-    ast_arena = AstArena{};
+    for (AstArena* a : {&ast_arena, &body_ast}) {
+        for (auto [m, n] : a->chunks) release_arena_chunk(m, n);
+        *a = AstArena{};
+    }
 }
-Vec<Expr*>* Expr::copy_list(const Vec<Expr*>& v) { return new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>(v); }
+Vec<Expr*>* Expr::copy_list(const Vec<Expr*>& v) { return new_list<Expr*>(v); }
+// A list lives as long as its node: a body can ask for the arguments of an initializer outside it.
+template <class T>
+static Vec<T>* list_beside(const void* node) {
+    if (ast_at != &body_ast || body_ast.owns(node)) return new_list<T>();
+    AstArena* old = std::exchange(ast_at, &ast_arena);
+    Vec<T>* v = new_list<T>();
+    ast_at = old;
+    return v;
+}
 Vec<Expr*>& Expr::args_slow() {
     if (!has_args(kind)) return no_args();
-    return *(list = new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>());
+    return *(list = list_beside<Expr*>(this));
 }
 Vec<Stmt*>& Stmt::list_slow() {
     if (!has_list(kind)) return no_list();
-    return *(items = new (ast_alloc(sizeof(Vec<Stmt*>), alignof(Vec<Stmt*>))) Vec<Stmt*>());
+    return *(items = list_beside<Stmt*>(this));
 }
 bool Type::empty_class() const {
     if (!is_struct() || sd->polymorphic || sd->is_union || !sd->vbases.empty() || sd->lib_base || sd->is_closure)
@@ -133,7 +146,7 @@ bool points_to_vol(const Expr* p) {
     if (p->kind == ExprKind::Var && p->var->ty->kind == TypeKind::Ref)
         return ((p->var->ty->pcv | p->var->ty->base->cv) & Type::cv_volatile) || (p->var->cv & Var::obj_vol);
     if (p->ty->kind == TypeKind::Ref) return (p->ty->pcv | p->ty->base->cv) & Type::cv_volatile;
-    if (p->ty->kind == TypeKind::Ptr) return !p->ty->mem_of && !p->ty->nullp && (Types::pointee_cv(p->ty) & Type::cv_volatile);
+    if (p->ty->kind == TypeKind::Ptr) return !p->ty->mem_of() && !p->ty->nullp && (Types::pointee_cv(p->ty) & Type::cv_volatile);
     switch (p->kind) {
         case ExprKind::Var: return p->var->ty->kind == TypeKind::Array && (p->var->cv & Var::obj_vol);
         case ExprKind::Comma: return points_to_vol(p->b);
@@ -179,8 +192,30 @@ Type *string_type, *char_ptr_type, *nullptr_type;
 Type *char8_type, *char16_type, *char32_type, *wchar_type;
 Type *schar_type, *llong_type, *ullong_type, *ldouble_type, *float32_type, *float64_type, *float32x_type;
 
+namespace {
+struct SharedKey {
+    const Type* base;
+    i64 n;
+    bool operator==(const SharedKey&) const = default;
+};
+struct SharedHash {
+    usize operator()(const SharedKey& k) const {
+        return usize((reinterpret_cast<uptr>(k.base) >> 3 ^ u64(k.n) * 0x9E3779B97F4A7C15ull) * 0xD6E8FEB86659FD93ull >> 7);
+    }
+};
+struct SharedTypes {
+    UnorderedMap<SharedKey, Type*, SharedHash> arrays, refs;
+    UnorderedMap<u64, Vec<Type*>> packs;
+    Vec<Type*> spare;
+};
+Unique<SharedTypes> shared;
+}
+void share(bool on) { shared = on ? std::make_unique<SharedTypes>() : nullptr; }
+
 static Type* basic(TypeKind k, u32 size) {
-    Type* t = arena().make<Type>();
+    Type* t;
+    if (shared && !shared->spare.empty()) *(t = take_back(shared->spare)) = Type();
+    else t = node_arena().make<Type>();
     t->kind = k;
     t->size = size;
     t->align = size ? size : 1;
@@ -204,7 +239,7 @@ void init() {
     double_type = basic(TypeKind::Double, 8);
     string_type = basic(TypeKind::Struct, 0);
     string_type->std_string = true;
-    string_type->sd = arena().make<StructDef>();
+    string_type->sd = node_arena().make<StructDef>();
     string_type->sd->name = interner().intern("basic_string");
     string_type->sd->std_string = true;
     string_type->sd->complete = true;
@@ -259,6 +294,29 @@ Type* ref(Type* base) {
     return t;
 }
 
+Type* settled(Type* r) {
+    if (!shared || r->kind != TypeKind::Ref) return r;
+    auto [it, fresh] = shared->refs.try_emplace({r->base, r->pcv | i64(r->rref) << 8 | i64(r->copy_in) << 9}, r);
+    if (!fresh && it->second != r) shared->spare.push_back(r);
+    return it->second;
+}
+
+Type* pack(Vec<Type*> elems) {
+    u64 h = 0;
+    for (const Type* e : elems) h = (h ^ reinterpret_cast<uptr>(e)) * 0x9E3779B97F4A7C15ull, h ^= h >> 29;
+    // Several places tell empty packs apart by their addresses.
+    const bool share = shared && !elems.empty();
+    if (share)
+        for (Type* t : shared->packs[h])
+            if (t->params == elems) return t;
+    Type* t = basic(TypeKind::TParam, 0);
+    t->pack = true;
+    t->count = Type::unknown_count;
+    t->params = std::move(elems);
+    if (share) shared->packs[h].push_back(t);
+    return t;
+}
+
 Type* unqual_elems(Type* a) {
     return a->kind == TypeKind::Array ? array(unqual_elems(a->base), a->count) : unqual(a);
 }
@@ -276,7 +334,10 @@ Type* qual(Type* t, u8 cv) {
     if (t->kind == TypeKind::Array && !t->cv) {
         Type* b = qual(t->base, cv);
         if (b == t->base) return t;
-        Type* a = arena().make<Type>();
+        if (shared)
+            if (auto it = shared->arrays.find({t->base, t->count}); it != shared->arrays.end() && it->second == t)
+                return array(b, t->count);
+        Type* a = node_arena().make<Type>();
         *a = *t;
         a->ptr_cache = nullptr;
         a->quals = nullptr;
@@ -288,7 +349,7 @@ Type* qual(Type* t, u8 cv) {
     cv |= t->cv;
     for (Type* q = u->quals; q; q = q->quals)
         if (q->cv == cv) return q;
-    Type* q = arena().make<Type>();
+    Type* q = node_arena().make<Type>();
     *q = *u;
     q->ptr_cache = nullptr;
     q->cv = cv;
@@ -313,11 +374,17 @@ void sync_quals(Type* u) {
 }
 
 Type* array(Type* base, i64 count) {
+    Type** slot = nullptr;
+    if (shared && count > 0 && base->size) {
+        slot = &shared->arrays[{base, count}];
+        if (*slot && (*slot)->size == u32(base->size * count) && (*slot)->align == base->align) return *slot;
+    }
     Type* t = basic(TypeKind::Array, u32(base->size * (count < 0 ? 0 : count)));
     t->align = base->align;
     t->base = base;
     t->count = count;
     note_if_open(t);
+    if (slot) *slot = t;
     return t;
 }
 Type* complete_arrays() {
@@ -360,7 +427,7 @@ Type* vector(Type* elem) {
     t->align = vector_align;
     t->base = elem;
     t->std_vector = true;
-    auto* sd = arena().make<StructDef>();
+    auto* sd = node_arena().make<StructDef>();
     sd->name = interner().intern("vector");
     sd->std_vector = true;
     sd->complete = true;
@@ -420,8 +487,8 @@ static String gxx_type(const Type* t, u8 cv = 0) {
     cv |= t->cv;
     if (t->cv) t = t->unq;
     const char* q = cv == 3 ? "const volatile " : cv == 1 ? "const " : cv ? "volatile " : "";
-    if (t->mem_of && t->mem_of->is_struct() && t->base) {
-        String cls = display(t->mem_of) + "::*";
+    if (t->mem_of() && t->mem_of()->is_struct() && t->base) {
+        String cls = display(t->mem_of()) + "::*";
         if (t->kind != TypeKind::Ptr) return gxx_type(t->base) + " " + cls + cv_suffix(cv);
         const Type* fn = t->base;
         if (fn->kind != TypeKind::Func || fn->params.empty()) return display(t);
@@ -595,10 +662,10 @@ String display(const Type* t) {
     if (t->chr) return str(t);
     if (t->bitw && t->is_integer())
         return String(t->is_unsigned() ? "unsigned " : "") + "_BitInt(" + std::to_string(t->bitw) + ")";
-    if (t->mem_of && t->kind != TypeKind::Ptr && t->base && t->mem_of->is_struct())
-        return display(t->base) + " " + display(t->mem_of) + "::*";
-    if (t->mem_of && t->kind == TypeKind::Ptr && t->base && t->base->kind == TypeKind::Func && !t->base->params.empty()
-        && t->mem_of->is_struct())
+    if (t->mem_of() && t->kind != TypeKind::Ptr && t->base && t->mem_of()->is_struct())
+        return display(t->base) + " " + display(t->mem_of()) + "::*";
+    if (t->mem_of() && t->kind == TypeKind::Ptr && t->base && t->base->kind == TypeKind::Func && !t->base->params.empty()
+        && t->mem_of()->is_struct())
         return gxx_type(t);
     switch (t->vkind()) {
         case TypeKind::Ptr:
@@ -615,7 +682,7 @@ String display(const Type* t) {
                 return at == String::npos ? s + "*" : s.substr(0, at) + " (*)" + s.substr(at);
             }
             String s = display(b);
-            if (usize at = s.find("(*"); b->kind == TypeKind::Ptr && !b->mem_of && at != String::npos
+            if (usize at = s.find("(*"); b->kind == TypeKind::Ptr && !b->mem_of() && at != String::npos
                 && (b->base->kind == TypeKind::Array || b->base->kind == TypeKind::Func))
                 return s.insert(at + 2, cv_suffix(cv) + "*");
             return with_cv(b, cv, s) + "*";

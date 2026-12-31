@@ -13,6 +13,7 @@
 
 #include <thread>
 
+#include "support/coldstore.h"
 #include "support/common.h"
 #include "support/parallel.h"
 
@@ -20,6 +21,98 @@ namespace Ftl {
 
 thread_local Arena thread_arena;
 Arena& arena() { return thread_arena; }
+static std::atomic<u32> node_round{0};
+static Mutex node_chunks_mu;
+static Vec<void*> node_chunks;
+static Vec<Pair<void*, u32>> page_chunks;
+static NodeSpan* node_spans = nullptr;
+NodeArena& node_arena() {
+    thread_local NodeArena a;
+    if (u32 now = node_round.load(std::memory_order_relaxed); a.round() != now) [[unlikely]]
+        a.start_round(now);
+    return a;
+}
+NodeSpan* NodeArena::add_span(usize item, u32 last_size, bool parser, void (*destroy)(NodeSpan&)) {
+    u32 n = last_size ? min(2 * last_size, 512u) : 4;
+    auto* s = new (alloc(sizeof(NodeSpan) + n * item, 8)) NodeSpan;
+    s->destroy = destroy, s->size = n, s->item = u32(item), s->parser = parser;
+    Guard lock(node_chunks_mu);
+    s->next = node_spans, node_spans = s;
+    return s;
+}
+void release_page_chunks(u32 tag) {
+    Vec<void*> old;
+    {
+        Guard lock(node_chunks_mu);
+        erase_if(page_chunks, [&](const Pair<void*, u32>& c) { return c.second == tag && (old.push_back(c.first), true); });
+    }
+    for (void* m : old) release_arena_chunk(m, arena_chunk_size);
+}
+void release_parser_nodes() {
+    Guard lock(node_chunks_mu);
+    usize n = 0;
+    for (NodeSpan* s = node_spans; s; s = s->next) {
+        if (!s->parser || !s->used) continue;
+        s->destroy(*s);
+        std::memset(s->items(), 0, usize{s->used} * s->item);
+        // The next node of the type starts a new span.
+        s->used = s->size = 0;
+        if (++n % 256 == 0) Cold::retire_heap();
+    }
+}
+void release_nodes(bool owned) {
+    Guard lock(node_chunks_mu);
+    ++node_round;
+    usize n = 0;
+    for (NodeSpan* s = std::exchange(node_spans, nullptr); s && owned; s = s->next) {
+        s->destroy(*s);
+        if (++n % 256 == 0) Cold::retire_heap();
+    }
+    for (void* m : node_chunks) release_arena_chunk(m, arena_chunk_size);
+    node_chunks.clear();
+}
+namespace {
+Vec<void*> plain_chunks;
+bool plain_cold = false;
+void plain_chunk(void* m) {
+    {
+        Guard lock(node_chunks_mu);
+        if (!plain_cold) return plain_chunks.push_back(m);
+    }
+    Cold::add(m, Cold::Kind::Names);
+}
+}
+void pack_plain_arenas() {
+    Vec<void*> all;
+    {
+        Guard lock(node_chunks_mu);
+        plain_cold = true, all.swap(plain_chunks);
+    }
+    for (void* m : all) Cold::add(m, Cold::Kind::Names);
+}
+// A small program needs little of each kind. So the first pieces of an arena are parts of the plain one.
+void Arena::grow(usize size, usize align) {
+    constexpr usize piece = usize{64} << 10;
+    if (pieces_ < own_chunks && size + align <= piece) {
+        ++pieces_;
+        cur_ = reinterpret_cast<usize>(thread_arena.alloc(piece, 64)), end_ = cur_ + piece;
+        return;
+    }
+    usize chunk = max(size + align, chunk_size);
+    cur_ = reinterpret_cast<usize>(chunk == chunk_size ? new_chunk() : std::malloc(chunk)), end_ = cur_ + chunk;
+}
+void* Arena::new_chunk() {
+    void* m = new_arena_chunk();
+    if (use_ != Plain)
+        Cold::add(m, use_ == Nodes ? Cold::Kind::Nodes : use_ == Pages ? (tag_ ? Cold::Kind::Bodies : Cold::Kind::Bodies2) : Cold::Kind::Ir);
+    else plain_chunk(m);
+    if (use_ == Nodes || use_ == Pages) {
+        Guard lock(node_chunks_mu);
+        if (use_ == Nodes) node_chunks.push_back(m);
+        else page_chunks.push_back({m, tag_});
+    }
+    return m;
+}
 namespace {
 char* map_aligned_chunks(usize n) {
     constexpr usize size = arena_chunk_size;
@@ -55,13 +148,17 @@ thread_local bool in_job = false;
 struct ChunkPrefetch {
     static constexpr usize ahead = 2;
     std::condition_variable wanted;
-    Vec<void*> ready;
+    // Not in the heap: only the workers and the main thread can write there (see workers_busy).
+    Array<void*, ahead> ready{};
+    usize count = 0;
     usize taken = 0;
     Mutex mu;
     bool started = false;
 };
+// Threads wait on this object and on Pool. They are not in the heap, because the cold store can pack the heap.
 ChunkPrefetch& chunk_prefetch() {
-    static ChunkPrefetch* c = new ChunkPrefetch;
+    alignas(ChunkPrefetch) static char at[sizeof(ChunkPrefetch)];
+    static ChunkPrefetch* c = new (at) ChunkPrefetch;
     return *c;
 }
 int job_request = 0, job_count = 0;
@@ -71,12 +168,12 @@ void* chunk_prefetcher(void*) {
     for (;;) {
         {
             std::unique_lock<Mutex> lock(c.mu);
-            c.wanted.wait(lock, [&] { return c.ready.size() < min(ChunkPrefetch::ahead, c.taken); });
+            c.wanted.wait(lock, [&] { return c.count < min(ChunkPrefetch::ahead, c.taken); });
         }
         char* m = static_cast<char*>(map_chunk());
         for (usize o = 0; o < arena_chunk_size; o += 4096) reinterpret_cast<volatile char*>(m)[o] = 0;
         Guard lock(c.mu);
-        c.ready.push_back(m);
+        c.ready[c.count++] = m;
     }
 }
 }
@@ -85,6 +182,7 @@ void enable_arena_chunk_prefault() { prefetching = true; }
 
 void release_arena_chunk(void* m, usize size) {
     if (size == arena_chunk_size) {
+        Cold::remove(m);
         munmap(m, size);
         return;
     }
@@ -100,7 +198,7 @@ void* new_arena_chunk() {
             Guard lock(c.mu);
             start = ++c.taken >= 4 && !c.started && job_count > 1;
             c.started |= start;
-            if (!c.ready.empty()) m = take_back(c.ready);
+            if (c.count) m = c.ready[--c.count];
         }
         pthread_t t;
         if (start && pthread_create(&t, nullptr, chunk_prefetcher, nullptr) == 0) pthread_detach(t);
@@ -120,7 +218,8 @@ struct Pool {
     u32 placed = 0;
 };
 Pool& pool() {
-    static Pool* p = new Pool;
+    alignas(Pool) static char at[sizeof(Pool)];
+    static Pool* p = new (at) Pool;
     return *p;
 }
 thread_local u32 worker_placed = 0;
@@ -132,10 +231,33 @@ void pin_thread(const CpuMask& m) {
 #endif
 }
 constexpr usize worker_stack = usize{256} << 20;
+// The workers that did not reach their loop yet.
+std::atomic<int> starting{0};
+bool make_thread(void* (*f)(void*), void* with) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, worker_stack);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    bool made = pthread_create(&t, &attr, f, with) == 0;
+    pthread_attr_destroy(&attr);
+    return made;
+}
+void* pool_worker(void*);
+void create_more(usize n) {
+    for (; n > 0 && make_thread(pool_worker, nullptr); --n) {}
+    starting -= int(n);
+}
+// This thread is the last of the workers: a thread that ends could write to the heap.
+void* create_workers(void* n) {
+    create_more(reinterpret_cast<usize>(n) - 1);
+    return pool_worker(nullptr);
+}
 void* pool_worker(void*) {
     set_stack_floor(worker_stack);
     alternate_signal_stack();
     Pool& p = pool();
+    --starting;
     std::unique_lock<Mutex> lock(p.mu);
     for (;;) {
         p.start.wait(lock, [&] { return p.slots > 0; });
@@ -152,19 +274,6 @@ void* pool_worker(void*) {
         lock.lock();
         if (--p.running == 0) p.done.notify_one();
     }
-}
-void* create_workers(void* n) {
-    for (usize k = reinterpret_cast<usize>(n); k > 0; --k) {
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, worker_stack);
-        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        pthread_t t;
-        bool made = pthread_create(&t, &attr, pool_worker, nullptr) == 0;
-        pthread_attr_destroy(&attr);
-        if (!made) break;
-    }
-    return nullptr;
 }
 int front_group = 0;
 usize group_threads = 0;
@@ -203,6 +312,8 @@ void front_end_cache_group(bool on) {
     }
 }
 bool in_parallel_job() { return in_job; }
+static std::atomic<bool> job_runs{false};
+bool workers_busy() { return job_runs || starting > 0; }
 thread_local jmp_buf* worker_fatal_jmp = nullptr;
 template <class F>
 static void catch_worker_fatal(F&& fn) {
@@ -224,12 +335,12 @@ void run_on_workers(usize extra, const Function<void()>& job) {
         if (front_group == 1 && extra >= 2) front_group = place_front_end(p) ? 2 : 0;
         if (front_group == 2) extra = min(extra, group_threads - 1);
         if (p.started < extra) {
-            void* n = reinterpret_cast<void*>(extra - p.started);
-            pthread_t t;
-            if (pthread_create(&t, nullptr, create_workers, n) == 0) pthread_detach(t);
-            else create_workers(n);
+            const usize n = extra - p.started;
+            starting += int(n);
+            if (!make_thread(create_workers, reinterpret_cast<void*>(n))) create_more(n);
             p.started = extra;
         }
+        job_runs = extra > 0;
         p.job = &job;
         p.slots = p.running = extra;
         everyone = extra == p.started;
@@ -240,10 +351,13 @@ void run_on_workers(usize extra, const Function<void()>& job) {
     in_job = true;
     job();
     in_job = false;
-    std::unique_lock<Mutex> lock(p.mu);
-    p.running -= p.slots;
-    p.slots = 0;
-    p.done.wait(lock, [&] { return p.running == 0; });
+    {
+        std::unique_lock<Mutex> lock(p.mu);
+        p.running -= p.slots;
+        p.slots = 0;
+        p.done.wait(lock, [&] { return p.running == 0; });
+    }
+    job_runs = false;
 }
 
 DeferredTask* TaskQueue::defer(Function<void()> fn) {
@@ -516,7 +630,13 @@ void alternate_signal_stack() {
     stack_t ss{};
     ss.ss_size = usize{64} << 10;
 #if !defined(__wasi__)
+#if defined(__linux__)
+    // The cold store can protect the heap, and the kernel writes to this stack.
+    ss.ss_sp = mmap(nullptr, ss.ss_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (ss.ss_sp != MAP_FAILED) sigaltstack(&ss, nullptr);
+#else
     if ((ss.ss_sp = std::malloc(ss.ss_size))) sigaltstack(&ss, nullptr);
+#endif
 #else
     static_cast<void>(ss);
 #endif
@@ -644,6 +764,11 @@ static int open_file_number(StringView path) {
     return -1;
 }
 void write_output_file(const char* path, InitList<StringView> parts, bool executable) {
+    usize bytes = 0;
+    for (StringView p : parts) bytes += p.size();
+    Cold::end_packing(bytes);
+    Cold::use(path, std::strlen(path));
+    for (StringView p : parts) Cold::use(p.data(), p.size());
     if (output_copy)
         for (StringView p : parts) output_copy->append(p);
     auto put_all = [&](int fd) {
@@ -694,6 +819,7 @@ String current_dir() {
 
 }
 
+#include "support/coldstore.cpp"
 #include "support/diag_options.cpp"
 #include "support/diag_render.cpp"
 #include "support/diag.cpp"

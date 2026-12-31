@@ -57,7 +57,7 @@ struct PartialOrder {
         if (t->kind == TypeKind::Struct) return false;
         for (const Type* p : t->params)
             if (has_nondeduced(p, depth + 1)) return true;
-        return has_nondeduced(t->mem_of, depth + 1) || has_nondeduced(t->base, depth + 1);
+        return has_nondeduced(t->mem_of(), depth + 1) || has_nondeduced(t->base, depth + 1);
     }
     static void uses(const Type* t, Vec<usize>& out, int depth) {
         if (!t || depth > 32) return;
@@ -71,7 +71,7 @@ struct PartialOrder {
         if (t->tmpl && t->tmpl->ttp_index >= 0) add(usize(t->tmpl->ttp_index));
         if (t->kind == TypeKind::Struct) return;
         for (const Type* p : t->params) uses(p, out, depth + 1);
-        uses(t->mem_of, out, depth + 1);
+        uses(t->mem_of(), out, depth + 1);
         uses(t->base, out, depth + 1);
     }
 };

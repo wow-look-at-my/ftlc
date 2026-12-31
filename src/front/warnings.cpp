@@ -251,7 +251,7 @@ void Parser::finish_function_warnings(Func* f, Stmt* body, usize body_start, int
         usize lo = SIZE_MAX, end = min(pos_, toks_.size());
         auto named_later = [&](const UnusedCand& c) {
             usize k = c.v->dflt_pos;
-            return c.v->cleanup
+            return c.v->cleanup()
                 || (k >= c.pos && k < end && toks_[k].kind == Tok::Ident && toks_[k].sym == c.v->name);
         };
         Vec<u32> names;
@@ -309,7 +309,7 @@ void Parser::finish_function_warnings(Func* f, Stmt* body, usize body_start, int
         Vec<u32> names;
         for (usize i = f->hidden; name_at != SIZE_MAX && i < f->params.size(); ++i) {
             Var* p = f->params[i];
-            if (!p || !p->name || p == f->va || p->name == sym_ret_ || p->name == S_this) continue;
+            if (!p || !p->name || p == f->va() || p->name == sym_ret_ || p->name == S_this) continue;
             StringView n = interner().name(p->name);
             if (n.empty() || n[0] == '_' || n.find('#') != StringView::npos) continue;
             if (!contains(names, p->name)) names.push_back(p->name);
@@ -1293,8 +1293,19 @@ void Parser::check_template_names() {
                     Tok t2 = toks_[j - 2].kind, t3 = toks_[j - 3].kind;
                     return after == Tok::Assign && (t2 != Tok::Ident || !expr_before(t3) || t3 == Tok::LParen);
                 };
+                // 'T&& name;' is a declaration when only a type stands before it in the statement.
+                auto rref_member = [&] {
+                    if (after != Tok::Semi) return false;
+                    for (usize q = j - 2;; --q)
+                        switch (toks_[q].kind) {
+                            case Tok::Semi: case Tok::LBrace: case Tok::RBrace: case Tok::Colon: return q + 2 < j;
+                            case Tok::Ident: case Tok::ColonColon: case Tok::Lt: case Tok::Gt: case Tok::Comma: case Tok::KwConst:
+                            case Tok::KwTypename: case Tok::KwTypedef: case Tok::KwVolatile: case Tok::KwStatic: break;
+                            default: return false;
+                        }
+                };
                 if (expr_before(before) && expr_after(after)
-                    && !(before == Tok::AmpAmp && (after == Tok::Comma || after == Tok::RParen || rref_decl())))
+                    && !(before == Tok::AmpAmp && (after == Tok::Comma || after == Tok::RParen || rref_decl() || rref_member())))
                     ops.push_back(j);
                 continue;
             }
@@ -1551,7 +1562,7 @@ void Parser::check_value_params(Func* f, usize name_at) {
         return;
     for (usize i = f->hidden; i < f->params.size(); ++i) {
         Var* p = f->params[i];
-        if (!p || !p->name || p == f->va || p->name == S_this || !p->ty) continue;
+        if (!p || !p->name || p == f->va() || p->name == S_this || !p->ty) continue;
         Type* pt = p->ty->kind == TypeKind::Ref && p->ty->copy_in ? p->ty->base : p->ty;
         if (!costly_copy(pt)) continue;
         usize decl = SIZE_MAX;
@@ -2052,17 +2063,17 @@ static Func* const sole_user_many = reinterpret_cast<Func*>(uptr{1});
 void Parser::note_user_of(Func* f) {
     if (soft_depth > 0) return;
     Func* by = fn_ && !in_runtime() && fn_ != global_init_ ? fn_ : sole_user_many;
-    if (!f->sole_user) f->sole_user = by;
-    else if (f->sole_user != by) f->sole_user = sole_user_many;
+    if (!f->sole_user()) f->more().sole_user = by;
+    else if (f->sole_user() != by) f->more().sole_user = sole_user_many;
 }
 
 void report_unused_functions(const Program& prog, const UnorderedSet<const Func*>& reached) {
     Vec<const Func*> dead;
     for (const Func* f : prog.funcs) {
         if (!f || f->runtime || f->constexpr_kind != 1 || (!f->body && !f->lazy) || f == prog.main || !f->loc.line) continue;
-        if (f->is_virtual || f->is_ctor || f->defaulted || f->dispatch_of || f->inst_depth || reached.contains(f))
+        if (f->is_virtual || f->is_ctor || f->defaulted || f->dispatch_of() || f->inst_depth || reached.contains(f))
             continue;
-        if (f->referenced && (!f->sole_user || f->sole_user == sole_user_many)) continue;
+        if (f->referenced && (!f->sole_user() || f->sole_user() == sole_user_many)) continue;
         bool tmpl_member = false;
         for (const Type* c = f->cls; c && c->is_struct() && c->sd && !tmpl_member; c = c->sd->outer)
             tmpl_member = c->sd->tmpl != nullptr;
@@ -2085,7 +2096,7 @@ void report_unused_functions(const Program& prog, const UnorderedSet<const Func*
         changed = false;
         usize w = 0;
         for (const Func* f : dead) {
-            bool keep = !f->referenced || dead_set.contains(f->sole_user);
+            bool keep = !f->referenced || dead_set.contains(f->sole_user());
             if (keep) dead[w++] = f;
             else dead_set.erase(f), changed = true;
         }
@@ -2592,7 +2603,7 @@ static bool format_type_known(const Expr* e, bool cxx) {
     switch (e->kind) {
         case ExprKind::Var: {
             const Var* v = e->var;
-            if (!v || v->is_temp || v->sb_decl_ty) return false;
+            if (!v || v->is_temp || v->sb_decl_ty()) return false;
             if (v->loc.line == 0) return true;
             return diag_source_find_word(v->loc.line, "auto") == 0 && diag_source_find_word(v->loc.line, "decltype") == 0;
         }

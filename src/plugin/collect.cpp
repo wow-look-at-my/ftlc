@@ -86,7 +86,7 @@ usize Parser::first_collect(usize from, usize to) const {
 void Parser::collect_inits() {
     for (const CollectInit& ci : collect_inits_) {
         fn_ = ci.fn;
-        if (!diag_errors() && const_eval_into(ci.g, ci.init, ci.g->data)) {
+        if (!diag_errors() && const_eval_into(ci.g, ci.init, ci.g->data.own())) {
             ci.g->has_init = true;
             ci.g->const_agg = true;
         } else {

@@ -765,13 +765,13 @@ int strerror_r(int e, char* buf, unsigned long n) {
   unsigned long len = strlcpy(buf, m, n);
   return m == __ftl_strerror_buf ? 22 : len >= n ? 34 : 0;
 }
+#endif
 char* __ftl_strerror_gnu(int e, char* buf, unsigned long n) {
   char* m = strerror(e);
   if (m != __ftl_strerror_buf) return m;
   strlcpy(buf, m, n);
   return buf;
 }
-#endif
 const char* strerrordesc_np(int e) {
   const char* m = strerror(e);
   return m == __ftl_strerror_buf ? 0 : m;

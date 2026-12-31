@@ -124,6 +124,7 @@ enum : u8 {
     SufFloatN = 0x08,
     SufBitInt = 0x08,
     SufSoft = 0x10,
+    SufCounter = 0x20,
     SufUnterminated = 0x40,
     SufImag = 0x40,
     SufRadix = 0x80
@@ -382,6 +383,10 @@ struct ProgramFiles {
     Vec<Pair<u32, u32>> line_reads;
     Vec<Vec<u32>> unit_read_sets;
     Vec<Vec<u32>> unit_exact_reads;
+    // Per unit, the library headers that it reads.
+    Vec<Vec<String>> unit_includes;
+    // Per unit, the token that each reused read comes after.
+    Vec<Vec<Pair<u32, SrcLoc>>> unit_read_at;
     i32 target(u32 line) const {
         auto it = std::lower_bound(includes.begin(), includes.end(), line,
                                    [](const Pair<u32, i32>& a, u32 l) { return a.first < l; });
@@ -394,6 +399,14 @@ extern i64 c_stdc_version;
 extern bool gnu89_inline;
 extern bool fcommon;
 extern const Vec<u8>* unit_contracts;
+struct CStd {
+    i64 version;
+    bool gnu89_inline;
+    bool operator==(const CStd&) const = default;
+};
+// The -std of each unit. A C++ unit holds the default.
+extern const Vec<CStd>* unit_c_std;
+void use_c_std(const CStd& s);
 extern const Vec<u8>* unit_common;
 extern Vec<Pair<String, String>> macro_prefix_map;
 extern Vec<Pair<u32, String>> unit_base_files;

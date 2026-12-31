@@ -765,7 +765,7 @@ bool branch_recurrent_selects(Function& f) {
             (outside ? phis : rest).push_back(i);
         }
         b->truncate(k);
-        j->edit_insts([&](Vec<Inst*>& v) { v = phis, v.insert(v.end(), rest.begin(), rest.end()); });
+        j->edit_insts([&](InstList& v) { v.assign(phis.begin(), phis.end()), v.insert(v.end(), rest.begin(), rest.end()); });
         j->succs = b->succs;
         for (Block* q : j->succs) q->preds.replace(b, j);
         IRBuilder(f, b).make(Op::CondBr, Ty::None, {c});

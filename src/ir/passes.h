@@ -136,6 +136,7 @@ struct InlineNote {
 void collect_inline_notes(bool on);
 Vec<InlineNote> take_inline_notes();
 void cleanup_function(const Module& m, Function& f);
+void clean_lowered(Function& f, usize globals, bool coroutines);
 bool scalarize_small_locals(Function& f);
 bool value_on_edge(const Block* b, const Block* q, const Inst* v, int depth, i64& out, bool decide);
 bool duplicate_small_joins(Function& f);
@@ -205,8 +206,28 @@ bool sroa(Function& f, Sroa how = {});
 bool vector_lane_accesses(const Module& m, Function& f);
 bool vector_from_lane_loads(Function& f);
 bool fold_constant_branches(Function& f);
-void pass_in_registers(Module& m);
-void return_in_registers(Module& m);
+// Which parameters and results travel in registers. rewrite gives one function and its calls the new form. It reads no other
+// body, so a walk that needs the new form can call it first.
+class RegisterPlan {
+   public:
+    RegisterPlan(Module& m, bool with_args);
+    void rewrite(Function& f) const;
+    // How many parameters a function has in the new form. It has the old form still.
+    [[nodiscard]] usize params_after(const Function& f) const;
+    [[nodiscard]] bool empty() const { return !any; }
+    static void finish(Module& m);
+
+   private:
+    using Pieces = SmallVec<Function::RetPiece, 2>;
+    struct Args {
+        Vec<Pieces> pieces;
+        Vec<u8> align;
+    };
+    Vec<Args> args;
+    bool any = false;
+    void rewrite_args(Function& f) const;
+    void rewrite_results(Function& f) const;
+};
 void remove_trivial_phis(Function& f);
 void rebase_on_increment(Function& f);
 void count_from_start(Function& f);
